@@ -1,4 +1,5 @@
 import { LogOut, LogIn, UserCog } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type ActiveSection = 'lectures' | 'quizzes' | 'grades' | 'admin';
 
@@ -28,19 +29,19 @@ export function Navbar({
 
   return (
     <header className="sticky top-0 z-30 bg-[#FFFDF8]/95 backdrop-blur-sm border-b border-[#E8DFC8]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-6">
+      <div className="max-w-7xl mx-auto px-3 sm:px-8 h-16 flex items-center justify-between gap-3 sm:gap-6">
         {/* Zone 1: Academy Emblem + Wordmark */}
         <button
           type="button"
           onClick={() => onNavigate(showAdminTab && !hasProfile ? 'admin' : 'lectures')}
-          className="inline-flex items-center gap-3 whitespace-nowrap shrink-0 cursor-pointer hover:opacity-85 transition-opacity"
+          className="inline-flex items-center gap-2.5 sm:gap-3 whitespace-nowrap shrink-0 cursor-pointer hover:opacity-85 transition-opacity"
         >
           <img
             src="/assets/aistudio/Emerald_and_Gold_Islamic_Academy_Emblem_8f65a89c.png"
             alt="شعار أكاديمية زلفى للعلم الشرعي"
-            className="w-10 h-10 rounded-lg object-cover border border-[#E8DFC8] bg-[#FBF9F4] shrink-0"
+            className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg object-cover border border-[#E8DFC8] bg-[#FBF9F4] shrink-0"
           />
-          <span className="font-scholarly text-2xl font-bold text-[#0F5A45]">
+          <span className="font-scholarly text-xl sm:text-2xl font-bold text-[#0F5A45]">
             أكاديمية زلفى
           </span>
         </button>
@@ -115,13 +116,15 @@ export function Navbar({
           )}
         </nav>
 
-        {/* Zone 3: Account settings (when unlocked) + primary auth button */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Zone 3: Install App + Account settings + primary auth button */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <PWAInstallButton />
+
           {showStudentLinks && onOpenAccount && (
             <button
               type="button"
               onClick={onOpenAccount}
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#E8DFC8] bg-white text-[#082E23] text-xs sm:text-sm font-medium rounded-lg hover:bg-[#F5EFE0] whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 border border-[#E8DFC8] bg-white text-[#082E23] text-xs sm:text-sm font-medium rounded-lg hover:bg-[#F5EFE0] whitespace-nowrap shrink-0 cursor-pointer"
               title="تعديل بيانات الحساب وكلمة المرور"
             >
               <UserCog className="w-4 h-4 text-[#C89020]" />
@@ -132,7 +135,7 @@ export function Navbar({
           <button
             type="button"
             onClick={onAuthAction}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               isAuthenticated
                 ? 'bg-[#F5EFE0] text-[#082E23] hover:bg-[#ECE2CA]'
                 : 'bg-[#0F5A45] text-white hover:bg-[#0B4635]'
@@ -140,12 +143,13 @@ export function Navbar({
           >
             {isAuthenticated ? (
               <>
-                <LogOut className="w-4 h-4" />
-                <span>تسجيل الخروج</span>
+                <LogOut className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">تسجيل الخروج</span>
+                <span className="sm:hidden">خروج</span>
               </>
             ) : (
               <>
-                <LogIn className="w-4 h-4" />
+                <LogIn className="w-4 h-4 shrink-0" />
                 <span>تسجيل الدخول</span>
               </>
             )}

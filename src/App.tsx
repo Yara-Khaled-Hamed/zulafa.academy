@@ -16,6 +16,7 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar, type ActiveSection } from './components/Navbar';
 import { AuthPortal } from './components/AuthPortal';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 const StudentDashboard = lazy(() =>
   import('./components/StudentDashboard').then((m) => ({ default: m.StudentDashboard }))
@@ -496,6 +497,8 @@ function ZulfiAcademyApp() {
           <span>جميع الحقوق محفوظة للأكاديمية</span>
         </div>
       </footer>
+
+      <OfflineIndicator />
     </div>
   );
 }
