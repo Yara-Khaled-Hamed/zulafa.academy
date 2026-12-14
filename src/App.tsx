@@ -19,7 +19,6 @@ import { AuthPortal } from './components/AuthPortal';
 import { StudentDashboard } from './components/StudentDashboard';
 import { AdminConsole } from './components/AdminConsole';
 import { AccountSettingsModal } from './components/AccountSettingsModal';
-import { AcademyChatbot, type ChatbotSessionContext } from './components/AcademyChatbot';
 import type {
   Cohort,
   Lecture,
@@ -354,17 +353,6 @@ function ZulfiAcademyApp() {
         }
       : null);
 
-  const chatbotContext: ChatbotSessionContext | undefined =
-    canViewPortal && effectiveStudentViewProfile
-      ? {
-          studentName: effectiveStudentViewProfile.fullName,
-          roleLabel: isAdmin ? 'مشرف وطالب' : 'طالب',
-          cohortName: effectiveStudentViewProfile.cohortName,
-          availableSubjects: Array.from(new Set(lectures.map((l) => l.subject))),
-          upcomingSummary: `عدد المحاضرات في الدفعة الحالية: ${lectures.length}، وعدد الاختبارات المجدولة: ${quizzes.length}.`,
-        }
-      : undefined;
-
   return (
     <div className="min-h-screen flex flex-col bg-[#FBF9F4] text-[#082E23]">
       <Navbar
@@ -466,8 +454,6 @@ function ZulfiAcademyApp() {
           onClose={() => setAccountModalOpen(false)}
         />
       )}
-
-      <AcademyChatbot context={chatbotContext} />
 
       <footer className="border-t border-[#E8DFC8] bg-[#FFFDF8] mt-12">
         <div className="max-w-7xl mx-auto px-4 sm:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">

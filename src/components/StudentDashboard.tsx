@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
+  Bell,
   BookOpen,
   CalendarClock,
   CheckCircle2,
@@ -17,12 +20,15 @@ import {
   ACADEMY_INFO,
   INTRO_LECTURES_SCHEDULE,
   INTRO_QUIZZES_SCHEDULE,
+  getSubjectDetailInfo,
 } from '../lib/academyInfo';
 import {
   formatArabicDateShort,
   formatRemainingTime,
+  getAcademicWeekBounds,
   getLectureAvailability,
   getQuizWindowState,
+  isLectureReleasedThisWeek,
 } from '../lib/scheduleUtils';
 import { LectureViewer } from './LectureViewer';
 import { QuizRunner } from './QuizRunner';
@@ -64,15 +70,16 @@ export function StudentDashboard({
   onSubmissionAdded,
   supervisorCohortMode,
 }: StudentDashboardProps) {
-  const [selectedSubject, setSelectedSubject] = useState<string>('الكل');
   const [lectureSearch, setLectureSearch] = useState('');
+  const [selectedSubjectPage, setSelectedSubjectPage] = useState<string | null>(null);
   const [selectedLectureId, setSelectedLectureId] = useState<string | null>(null);
   const [selectedQuizId, setSelectedQuizId] = useState<string | null>(null);
   const [joiningCohort, setJoiningCohort] = useState(false);
-  const [showWeeklySchedule, setShowWeeklySchedule] = useState(false);
+  const [showWeeklySchedule, setShowWeeklySchedule] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
+    setSelectedSubjectPage(null);
     setSelectedLectureId(null);
     setSelectedQuizId(null);
   }, [activeSection, navTick]);
@@ -105,6 +112,15 @@ export function StudentDashboard({
   const releasedLectures = lectures.filter(
     (l) => getLectureAvailability(l, nowMs) === 'released'
   );
+  const thisWeekLectures = lectures.filter((l) => isLectureReleasedThisWeek(l, nowMs));
+  const weekBounds = getAcademicWeekBounds(nowMs);
+  const weekRangeLabel = `${new Intl.DateTimeFormat('ar-EG', {
+    day: 'numeric',
+    month: 'short',
+  }).format(new Date(weekBounds.startMs))} – ${new Intl.DateTimeFormat('ar-EG', {
+    day: 'numeric',
+    month: 'short',
+  }).format(new Date(weekBounds.endMs))}`;
 
   const selectedLecture = selectedLectureId
     ? lectures.find((l) => l.id === selectedLectureId) || null
@@ -152,41 +168,6 @@ export function StudentDashboard({
     );
   }
 
-  const openQuizzesCount = quizzes.filter(
-    (q) => getQuizWindowState(q, nowMs) === 'open' && !submissionByQuizId.has(q.id)
-  ).length;
-  const avgScore =
-    submissions.length > 0
-      ? Math.round(submissions.reduce((sum, s) => sum + s.score, 0) / submissions.length)
-      : 0;
-
-  const normalizedSearch = lectureSearch.trim().toLowerCase();
-  const filteredLectures = lectures.filter((l) => {
-    if (selectedSubject !== 'الكل' && l.subject !== selectedSubject) return false;
-    if (!normalizedSearch) return true;
-    return (
-      l.title.toLowerCase().includes(normalizedSearch) ||
-      l.lecturerName.toLowerCase().includes(normalizedSearch) ||
-      l.subject.toLowerCase().includes(normalizedSearch) ||
-      l.summary.toLowerCase().includes(normalizedSearch)
-    );
-  });
-
-  const introCoreSubjects = SUBJECT_OPTIONS.slice(0, 4);
-  const activeSubjectsList = SUBJECT_OPTIONS.filter(
-    (subj, idx) => idx < 4 || lectures.some((l) => l.subject === subj)
-  );
-  const quickJumpSubjects =
-    activeSubjectsList.length > 0 ? activeSubjectsList : [...introCoreSubjects];
-
-  const subjectGroupsToShow =
-    selectedSubject === 'الكل'
-      ? SUBJECT_OPTIONS.map((subj) => ({
-          subject: subj,
-          items: filteredLectures.filter((l) => l.subject === subj),
-        })).filter((g) => g.items.length > 0)
-      : [{ subject: selectedSubject, items: filteredLectures }];
-
   const renderLectureCard = (lecture: Lecture, indexInGroup: number) => {
     const availability = getLectureAvailability(lecture, nowMs);
     const isReleased = availability === 'released';
@@ -202,7 +183,8 @@ export function StudentDashboard({
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-3 text-xs text-slate-500 tabular-nums">
             <span>
-              {String(indexInGroup + 1).padStart(2, '0')} · {lecture.subject} · {lecture.durationMinutes} دقيقة · {lecture.materials.length} مرفقات
+              {String(indexInGroup + 1).padStart(2, '0')} · {lecture.subject} ·{' '}
+              {lecture.durationMinutes} دقيقة · {lecture.materials.length} مرفقات
             </span>
             {isReleased ? (
               <span className="inline-flex items-center gap-1 text-[#0F5A45] font-medium shrink-0">
@@ -217,17 +199,11 @@ export function StudentDashboard({
             )}
           </div>
 
-          <h3 className="text-xl font-bold text-[#082E23] leading-snug">
-            {lecture.title}
-          </h3>
+          <h3 className="text-xl font-bold text-[#082E23] leading-snug">{lecture.title}</h3>
 
-          <p className="text-xs text-slate-500">
-            المحاضر: {lecture.lecturerName}
-          </p>
+          <p className="text-xs text-slate-500">المحاضر: {lecture.lecturerName}</p>
 
-          <p className="text-sm text-slate-600 line-clamp-2 leading-relaxed">
-            {lecture.summary}
-          </p>
+          <p className="text-sm text-slate-600 line-clamp-2 leading-relaxed">{lecture.summary}</p>
         </div>
 
         <div className="pt-4 border-t border-[#EFE8D5] flex flex-wrap items-center justify-between gap-3">
@@ -248,9 +224,7 @@ export function StudentDashboard({
                 <span>مشاهدة المحاضرة والمرفقات</span>
               </button>
             ) : (
-              <span className="text-xs text-[#9E6B0D] font-medium">
-                محجوبة حتى موعد النزول
-              </span>
+              <span className="text-xs text-[#9E6B0D] font-medium">محجوبة حتى موعد النزول</span>
             )}
 
             {isReleased && linkedQuiz && (
@@ -272,6 +246,248 @@ export function StudentDashboard({
     );
   };
 
+  const introCoreSubjects = SUBJECT_OPTIONS.slice(0, 4);
+  const activeSubjectsList = SUBJECT_OPTIONS.filter(
+    (subj, idx) => idx < 4 || lectures.some((l) => l.subject === subj)
+  );
+  const quickJumpSubjects =
+    activeSubjectsList.length > 0 ? activeSubjectsList : [...introCoreSubjects];
+
+  // DEDICATED SUBJECT DETAIL PAGE
+  if (activeSection === 'lectures' && selectedSubjectPage) {
+    const subjectInfo = getSubjectDetailInfo(selectedSubjectPage);
+    const subjectAllLectures = lectures.filter((l) => l.subject === selectedSubjectPage);
+    const subjectReleasedCount = subjectAllLectures.filter(
+      (l) => getLectureAvailability(l, nowMs) === 'released'
+    ).length;
+    const subjectThisWeekCount = subjectAllLectures.filter((l) =>
+      isLectureReleasedThisWeek(l, nowMs)
+    ).length;
+    const subjectLectureIds = new Set(subjectAllLectures.map((l) => l.id));
+    const subjectQuizzes = quizzes.filter((q) => subjectLectureIds.has(q.lectureId));
+
+    return (
+      <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8 space-y-8">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => setSelectedSubjectPage(null)}
+            className="inline-flex items-center gap-2 text-sm font-semibold text-[#0F5A45] hover:text-[#082E23] transition-colors cursor-pointer"
+          >
+            <ArrowRight className="w-4 h-4" />
+            <span>العودة إلى صفحة المحاضرات</span>
+          </button>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {quickJumpSubjects.map((subj) => (
+              <button
+                key={subj}
+                type="button"
+                onClick={() => setSelectedSubjectPage(subj)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                  selectedSubjectPage === subj
+                    ? 'bg-[#0F5A45] border-[#0F5A45] text-white'
+                    : 'bg-white border-[#DDD2B5] text-[#082E23] hover:bg-[#F5EFE0]'
+                }`}
+              >
+                {subj}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Subject Overview & Details Card */}
+        <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8 space-y-6">
+          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6">
+            <div className="space-y-3 max-w-3xl">
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#9E6B0D]">
+                <BookOpen className="w-4 h-4 text-[#C89020]" />
+                <span>تفاصيل المادة العلمية · {student.cohortName}</span>
+              </div>
+              <h1 className="text-2xl sm:text-4xl font-bold text-[#082E23]">
+                مادة {subjectInfo.title}
+              </h1>
+              <p className="text-sm font-medium text-[#0F5A45]">{subjectInfo.subtitle}</p>
+              <p className="text-sm sm:text-base text-slate-700 leading-relaxed">
+                {subjectInfo.description}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-5 bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 sm:p-5 shrink-0">
+              <div>
+                <p className="text-[11px] text-slate-500">محاضرات الأسبوع</p>
+                <p className="text-2xl font-bold text-[#0F5A45] tabular-nums mt-1">
+                  {subjectThisWeekCount}
+                </p>
+              </div>
+              <div className="border-r border-[#E8DFC8] pr-4">
+                <p className="text-[11px] text-slate-500">المحاضرات المتاحة</p>
+                <p className="text-2xl font-bold text-[#082E23] tabular-nums mt-1">
+                  {subjectReleasedCount} / {subjectAllLectures.length}
+                </p>
+              </div>
+              <div className="border-r border-[#E8DFC8] pr-4">
+                <p className="text-[11px] text-slate-500">الاختبارات</p>
+                <p className="text-2xl font-bold text-[#9E6B0D] tabular-nums mt-1">
+                  {subjectQuizzes.length}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {(subjectInfo.lectureDay || subjectInfo.quizDay || subjectInfo.bookOrReference) && (
+            <div className="pt-5 border-t border-[#EFE8D5] grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              {subjectInfo.lectureDay && (
+                <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3.5 space-y-1">
+                  <p className="font-semibold text-[#0F5A45]">موعد المحاضرة الأسبوعي</p>
+                  <p className="text-[#082E23] font-medium">{subjectInfo.lectureDay}</p>
+                </div>
+              )}
+              {subjectInfo.quizDay && (
+                <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3.5 space-y-1">
+                  <p className="font-semibold text-[#9E6B0D]">موعد الاختبار الأسبوعي</p>
+                  <p className="text-[#082E23] font-medium">{subjectInfo.quizDay}</p>
+                </div>
+              )}
+              {subjectInfo.bookOrReference && (
+                <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3.5 space-y-1">
+                  <p className="font-semibold text-[#082E23]">المرجع / المنهج المقرر</p>
+                  <p className="text-slate-700">{subjectInfo.bookOrReference}</p>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* All Lectures in This Subject */}
+        <section className="space-y-4">
+          <div className="flex items-center justify-between border-b border-[#E8DFC8] pb-3">
+            <h2 className="text-xl font-bold text-[#082E23]">
+              جميع محاضرات مادة {subjectInfo.title}
+            </h2>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {subjectAllLectures.length} محاضرات
+            </span>
+          </div>
+
+          {subjectAllLectures.length === 0 ? (
+            <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center space-y-2">
+              <BookOpen className="w-8 h-8 text-[#C89020] mx-auto" />
+              <p className="text-slate-700 font-medium">
+                لم تُنشر محاضرات في مادة {subjectInfo.title} لهذه الدفعة بعد.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {subjectAllLectures.map((lec, idx) => renderLectureCard(lec, idx))}
+            </div>
+          )}
+        </section>
+
+        {/* Subject Linked Quizzes */}
+        {subjectQuizzes.length > 0 && (
+          <section className="space-y-4">
+            <div className="flex items-center justify-between border-b border-[#E8DFC8] pb-3">
+              <h2 className="text-xl font-bold text-[#082E23]">
+                الاختبارات الخاصة بمادة {subjectInfo.title}
+              </h2>
+              <span className="text-xs text-slate-500 tabular-nums">
+                {subjectQuizzes.length} اختبارات
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {subjectQuizzes.map((quiz) => {
+                const state = getQuizWindowState(quiz, nowMs);
+                const sub = submissionByQuizId.get(quiz.id);
+                return (
+                  <article
+                    key={quiz.id}
+                    className="bg-white border border-[#E8DFC8] rounded-xl p-5 flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-500 tabular-nums">
+                          {quiz.questions.length} أسئلة · {quiz.durationMinutes} دقيقة
+                        </span>
+                        <span
+                          className={`font-semibold ${
+                            sub || state === 'open'
+                              ? 'text-[#0F5A45]'
+                              : state === 'upcoming'
+                              ? 'text-[#9E6B0D]'
+                              : 'text-red-700'
+                          }`}
+                        >
+                          {sub
+                            ? `تم التسليم (${sub.score}%)`
+                            : state === 'open'
+                            ? 'متاح الآن'
+                            : state === 'upcoming'
+                            ? 'لم يفتح بعد'
+                            : 'مغلق'}
+                        </span>
+                      </div>
+                      <h3 className="text-base font-bold text-[#082E23]">{quiz.title}</h3>
+                      <p className="text-xs text-slate-500">{quiz.lectureTitle}</p>
+                    </div>
+                    <div className="pt-3 border-t border-[#EFE8D5] flex justify-end">
+                      {sub ? (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedQuizId(quiz.id)}
+                          className="px-4 py-2 border border-[#DDD2B5] text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] cursor-pointer"
+                        >
+                          مراجعة الإجابات ({sub.score}%)
+                        </button>
+                      ) : state === 'open' && !supervisorCohortMode ? (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedQuizId(quiz.id)}
+                          className="px-4 py-2 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] cursor-pointer"
+                        >
+                          دخول الاختبار
+                        </button>
+                      ) : (
+                        <span className="text-xs text-slate-500">
+                          يفتح: {formatArabicDateShort(quiz.openAt)}
+                        </span>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </main>
+    );
+  }
+
+  const openQuizzesCount = quizzes.filter(
+    (q) => getQuizWindowState(q, nowMs) === 'open' && !submissionByQuizId.has(q.id)
+  ).length;
+  const avgScore =
+    submissions.length > 0
+      ? Math.round(submissions.reduce((sum, s) => sum + s.score, 0) / submissions.length)
+      : 0;
+
+  const normalizedSearch = lectureSearch.trim().toLowerCase();
+  const baseLecturesForOverview = normalizedSearch ? releasedLectures : thisWeekLectures;
+  const filteredLectures = baseLecturesForOverview.filter((l) => {
+    if (!normalizedSearch) return true;
+    return (
+      l.title.toLowerCase().includes(normalizedSearch) ||
+      l.lecturerName.toLowerCase().includes(normalizedSearch) ||
+      l.subject.toLowerCase().includes(normalizedSearch) ||
+      l.summary.toLowerCase().includes(normalizedSearch)
+    );
+  });
+
+  const subjectGroupsToShow = SUBJECT_OPTIONS.map((subj) => ({
+    subject: subj,
+    items: filteredLectures.filter((l) => l.subject === subj),
+  })).filter((g) => g.items.length > 0);
+
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8 space-y-8">
       {/* Supervisor-Student Mode Bar when supervisor hasn't enrolled in a cohort yet */}
@@ -289,6 +505,7 @@ export function StudentDashboard({
                 aria-label="اختيار الدفعة للمعاينة أو الدراسة"
                 value={supervisorCohortMode.selectedCohortId}
                 onChange={(e) => {
+                  setSelectedSubjectPage(null);
                   setSelectedLectureId(null);
                   setSelectedQuizId(null);
                   supervisorCohortMode.onSelectCohort(e.target.value);
@@ -336,15 +553,15 @@ export function StudentDashboard({
             أهلاً بك يا {student.fullName}
           </h1>
           <p className="text-sm text-slate-600">
-            هنا تجد محاضرات دفعتك مرتبة حسب المادة العلمية، مع تشغيل المحاضرات والملفات مباشرة داخل الموقع.
+            هنا تجد محاضرات هذا الأسبوع لدفعتك، ويمكنك الضغط على أي مادة لاستعراض تفاصيلها وجميع محاضراتها.
           </p>
         </div>
 
         <div className="grid grid-cols-3 gap-6 border-t lg:border-t-0 lg:border-r border-[#E8DFC8] pt-4 lg:pt-0 lg:pr-8 shrink-0">
           <div>
-            <p className="text-xs text-slate-500">المحاضرات المتاحة</p>
+            <p className="text-xs text-slate-500">محاضرات هذا الأسبوع</p>
             <p className="text-2xl font-bold text-[#082E23] tabular-nums mt-1">
-              {releasedLectures.length} / {lectures.length}
+              {thisWeekLectures.length}
             </p>
           </div>
           <div>
@@ -362,252 +579,214 @@ export function StudentDashboard({
         </div>
       </section>
 
-      {/* Cohort Schedule Reference Bar (Inside Student View Only) */}
-      {(activeSection === 'lectures' || activeSection === 'quizzes') && (
-        <section className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setShowWeeklySchedule((prev) => !prev)}
-            className="w-full px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5">
-              <Clock className="w-4 h-4 text-[#C89020] shrink-0" />
-              <span className="text-xs sm:text-sm font-bold text-[#082E23]">
-                جدول المحاضرات والاختبارات — {student.cohortName}
-              </span>
-            </div>
-            <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0F5A45]">
-              <span>{showWeeklySchedule ? 'إخفاء الجدول' : 'عرض جدول الدفعة'}</span>
-              {showWeeklySchedule ? (
-                <ChevronUp className="w-4 h-4" />
-              ) : (
-                <ChevronDown className="w-4 h-4" />
-              )}
-            </span>
-          </button>
-
-          {showWeeklySchedule && (
-            <div className="border-t border-[#E8DFC8] p-5 bg-[#FBF9F4] space-y-4">
-              {lectures.length > 0 || quizzes.length > 0 ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="bg-white border border-[#E8DFC8] rounded-lg p-4 space-y-2.5">
-                    <p className="text-xs font-bold text-[#0F5A45]">
-                      مواعيد محاضرات هذه الدفعة
-                    </p>
-                    {lectures.length === 0 ? (
-                      <p className="text-xs text-slate-500">لا توجد محاضرات مجدولة بعد.</p>
-                    ) : (
-                      <div className="divide-y divide-[#EFE8D5] max-h-60 overflow-y-auto">
-                        {lectures.map((lec) => (
-                          <div
-                            key={lec.id}
-                            className="py-2 flex items-center justify-between gap-2 text-xs"
-                          >
-                            <span className="font-semibold text-[#082E23] truncate">
-                              {lec.subject} — {lec.title}
-                            </span>
-                            <span className="text-[#0F5A45] font-medium shrink-0 tabular-nums">
-                              {formatArabicDateShort(lec.releaseAt)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="bg-white border border-[#E8DFC8] rounded-lg p-4 space-y-2.5">
-                    <p className="text-xs font-bold text-[#9E6B0D]">
-                      مواعيد اختبارات هذه الدفعة
-                    </p>
-                    {quizzes.length === 0 ? (
-                      <p className="text-xs text-slate-500">لا توجد اختبارات مجدولة بعد.</p>
-                    ) : (
-                      <div className="divide-y divide-[#EFE8D5] max-h-60 overflow-y-auto">
-                        {quizzes.map((q) => (
-                          <div
-                            key={q.id}
-                            className="py-2 flex items-center justify-between gap-2 text-xs"
-                          >
-                            <span className="font-semibold text-[#082E23] truncate">
-                              {q.title}
-                            </span>
-                            <span className="text-[#9E6B0D] font-medium shrink-0 tabular-nums">
-                              {formatArabicDateShort(q.openAt)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="bg-white border border-[#E8DFC8] rounded-lg p-4 space-y-2.5">
-                      <p className="text-xs font-bold text-[#0F5A45]">
-                        مواعيد المحاضرات ({ACADEMY_INFO.broadcastTime})
-                      </p>
-                      <div className="divide-y divide-[#EFE8D5]">
-                        {INTRO_LECTURES_SCHEDULE.map((item) => (
-                          <div key={item.day} className="py-2 flex items-center justify-between text-xs">
-                            <span className="font-semibold text-[#082E23]">{item.day}</span>
-                            <span className="text-[#0F5A45] font-medium">{item.subject}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="bg-white border border-[#E8DFC8] rounded-lg p-4 space-y-2.5">
-                      <p className="text-xs font-bold text-[#9E6B0D]">
-                        مواعيد الاختبارات ({ACADEMY_INFO.broadcastTime})
-                      </p>
-                      <div className="divide-y divide-[#EFE8D5]">
-                        {INTRO_QUIZZES_SCHEDULE.map((item) => (
-                          <div key={item.day} className="py-2 flex items-center justify-between text-xs">
-                            <span className="font-semibold text-[#082E23]">{item.day}</span>
-                            <span className="text-[#0F5A45] font-medium">{item.subject}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    <strong className="text-[#082E23]">{ACADEMY_INFO.combinedExamTitle}: </strong>
-                    {ACADEMY_INFO.combinedExamNote} ({ACADEMY_INFO.stabilityNote})
-                  </p>
-                </>
-              )}
-            </div>
-          )}
-        </section>
-      )}
-
       {/* SECTION 1: LECTURES */}
       {activeSection === 'lectures' && (
         <section className="space-y-6">
-          {/* Subject Overview Quick-Jump Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            {quickJumpSubjects.map((subj) => {
-              const allInSubj = lectures.filter((l) => l.subject === subj);
-              const releasedInSubj = releasedLectures.filter((l) => l.subject === subj);
-              const isSelected = selectedSubject === subj;
-              return (
-                <button
-                  key={subj}
-                  type="button"
-                  onClick={() => setSelectedSubject(isSelected ? 'الكل' : subj)}
-                  className={`text-right rounded-xl border p-4 transition-colors cursor-pointer space-y-1.5 ${
-                    isSelected
-                      ? 'bg-[#0F5A45] border-[#0F5A45] text-white'
-                      : 'bg-white border-[#E8DFC8] text-[#082E23] hover:border-[#C89020]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-base font-bold">{subj}</span>
-                    <BookOpen
-                      className={`w-4 h-4 shrink-0 ${
-                        isSelected ? 'text-[#F3D37A]' : 'text-[#C89020]'
-                      }`}
-                    />
-                  </div>
-                  <p
-                    className={`text-xs tabular-nums ${
-                      isSelected ? 'text-[#F5EFE0]' : 'text-slate-500'
-                    }`}
-                  >
-                    {releasedInSubj.length} متاحة من {allInSubj.length}
+          {/* Weekly Lectures Schedule (Lectures Portion Only) */}
+          <div className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowWeeklySchedule((prev) => !prev)}
+              className="w-full px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5">
+                <Clock className="w-4 h-4 text-[#C89020] shrink-0" />
+                <span className="text-xs sm:text-sm font-bold text-[#082E23]">
+                  جدوَل محاضرات المستوى التمهيدي ({ACADEMY_INFO.broadcastTime})
+                </span>
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0F5A45]">
+                <span>{showWeeklySchedule ? 'إخفاء الجدول' : 'عرض جدول المحاضرات'}</span>
+                {showWeeklySchedule ? (
+                  <ChevronUp className="w-4 h-4" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" />
+                )}
+              </span>
+            </button>
+
+            {showWeeklySchedule && (
+              <div className="border-t border-[#E8DFC8] p-5 sm:p-6 bg-[#FBF9F4] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-bold text-[#0F5A45]">{ACADEMY_INFO.openingPhrase}</p>
+                  <span className="text-xs font-medium text-[#9E6B0D]">
+                    {ACADEMY_INFO.lecturesBroadcastNote}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {INTRO_LECTURES_SCHEDULE.map((item) => (
+                    <div
+                      key={item.day}
+                      className="bg-white border border-[#E8DFC8] rounded-lg px-4 py-3 flex items-center justify-between gap-2"
+                    >
+                      <span className="text-xs font-bold text-[#082E23]">{item.day}</span>
+                      <span className="text-xs font-semibold text-[#0F5A45]">{item.subject}</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="pt-2 border-t border-[#EFE8D5] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 leading-relaxed">
+                  <p>
+                    {ACADEMY_INFO.stabilityNote} {ACADEMY_INFO.updatesNote}{' '}
+                    <span className="font-semibold text-[#082E23]">
+                      {ACADEMY_INFO.closingBlessing}
+                    </span>
                   </p>
-                </button>
-              );
-            })}
+                  <div className="flex flex-wrap items-center gap-2 text-[#0F5A45] font-medium shrink-0">
+                    {ACADEMY_INFO.hashtags.map((tag) => (
+                      <span key={tag}>{tag}</span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Search, Quick Jump & Subject Filter Bar */}
-          <div className="bg-white border border-[#E8DFC8] rounded-xl p-4 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1 p-1 bg-[#F5EFE0] border border-[#E8DFC8] rounded-lg overflow-x-auto max-w-full">
-                {['الكل', ...quickJumpSubjects].map((subj) => (
+          {/* Subjects Directory — Click any subject to open its dedicated detail page */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-bold text-[#082E23]">
+                المواد الدراسية
+              </h2>
+              <p className="text-xs text-slate-500">
+                اختر أي مادة للانتقال إلى صفحتها الخاصة وعرض تفاصيلها وكافة محاضراتها
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              {quickJumpSubjects.map((subj) => {
+                const allInSubj = lectures.filter((l) => l.subject === subj);
+                const releasedInSubj = releasedLectures.filter((l) => l.subject === subj);
+                const thisWeekInSubj = thisWeekLectures.filter((l) => l.subject === subj);
+                const info = getSubjectDetailInfo(subj);
+                return (
                   <button
                     key={subj}
                     type="button"
-                    onClick={() => setSelectedSubject(subj)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                      selectedSubject === subj
-                        ? 'bg-white text-[#0F5A45] shadow-sm'
-                        : 'text-slate-600 hover:text-[#082E23]'
-                    }`}
+                    onClick={() => setSelectedSubjectPage(subj)}
+                    className="group text-right rounded-xl border border-[#E8DFC8] bg-white hover:border-[#0F5A45] hover:bg-[#FFFDF8] p-4 transition-colors cursor-pointer flex flex-col justify-between gap-3"
                   >
-                    {subj}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-base font-bold text-[#082E23] group-hover:text-[#0F5A45]">
+                          {subj}
+                        </span>
+                        <BookOpen className="w-4 h-4 text-[#C89020] shrink-0" />
+                      </div>
+                      <p className="text-[11px] text-slate-500 line-clamp-1">{info.subtitle}</p>
+                    </div>
+
+                    <div className="pt-2.5 border-t border-[#EFE8D5] flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-600 tabular-nums">
+                        هذا الأسبوع: <strong className="text-[#0F5A45]">{thisWeekInSubj.length}</strong> · الكل:{' '}
+                        {releasedInSubj.length}/{allInSubj.length}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[#0F5A45] font-semibold shrink-0">
+                        <span>عرض المادة</span>
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                      </span>
+                    </div>
                   </button>
-                ))}
-              </div>
+                );
+              })}
+            </div>
+          </div>
 
-              <div className="flex flex-wrap items-center gap-2.5 flex-1 sm:flex-initial justify-end">
-                <div className="relative min-w-[220px] flex-1 sm:flex-initial">
-                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={lectureSearch}
-                    onChange={(e) => setLectureSearch(e.target.value)}
-                    placeholder="ابحث باسم المحاضرة أو المحاضر..."
-                    className="w-full pr-9 pl-8 py-2 border border-[#DDD2B5] rounded-lg text-xs text-[#082E23] bg-[#FFFDF8] focus:outline-none focus:border-[#0F5A45]"
-                  />
-                  {lectureSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setLectureSearch('')}
-                      aria-label="مسح البحث"
-                      className="absolute left-2.5 top-2.5 text-slate-400 hover:text-[#082E23] cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
+          {/* Search & Quick Jump Bar */}
+          <div className="bg-white border border-[#E8DFC8] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <h2 className="text-base sm:text-lg font-bold text-[#082E23]">
+                {normalizedSearch
+                  ? 'نتائج البحث في المحاضرات المتاحة'
+                  : 'المحاضرات التي نزلت خلال هذا الأسبوع'}
+              </h2>
+              {!normalizedSearch && (
+                <p className="text-xs text-slate-500 tabular-nums">
+                  الأسبوع الحالي ({weekRangeLabel}) · للوصول لجميع المحاضرات السابقة اختر المادة بالأعلى
+                </p>
+              )}
+            </div>
 
-                {releasedLectures.length > 0 && (
-                  <select
-                    aria-label="انتقال سريع لمحاضرة"
-                    value=""
-                    onChange={(e) => {
-                      if (e.target.value) setSelectedLectureId(e.target.value);
-                    }}
-                    className="px-3 py-2 border border-[#DDD2B5] rounded-lg bg-[#FFFDF8] text-xs text-[#082E23] max-w-[240px]"
+            <div className="flex flex-wrap items-center gap-2.5 flex-1 sm:flex-initial justify-end">
+              <div className="relative min-w-[220px] flex-1 sm:flex-initial">
+                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
+                <input
+                  type="text"
+                  value={lectureSearch}
+                  onChange={(e) => setLectureSearch(e.target.value)}
+                  placeholder="ابحث باسم المحاضرة أو المحاضر..."
+                  className="w-full pr-9 pl-8 py-2 border border-[#DDD2B5] rounded-lg text-xs text-[#082E23] bg-[#FFFDF8] focus:outline-none focus:border-[#0F5A45]"
+                />
+                {lectureSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setLectureSearch('')}
+                    aria-label="مسح البحث"
+                    className="absolute left-2.5 top-2.5 text-slate-400 hover:text-[#082E23] cursor-pointer"
                   >
-                    <option value="">انتقال سريع إلى محاضرة...</option>
-                    {SUBJECT_OPTIONS.map((subj) => {
-                      const items = releasedLectures.filter((l) => l.subject === subj);
-                      if (items.length === 0) return null;
-                      return (
-                        <optgroup key={subj} label={subj}>
-                          {items.map((l, idx) => (
-                            <option key={l.id} value={l.id}>
-                              {idx + 1}. {l.title}
-                            </option>
-                          ))}
-                        </optgroup>
-                      );
-                    })}
-                  </select>
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 )}
               </div>
+
+              {releasedLectures.length > 0 && (
+                <select
+                  aria-label="انتقال سريع لمحاضرة"
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedLectureId(e.target.value);
+                  }}
+                  className="px-3 py-2 border border-[#DDD2B5] rounded-lg bg-[#FFFDF8] text-xs text-[#082E23] max-w-[240px]"
+                >
+                  <option value="">انتقال سريع إلى محاضرة...</option>
+                  {SUBJECT_OPTIONS.map((subj) => {
+                    const items = releasedLectures.filter((l) => l.subject === subj);
+                    if (items.length === 0) return null;
+                    return (
+                      <optgroup key={subj} label={subj}>
+                        {items.map((l, idx) => (
+                          <option key={l.id} value={l.id}>
+                            {idx + 1}. {l.title}
+                          </option>
+                        ))}
+                      </optgroup>
+                    );
+                  })}
+                </select>
+              )}
             </div>
           </div>
 
           {filteredLectures.length === 0 ? (
             <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center space-y-2">
               <BookOpen className="w-8 h-8 text-[#C89020] mx-auto" />
-              <p className="text-slate-700 font-medium">لا توجد محاضرات مطابقة في هذا التصنيف حالياً.</p>
+              <p className="text-slate-700 font-medium">
+                {normalizedSearch
+                  ? 'لا توجد محاضرات مطابقة لبحثك حالياً.'
+                  : 'لم تنزل محاضرات جديدة خلال هذا الأسبوع بعد.'}
+              </p>
+              {!normalizedSearch && (
+                <p className="text-xs text-slate-500">
+                  اضغط على أي مادة بالأعلى للانتقال إلى صفحتها واستعراض جميع المحاضرات السابقة والمجدولة.
+                </p>
+              )}
             </div>
           ) : (
             <div className="space-y-8">
               {subjectGroupsToShow.map((group) => (
                 <div key={group.subject} className="space-y-4">
                   <div className="flex items-center justify-between border-b border-[#E8DFC8] pb-2.5">
-                    <h2 className="text-xl font-bold text-[#082E23]">
-                      مادة {group.subject}
-                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSubjectPage(group.subject)}
+                      className="text-xl font-bold text-[#082E23] hover:text-[#0F5A45] inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <span>مادة {group.subject}</span>
+                      <ArrowLeft className="w-4 h-4 text-[#C89020]" />
+                    </button>
                     <span className="text-xs text-slate-500 tabular-nums">
-                      {group.items.length} محاضرات
+                      {group.items.length} محاضرات {normalizedSearch ? '' : 'هذا الأسبوع'}
                     </span>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -623,6 +802,77 @@ export function StudentDashboard({
       {/* SECTION 2: QUIZZES */}
       {activeSection === 'quizzes' && (
         <section className="space-y-6">
+          {/* Weekly Quizzes Schedule (Quizzes Portion + Important Alert) */}
+          <div className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowWeeklySchedule((prev) => !prev)}
+              className="w-full px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5">
+                <Clock className="w-4 h-4 text-[#C89020] shrink-0" />
+                <span className="text-xs sm:text-sm font-bold text-[#082E23]">
+                  جدوَل اختبارات المستوى التمهيدي ({ACADEMY_INFO.broadcastTime})
+                </span>
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0F5A45]">
+                <span>{showWeeklySchedule ? 'إخفاء الجدول' : 'عرض جدول الاختبارات'}</span>
+                {showWeeklySchedule ? (
+                  <ChevronUp className="w-4 h-4" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" />
+                )}
+              </span>
+            </button>
+
+            {showWeeklySchedule && (
+              <div className="border-t border-[#E8DFC8] p-5 sm:p-6 bg-[#FBF9F4] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-bold text-[#0F5A45]">{ACADEMY_INFO.openingPhrase}</p>
+                  <span className="text-xs font-medium text-[#9E6B0D]">
+                    {ACADEMY_INFO.quizzesBroadcastNote}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {INTRO_QUIZZES_SCHEDULE.map((item) => (
+                    <div
+                      key={item.day}
+                      className="bg-white border border-[#E8DFC8] rounded-lg px-4 py-3 flex items-center justify-between gap-2"
+                    >
+                      <span className="text-xs font-bold text-[#082E23]">{item.day}</span>
+                      <span className="text-xs font-semibold text-[#9E6B0D]">{item.subject}</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="bg-white border border-[#C89020]/50 rounded-lg p-4 space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#9E6B0D]">
+                    <Bell className="w-4 h-4 shrink-0" />
+                    <span>{ACADEMY_INFO.combinedExamTitle}:</span>
+                  </div>
+                  <p className="text-xs text-[#082E23] leading-relaxed">
+                    {ACADEMY_INFO.combinedExamNote}
+                  </p>
+                </div>
+
+                <div className="pt-2 border-t border-[#EFE8D5] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 leading-relaxed">
+                  <p>
+                    {ACADEMY_INFO.stabilityNote} {ACADEMY_INFO.updatesNote}{' '}
+                    <span className="font-semibold text-[#082E23]">
+                      {ACADEMY_INFO.closingBlessing}
+                    </span>
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 text-[#0F5A45] font-medium shrink-0">
+                    {ACADEMY_INFO.hashtags.map((tag) => (
+                      <span key={tag}>{tag}</span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-4">
             <h2 className="text-2xl font-bold text-[#082E23]">الاختبارات الدورية والمواعيد</h2>
             <p className="text-xs text-slate-500">
@@ -807,7 +1057,6 @@ export function StudentDashboard({
           )}
         </section>
       )}
-
     </main>
   );
 }

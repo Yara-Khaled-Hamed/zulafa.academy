@@ -52,6 +52,33 @@ export function getLectureAvailability(lecture: Lecture, nowMs: number): 'releas
   return nowMs >= releaseMs ? 'released' : 'upcoming';
 }
 
+export function getAcademicWeekBounds(nowMs: number): { startMs: number; endMs: number } {
+  const now = new Date(nowMs);
+  const dayOfWeek = now.getDay(); // 0=Sunday ... 6=Saturday
+  const daysSinceSaturday = (dayOfWeek + 1) % 7;
+  const start = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - daysSinceSaturday,
+    0,
+    0,
+    0,
+    0
+  );
+  const startMs = start.getTime();
+  const endMs = startMs + 7 * 86_400_000 - 1;
+  return { startMs, endMs };
+}
+
+export function isLectureReleasedThisWeek(lecture: Lecture, nowMs: number): boolean {
+  const releaseMs = lecture.releaseTimestamp
+    ? lecture.releaseTimestamp.toMillis()
+    : Date.parse(lecture.releaseAt);
+  if (Number.isNaN(releaseMs) || releaseMs > nowMs) return false;
+  const { startMs, endMs } = getAcademicWeekBounds(nowMs);
+  return releaseMs >= startMs && releaseMs <= endMs;
+}
+
 export type QuizWindowState = 'upcoming' | 'open' | 'closed';
 
 export function getQuizWindowState(quiz: Quiz, nowMs: number): QuizWindowState {
