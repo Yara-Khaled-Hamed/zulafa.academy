@@ -1518,9 +1518,13 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     <label className="block text-xs font-medium text-slate-700">البريد الإلكتروني</label>
                     <input
                       type="email"
+                      inputMode="email"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       dir="ltr"
                       value={singleStudentEmail}
-                      onChange={(e) => setSingleStudentEmail(e.target.value)}
+                      onChange={(e) => setSingleStudentEmail(e.target.value.replace(/\s+/g, ''))}
                       placeholder="student@gmail.com"
                       className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
                       required
@@ -1892,9 +1896,13 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   <label className="block text-xs font-medium text-slate-700">البريد الإلكتروني</label>
                   <input
                     type="email"
+                    inputMode="email"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     dir="ltr"
                     value={newAdminEmail}
-                    onChange={(e) => setNewAdminEmail(e.target.value)}
+                    onChange={(e) => setNewAdminEmail(e.target.value.replace(/\s+/g, ''))}
                     placeholder="supervisor@gmail.com"
                     className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
                     required

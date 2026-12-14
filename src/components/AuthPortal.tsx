@@ -100,7 +100,7 @@ export function AuthPortal({
   const [emailAlreadyInUse, setEmailAlreadyInUse] = useState(false);
 
   const handleSendPasswordReset = async () => {
-    const trimmedEmail = emailInput.trim();
+    const trimmedEmail = emailInput.replace(/\s+/g, '').trim();
     if (!trimmedEmail || !trimmedEmail.includes('@')) {
       setErrorMsg('يرجى كتابة بريدك الإلكتروني أولاً ثم الضغط على تعيين / استعادة كلمة المرور.');
       return;
@@ -138,10 +138,14 @@ export function AuthPortal({
     onClearExternalError?.();
     setInfoMsg('');
     setEmailAlreadyInUse(false);
-    const trimmedEmail = emailInput.trim();
+    const trimmedEmail = emailInput.replace(/\s+/g, '').trim();
     const cleanPass = passwordInput.trim();
     if (!trimmedEmail || !cleanPass) {
       setErrorMsg('يرجى إدخال البريد الإلكتروني وكلمة المرور.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setErrorMsg('صيغة البريد الإلكتروني غير صحيحة.');
       return;
     }
     setBusy(true);
@@ -802,7 +806,7 @@ export function AuthPortal({
             أدخل البريد الإلكتروني وكلمة المرور المسجلين لك في قوائم الأكاديمية للدخول إلى بوابتك العلمية.
           </p>
 
-          <form onSubmit={handleEmailPasswordSubmit} className="space-y-4">
+          <form onSubmit={handleEmailPasswordSubmit} noValidate className="space-y-4">
             <div className="space-y-1">
               <label htmlFor="auth-email" className="block text-xs font-medium text-slate-700">
                 البريد الإلكتروني المسجل
@@ -810,9 +814,13 @@ export function AuthPortal({
               <input
                 id="auth-email"
                 type="email"
+                inputMode="email"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 dir="ltr"
                 value={emailInput}
-                onChange={(e) => setEmailInput(e.target.value)}
+                onChange={(e) => setEmailInput(e.target.value.replace(/\s+/g, ''))}
                 placeholder="student@gmail.com"
                 className="w-full px-3.5 py-2.5 border border-[#DDD2B5] rounded-lg text-sm text-[#082E23] focus:outline-none focus:ring-2 focus:ring-[#0F5A45]/20 focus:border-[#0F5A45]"
                 required
