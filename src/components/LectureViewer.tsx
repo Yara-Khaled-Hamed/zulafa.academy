@@ -1,8 +1,9 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
@@ -10,6 +11,7 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  ListOrdered,
   Lock,
   Play,
   PlayCircle,
@@ -53,6 +55,8 @@ export function LectureViewer({
   onOpenQuiz,
 }: LectureViewerProps) {
   const [pdfPreview, setPdfPreview] = useState<{ title: string; url: string } | null>(null);
+  const [showPlaylistMenu, setShowPlaylistMenu] = useState(false);
+  const playlistMenuRef = useRef<HTMLDivElement | null>(null);
 
   const video = getEmbedVideoInfo(lecture.videoUrl);
   const hasVideo = Boolean(lecture.videoUrl && lecture.videoUrl.trim());
@@ -61,6 +65,31 @@ export function LectureViewer({
 
   const [resolvingTgVideo, setResolvingTgVideo] = useState(video.kind === 'telegram-embed');
   const [tgVideoMedia, setTgVideoMedia] = useState<TelegramResolvedMedia | null>(null);
+
+  useEffect(() => {
+    setShowPlaylistMenu(false);
+  }, [lecture.id]);
+
+  useEffect(() => {
+    if (!showPlaylistMenu) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        playlistMenuRef.current &&
+        !playlistMenuRef.current.contains(event.target as Node)
+      ) {
+        setShowPlaylistMenu(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowPlaylistMenu(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showPlaylistMenu]);
 
   useEffect(() => {
     let active = true;
@@ -120,7 +149,7 @@ export function LectureViewer({
           </div>
 
           {subjectLectures.length > 1 && (
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 disabled={!prevLecture}
@@ -130,6 +159,78 @@ export function LectureViewer({
                 <ChevronRight className="w-3.5 h-3.5" />
                 <span>السابقة</span>
               </button>
+
+              <div className="relative" ref={playlistMenuRef}>
+                <button
+                  type="button"
+                  aria-expanded={showPlaylistMenu}
+                  onClick={() => setShowPlaylistMenu((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#DDD2B5] bg-white text-xs font-semibold text-[#082E23] rounded-lg hover:bg-[#F5EFE0] transition-colors cursor-pointer whitespace-nowrap tabular-nums"
+                >
+                  <ListOrdered className="w-3.5 h-3.5 text-[#C89020]" />
+                  <span>
+                    فهرس الدروس ({currentIdx >= 0 ? currentIdx + 1 : 1}/{subjectLectures.length})
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-slate-500 transition-transform ${
+                      showPlaylistMenu ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {showPlaylistMenu && (
+                  <div className="absolute right-0 sm:right-auto sm:left-0 mt-2 w-72 sm:w-80 max-w-[calc(100vw-2rem)] bg-white border border-[#E8DFC8] rounded-xl shadow-lg z-30 overflow-hidden">
+                    <div className="px-4 py-2.5 bg-[#FBF9F4] border-b border-[#E8DFC8] flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#082E23]">
+                        محاضرات مادة {lecture.subject}
+                      </span>
+                      <span className="text-[11px] text-slate-500 tabular-nums">
+                        {subjectLectures.length} دروس
+                      </span>
+                    </div>
+                    <div className="max-h-72 overflow-y-auto divide-y divide-[#EFE8D5]">
+                      {subjectLectures.map((item, idx) => {
+                        const isCurrent = item.id === lecture.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setShowPlaylistMenu(false);
+                              onSelectLecture(item.id);
+                            }}
+                            className={`w-full text-right px-4 py-2.5 flex items-center gap-2.5 transition-colors cursor-pointer ${
+                              isCurrent
+                                ? 'bg-[#0F5A45] text-white'
+                                : 'hover:bg-[#FBF9F4] text-[#082E23]'
+                            }`}
+                          >
+                            <span
+                              className={`text-xs font-mono tabular-nums shrink-0 ${
+                                isCurrent ? 'text-[#F3D37A]' : 'text-slate-400'
+                              }`}
+                            >
+                              {String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <div className="flex-1 min-w-0">
+                              <p className="text-xs font-medium truncate">{item.title}</p>
+                              <p
+                                className={`text-[11px] tabular-nums ${
+                                  isCurrent ? 'text-[#E8DFC8]' : 'text-slate-500'
+                                }`}
+                              >
+                                {item.durationMinutes} دقيقة
+                              </p>
+                            </div>
+                            {isCurrent && <Play className="w-3.5 h-3.5 text-[#F3D37A] shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
                 disabled={!nextLecture}
@@ -326,47 +427,6 @@ export function LectureViewer({
                 </ul>
               )}
             </div>
-
-            {/* Same-Subject Lecture Playlist for Instant Switching */}
-            {subjectLectures.length > 0 && (
-              <div className="space-y-3 pt-4 border-t border-[#E8DFC8]">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-base font-bold text-[#082E23]">
-                    محاضرات مادة {lecture.subject}
-                  </h2>
-                  <span className="text-xs text-slate-500 tabular-nums">
-                    {subjectLectures.length} دروس
-                  </span>
-                </div>
-                <div className="max-h-64 overflow-y-auto divide-y divide-[#EFE8D5] border border-[#E8DFC8] rounded-lg bg-white">
-                  {subjectLectures.map((item, idx) => {
-                    const isCurrent = item.id === lecture.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => onSelectLecture(item.id)}
-                        className={`w-full text-right px-3.5 py-2.5 flex items-center gap-2.5 transition-colors cursor-pointer ${
-                          isCurrent
-                            ? 'bg-[#0F5A45] text-white'
-                            : 'hover:bg-[#FBF9F4] text-[#082E23]'
-                        }`}
-                      >
-                        <span
-                          className={`text-xs font-mono tabular-nums shrink-0 ${
-                            isCurrent ? 'text-[#F3D37A]' : 'text-slate-400'
-                          }`}
-                        >
-                          {String(idx + 1).padStart(2, '0')}
-                        </span>
-                        <span className="text-xs font-medium truncate flex-1">{item.title}</span>
-                        {isCurrent && <Play className="w-3.5 h-3.5 text-[#F3D37A] shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
 
             {/* Linked Lecture Quiz Section */}
             <div className="space-y-4 pt-4 border-t border-[#E8DFC8]">
