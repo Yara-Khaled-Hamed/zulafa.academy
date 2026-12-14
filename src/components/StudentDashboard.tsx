@@ -130,30 +130,30 @@ export function StudentDashboard({
   const quickJumpSubjects = useMemo(() => {
     const introCoreSubjects = SUBJECT_OPTIONS.slice(0, 4);
     const activeSubjectsList = SUBJECT_OPTIONS.filter(
-      (subj, idx) => idx < 4 || lectures.some((l) => l.subject === subj)
+      (subj, idx) => idx < 4 || releasedLectures.some((l) => l.subject === subj)
     );
     return activeSubjectsList.length > 0 ? activeSubjectsList : [...introCoreSubjects];
-  }, [lectures]);
+  }, [releasedLectures]);
 
   const subjectCountsMap = useMemo(() => {
-    const map = new Map<string, { all: number; released: number; thisWeek: number }>();
-    for (const lec of lectures) {
-      const entry = map.get(lec.subject) || { all: 0, released: 0, thisWeek: 0 };
-      entry.all += 1;
-      if (getLectureAvailability(lec, nowMs) === 'released') {
-        entry.released += 1;
-      }
+    const map = new Map<string, { released: number; thisWeek: number }>();
+    for (const lec of releasedLectures) {
+      const entry = map.get(lec.subject) || { released: 0, thisWeek: 0 };
+      entry.released += 1;
       if (isLectureReleasedThisWeek(lec, nowMs)) {
         entry.thisWeek += 1;
       }
       map.set(lec.subject, entry);
     }
     return map;
-  }, [lectures, nowMs]);
+  }, [releasedLectures, nowMs]);
 
   const subjectAllLectures = useMemo(
-    () => (selectedSubjectPage ? lectures.filter((l) => l.subject === selectedSubjectPage) : []),
-    [lectures, selectedSubjectPage]
+    () =>
+      selectedSubjectPage
+        ? releasedLectures.filter((l) => l.subject === selectedSubjectPage)
+        : [],
+    [releasedLectures, selectedSubjectPage]
   );
 
   const subjectQuizzes = useMemo(() => {
@@ -215,7 +215,7 @@ export function StudentDashboard({
   }
 
   const selectedLecture = selectedLectureId
-    ? lectures.find((l) => l.id === selectedLectureId) || null
+    ? releasedLectures.find((l) => l.id === selectedLectureId) || null
     : null;
   const selectedQuiz = selectedQuizId
     ? quizzes.find((q) => q.id === selectedQuizId) || null
@@ -722,7 +722,7 @@ export function StudentDashboard({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
               {quickJumpSubjects.map((subj) => {
-                const counts = subjectCountsMap.get(subj) || { all: 0, released: 0, thisWeek: 0 };
+                const counts = subjectCountsMap.get(subj) || { released: 0, thisWeek: 0 };
                 const info = getSubjectDetailInfo(subj);
                 return (
                   <button
@@ -744,7 +744,7 @@ export function StudentDashboard({
                     <div className="pt-2.5 border-t border-[#EFE8D5] flex items-center justify-between gap-2 text-xs">
                       <span className="text-slate-600 tabular-nums">
                         هذا الأسبوع: <strong className="text-[#0F5A45]">{counts.thisWeek}</strong> · الكل:{' '}
-                        {counts.released}/{counts.all}
+                        {counts.released}
                       </span>
                       <span className="inline-flex items-center gap-1 text-[#0F5A45] font-semibold shrink-0">
                         <span>عرض المادة</span>
@@ -832,7 +832,7 @@ export function StudentDashboard({
               </p>
               {!normalizedSearch && (
                 <p className="text-xs text-slate-500">
-                  اضغط على أي مادة بالأعلى للانتقال إلى صفحتها واستعراض جميع المحاضرات السابقة والمجدولة.
+                  اضغط على أي مادة بالأعلى للانتقال إلى صفحتها واستعراض جميع المحاضرات السابقة المتاحة.
                 </p>
               )}
             </div>

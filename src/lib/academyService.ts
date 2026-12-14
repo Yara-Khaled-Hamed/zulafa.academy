@@ -648,7 +648,7 @@ export async function listLecturesForCohort(
 export async function listAllLectures(): Promise<Lecture[]> {
   const path = 'lectures';
   try {
-    const q = query(collection(db, path), orderBy('orderIndex', 'asc'), limit(300));
+    const q = query(collection(db, path), orderBy('orderIndex', 'asc'), limit(1500));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Lecture, 'id'>) }));
   } catch (error) {
@@ -736,6 +736,88 @@ export async function saveLecture(input: {
   }
 }
 
+export async function bulkImportLectures(input: {
+  cohortId: string;
+  rows: Array<{
+    title: string;
+    subject: SubjectName;
+    lecturerName: string;
+    orderIndex: number;
+    releaseAt: string;
+    durationMinutes: number;
+    videoUrl: string;
+    audioUrl: string;
+    summary: string;
+    materials: LectureMaterial[];
+    isPublished: boolean;
+  }>;
+}): Promise<{ importedCount: number }> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
+  if (!input.cohortId || input.rows.length === 0) {
+    return { importedCount: 0 };
+  }
+
+  const chunkSize = 200;
+  const baseStamp = Date.now();
+  let totalImported = 0;
+
+  try {
+    for (let i = 0; i < input.rows.length; i += chunkSize) {
+      const slice = input.rows.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+
+      slice.forEach((row, offset) => {
+        const globalIdx = i + offset;
+        const lectureId = `lec_${baseStamp}_${globalIdx}`;
+        const parsedDate = new Date(row.releaseAt);
+        const safeDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+        const releaseTimestamp = Timestamp.fromDate(safeDate);
+        const cleanTitle = clampString(row.title, FIELD_LIMITS.lectureTitleMax);
+        const rawLecturer = row.lecturerName.trim();
+        const cleanLecturer = clampString(
+          rawLecturer.length >= 2 ? rawLecturer : 'الشيخ المحاضر',
+          FIELD_LIMITS.lecturerNameMax
+        );
+        const sanitizedMaterials = row.materials
+          .slice(0, FIELD_LIMITS.maxMaterials)
+          .filter((m) => m.title.trim() && m.url.trim())
+          .map((m) => ({
+            title: clampString(m.title, FIELD_LIMITS.materialTitleMax),
+            type: m.type,
+            url: clampString(m.url, FIELD_LIMITS.materialUrlMax),
+          }));
+
+        batch.set(doc(db, 'lectures', lectureId), {
+          cohortId: input.cohortId,
+          title: cleanTitle,
+          subject: row.subject,
+          lecturerName: cleanLecturer,
+          orderIndex: Math.max(0, Math.min(500, Math.round(row.orderIndex))),
+          releaseAt: safeDate.toISOString(),
+          releaseTimestamp,
+          durationMinutes: Math.max(1, Math.min(600, Math.round(row.durationMinutes || 45))),
+          videoUrl: clampString(row.videoUrl || '', FIELD_LIMITS.videoUrlMax),
+          audioUrl: clampString(row.audioUrl || '', FIELD_LIMITS.videoUrlMax),
+          summary: clampString(row.summary || '', FIELD_LIMITS.summaryMax),
+          materials: sanitizedMaterials,
+          isPublished: row.isPublished,
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      await batch.commit();
+      totalImported += slice.length;
+    }
+
+    return { importedCount: totalImported };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'lectures/bulk');
+  }
+}
+
 export async function deleteLecture(lectureId: string): Promise<void> {
   const path = `lectures/${lectureId}`;
   try {
@@ -769,7 +851,7 @@ export async function listQuizzesForCohort(
 export async function listAllQuizzes(): Promise<Quiz[]> {
   const path = 'quizzes';
   try {
-    const q = query(collection(db, path), limit(300));
+    const q = query(collection(db, path), limit(1500));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Quiz, 'id'>) }));
   } catch (error) {

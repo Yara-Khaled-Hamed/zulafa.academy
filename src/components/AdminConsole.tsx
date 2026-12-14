@@ -17,6 +17,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { AdminLecturesExcelImport } from './AdminLecturesExcelImport';
 import { AdminResultsExplorer, type UnifiedStudentRow } from './AdminResultsExplorer';
 import { auth, BOOTSTRAPPED_ADMIN_EMAIL } from '../lib/firebase';
 import {
@@ -116,6 +117,17 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [resettingStudentKey, setResettingStudentKey] = useState<string | null>(null);
   const [resetStudentPassInput, setResetStudentPassInput] = useState('123456');
   const [resetStudentMustChange, setResetStudentMustChange] = useState(true);
+
+  // Lectures & Quizzes Filter State
+  const [lecFilterCohortId, setLecFilterCohortId] = useState<string>('all');
+  const [lecFilterSubject, setLecFilterSubject] = useState<string>('all');
+  const [lecFilterDate, setLecFilterDate] = useState<string>('');
+  const [lecFilterSearch, setLecFilterSearch] = useState<string>('');
+
+  const [quizFilterCohortId, setQuizFilterCohortId] = useState<string>('all');
+  const [quizFilterSubject, setQuizFilterSubject] = useState<string>('all');
+  const [quizFilterDate, setQuizFilterDate] = useState<string>('');
+  const [quizFilterSearch, setQuizFilterSearch] = useState<string>('');
 
   // Cohort Form State
   const [editingCohortId, setEditingCohortId] = useState<string | undefined>();
@@ -580,6 +592,55 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
   const cohortMap = new Map(cohorts.map((c) => [c.id, c.name]));
 
+  const lectureById = useMemo(() => {
+    const map = new Map<string, Lecture>();
+    lectures.forEach((l) => map.set(l.id, l));
+    return map;
+  }, [lectures]);
+
+  const filteredAdminLectures = useMemo(() => {
+    const q = lecFilterSearch.trim().toLowerCase();
+    return lectures.filter((lec) => {
+      if (lecFilterCohortId !== 'all' && lec.cohortId !== lecFilterCohortId) return false;
+      if (lecFilterSubject !== 'all' && lec.subject !== lecFilterSubject) return false;
+      if (lecFilterDate) {
+        const localDate = toLocalDateTimeInput(lec.releaseAt).slice(0, 10);
+        if (localDate !== lecFilterDate) return false;
+      }
+      if (q) {
+        const hit =
+          lec.title.toLowerCase().includes(q) ||
+          lec.lecturerName.toLowerCase().includes(q) ||
+          lec.subject.toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [lectures, lecFilterCohortId, lecFilterSubject, lecFilterDate, lecFilterSearch]);
+
+  const filteredAdminQuizzes = useMemo(() => {
+    const q = quizFilterSearch.trim().toLowerCase();
+    return quizzes.filter((quiz) => {
+      if (quizFilterCohortId !== 'all' && quiz.cohortId !== quizFilterCohortId) return false;
+      const linkedLec = lectureById.get(quiz.lectureId);
+      const quizSubject = linkedLec?.subject || '';
+      if (quizFilterSubject !== 'all' && quizSubject !== quizFilterSubject) return false;
+      if (quizFilterDate) {
+        const openDate = toLocalDateTimeInput(quiz.openAt).slice(0, 10);
+        const closeDate = toLocalDateTimeInput(quiz.closeAt).slice(0, 10);
+        if (openDate !== quizFilterDate && closeDate !== quizFilterDate) return false;
+      }
+      if (q) {
+        const hit =
+          quiz.title.toLowerCase().includes(q) ||
+          quiz.lectureTitle.toLowerCase().includes(q) ||
+          quizSubject.toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [quizzes, lectureById, quizFilterCohortId, quizFilterSubject, quizFilterDate, quizFilterSearch]);
+
   const unifiedStudents = useMemo<UnifiedStudentRow[]>(() => {
     const byEmail = new Map<string, UnifiedStudentRow>();
 
@@ -912,11 +973,23 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
           {/* TAB 2: LECTURES & MATERIALS */}
           {tab === 'lectures' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-              <form
-                onSubmit={handleSaveLecture}
-                className="lg:col-span-6 bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4"
-              >
+            <div className="space-y-8">
+              <AdminLecturesExcelImport
+                cohorts={cohorts}
+                existingLecturesCount={lectures.length}
+                onImported={async (msg) => {
+                  setFeedback({ type: 'ok', text: msg });
+                  await loadAllAdminData();
+                  onDataChanged();
+                }}
+                onError={(msg) => setFeedback({ type: 'err', text: msg })}
+              />
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                <form
+                  onSubmit={handleSaveLecture}
+                  className="lg:col-span-6 bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4"
+                >
                 <div className="flex items-center justify-between">
                   <h2 className="text-xl font-bold text-[#082E23]">
                     {editingLectureId ? 'تعديل المحاضرة' : 'إضافة محاضرة مجدولة'}
@@ -1157,73 +1230,169 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                 </button>
               </form>
 
-              <div className="lg:col-span-6 bg-white border border-[#E8DFC8] rounded-xl divide-y divide-[#E8DFC8]">
-                {lectures.length === 0 ? (
-                  <p className="p-8 text-center text-sm text-slate-500">لا توجد محاضرات مضافة بعد.</p>
-                ) : (
-                  lectures.map((lec) => (
-                    <div key={lec.id} className="p-5 flex items-start justify-between gap-4">
-                      <div className="space-y-1">
-                        <p className="text-xs text-slate-500 tabular-nums">
-                          {cohortMap.get(lec.cohortId) || lec.cohortId} · {lec.subject} · {lec.materials.length} مرفقات
-                        </p>
-                        <h3 className="text-sm font-bold text-[#082E23]">{lec.title}</h3>
-                        <p className="text-xs text-slate-600 tabular-nums">
-                          موعد النزول: {formatArabicDateShort(lec.releaseAt)} · {lec.lecturerName}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
+              <div className="lg:col-span-6 bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
+                {/* Filter Bar for Lectures */}
+                <div className="p-4 bg-[#FBF9F4] border-b border-[#E8DFC8] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-[#082E23]">
+                      المحاضرات المضافة ({filteredAdminLectures.length} من {lectures.length})
+                    </h3>
+                    {(lecFilterCohortId !== 'all' ||
+                      lecFilterSubject !== 'all' ||
+                      lecFilterDate ||
+                      lecFilterSearch) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLecFilterCohortId('all');
+                          setLecFilterSubject('all');
+                          setLecFilterDate('');
+                          setLecFilterSearch('');
+                        }}
+                        className="text-xs font-medium text-[#0F5A45] hover:underline cursor-pointer"
+                      >
+                        مسح الفلاتر
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select
+                      aria-label="تصفية المحاضرات حسب المادة"
+                      value={lecFilterSubject}
+                      onChange={(e) => setLecFilterSubject(e.target.value)}
+                      className="px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                    >
+                      <option value="all">جميع المواد</option>
+                      {SUBJECT_OPTIONS.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+
+                    <input
+                      type="date"
+                      aria-label="تصفية المحاضرات حسب التاريخ"
+                      value={lecFilterDate}
+                      onChange={(e) => setLecFilterDate(e.target.value)}
+                      className="px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                    />
+
+                    <select
+                      aria-label="تصفية المحاضرات حسب الدفعة"
+                      value={lecFilterCohortId}
+                      onChange={(e) => setLecFilterCohortId(e.target.value)}
+                      className="px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                    >
+                      <option value="all">جميع الدفعات</option>
+                      {cohorts.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={lecFilterSearch}
+                        onChange={(e) => setLecFilterSearch(e.target.value)}
+                        placeholder="بحث بعنوان المحاضرة أو المحاضر..."
+                        className="w-full pr-8 pl-7 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                      />
+                      {lecFilterSearch && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setEditingLectureId(lec.id);
-                            setLecCohortId(lec.cohortId);
-                            setLecTitle(lec.title);
-                            setLecSubject(lec.subject);
-                            setLecLecturer(lec.lecturerName);
-                            setLecOrder(lec.orderIndex);
-                            setLecReleaseLocal(toLocalDateTimeInput(lec.releaseAt));
-                            setLecDuration(lec.durationMinutes);
-                            setLecVideoUrl(lec.videoUrl);
-                            setLecAudioUrl(lec.audioUrl || '');
-                            setLecSummary(lec.summary);
-                            setLecPublished(lec.isPublished);
-                            setLecMaterials(
-                              lec.materials.length > 0
-                                ? lec.materials
-                                : [{ title: '', type: 'pdf', url: '' }]
-                            );
-                          }}
-                          className="p-2 border border-[#E8DFC8] rounded-lg text-slate-600 hover:bg-[#F5EFE0] cursor-pointer"
+                          onClick={() => setLecFilterSearch('')}
+                          className="absolute left-2 top-2 text-slate-400 hover:text-[#082E23] cursor-pointer"
                         >
-                          <Edit3 className="w-4 h-4" />
+                          <X className="w-3.5 h-3.5" />
                         </button>
-                        {confirmDeleteId === lec.id ? (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await deleteLecture(lec.id);
-                              setConfirmDeleteId(null);
-                              await loadAllAdminData();
-                              onDataChanged();
-                            }}
-                            className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
-                          >
-                            تأكيد
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(lec.id)}
-                            className="p-2 border border-[#E8DFC8] rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
+                      )}
                     </div>
-                  ))
-                )}
+                  </div>
+                </div>
+
+                <div className="divide-y divide-[#E8DFC8]">
+                  {filteredAdminLectures.length === 0 ? (
+                    <p className="p-8 text-center text-sm text-slate-500">
+                      {lectures.length === 0
+                        ? 'لا توجد محاضرات مضافة بعد.'
+                        : 'لا توجد محاضرات مطابقة للفلتر المختار.'}
+                    </p>
+                  ) : (
+                    filteredAdminLectures.map((lec) => (
+                      <div key={lec.id} className="p-5 flex items-start justify-between gap-4">
+                        <div className="space-y-1">
+                          <p className="text-xs text-slate-500 tabular-nums">
+                            {cohortMap.get(lec.cohortId) || lec.cohortId} ·{' '}
+                            <span className="font-semibold text-[#0F5A45]">{lec.subject}</span> ·{' '}
+                            {lec.materials.length} مرفقات
+                          </p>
+                          <h3 className="text-sm font-bold text-[#082E23]">{lec.title}</h3>
+                          <p className="text-xs text-slate-600 tabular-nums">
+                            موعد النزول: {formatArabicDateShort(lec.releaseAt)} · {lec.lecturerName}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingLectureId(lec.id);
+                              setLecCohortId(lec.cohortId);
+                              setLecTitle(lec.title);
+                              setLecSubject(lec.subject);
+                              setLecLecturer(lec.lecturerName);
+                              setLecOrder(lec.orderIndex);
+                              setLecReleaseLocal(toLocalDateTimeInput(lec.releaseAt));
+                              setLecDuration(lec.durationMinutes);
+                              setLecVideoUrl(lec.videoUrl);
+                              setLecAudioUrl(lec.audioUrl || '');
+                              setLecSummary(lec.summary);
+                              setLecPublished(lec.isPublished);
+                              setLecMaterials(
+                                lec.materials.length > 0
+                                  ? lec.materials
+                                  : [{ title: '', type: 'pdf', url: '' }]
+                              );
+                              window.scrollTo({ top: 180, behavior: 'smooth' });
+                            }}
+                            className="p-2 border border-[#E8DFC8] rounded-lg text-slate-600 hover:bg-[#F5EFE0] cursor-pointer"
+                            title="تعديل المحاضرة"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          {confirmDeleteId === lec.id ? (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await deleteLecture(lec.id);
+                                setConfirmDeleteId(null);
+                                await loadAllAdminData();
+                                onDataChanged();
+                              }}
+                              className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
+                            >
+                              تأكيد
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(lec.id)}
+                              className="p-2 border border-[#E8DFC8] rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                              title="حذف المحاضرة"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
               </div>
             </div>
           )}
@@ -1473,67 +1642,174 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                 </button>
               </form>
 
-              <div className="lg:col-span-6 bg-white border border-[#E8DFC8] rounded-xl divide-y divide-[#E8DFC8]">
-                {quizzes.length === 0 ? (
-                  <p className="p-8 text-center text-sm text-slate-500">لا توجد اختبارات مضافة بعد.</p>
-                ) : (
-                  quizzes.map((q) => (
-                    <div key={q.id} className="p-5 flex items-start justify-between gap-4">
-                      <div className="space-y-1">
-                        <p className="text-xs text-slate-500 tabular-nums">
-                          {cohortMap.get(q.cohortId) || q.cohortId} · {q.questions.length} أسئلة
-                        </p>
-                        <h3 className="text-sm font-bold text-[#082E23]">{q.title}</h3>
-                        <p className="text-xs text-slate-600 tabular-nums">
-                          يفتح: {formatArabicDateShort(q.openAt)} — يغلق: {formatArabicDateShort(q.closeAt)}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
+              <div className="lg:col-span-6 bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
+                {/* Filter Bar for Quizzes */}
+                <div className="p-4 bg-[#FBF9F4] border-b border-[#E8DFC8] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-[#082E23]">
+                      الاختبارات المضافة ({filteredAdminQuizzes.length} من {quizzes.length})
+                    </h3>
+                    {(quizFilterCohortId !== 'all' ||
+                      quizFilterSubject !== 'all' ||
+                      quizFilterDate ||
+                      quizFilterSearch) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuizFilterCohortId('all');
+                          setQuizFilterSubject('all');
+                          setQuizFilterDate('');
+                          setQuizFilterSearch('');
+                        }}
+                        className="text-xs font-medium text-[#0F5A45] hover:underline cursor-pointer"
+                      >
+                        مسح الفلاتر
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select
+                      aria-label="تصفية الاختبارات حسب المادة"
+                      value={quizFilterSubject}
+                      onChange={(e) => setQuizFilterSubject(e.target.value)}
+                      className="px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                    >
+                      <option value="all">جميع المواد</option>
+                      {SUBJECT_OPTIONS.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+
+                    <input
+                      type="date"
+                      aria-label="تصفية الاختبارات حسب التاريخ"
+                      value={quizFilterDate}
+                      onChange={(e) => setQuizFilterDate(e.target.value)}
+                      className="px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                    />
+
+                    <select
+                      aria-label="تصفية الاختبارات حسب الدفعة"
+                      value={quizFilterCohortId}
+                      onChange={(e) => setQuizFilterCohortId(e.target.value)}
+                      className="px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                    >
+                      <option value="all">جميع الدفعات</option>
+                      {cohorts.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={quizFilterSearch}
+                        onChange={(e) => setQuizFilterSearch(e.target.value)}
+                        placeholder="بحث بعنوان الاختبار أو المحاضرة..."
+                        className="w-full pr-8 pl-7 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                      />
+                      {quizFilterSearch && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setEditingQuizId(q.id);
-                            setQuizCohortId(q.cohortId);
-                            setQuizLectureId(q.lectureId);
-                            setQuizTitle(q.title);
-                            setQuizInstructions(q.instructions);
-                            setQuizOpenLocal(toLocalDateTimeInput(q.openAt));
-                            setQuizCloseLocal(toLocalDateTimeInput(q.closeAt));
-                            setQuizDuration(q.durationMinutes);
-                            setQuizPassing(q.passingScore);
-                            setQuizPublished(q.isPublished);
-                            setQuizQuestions(q.questions);
-                          }}
-                          className="p-2 border border-[#E8DFC8] rounded-lg text-slate-600 hover:bg-[#F5EFE0] cursor-pointer"
+                          onClick={() => setQuizFilterSearch('')}
+                          className="absolute left-2 top-2 text-slate-400 hover:text-[#082E23] cursor-pointer"
                         >
-                          <Edit3 className="w-4 h-4" />
+                          <X className="w-3.5 h-3.5" />
                         </button>
-                        {confirmDeleteId === q.id ? (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await deleteQuiz(q.id);
-                              setConfirmDeleteId(null);
-                              await loadAllAdminData();
-                              onDataChanged();
-                            }}
-                            className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
-                          >
-                            تأكيد
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(q.id)}
-                            className="p-2 border border-[#E8DFC8] rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
+                      )}
                     </div>
-                  ))
-                )}
+                  </div>
+                </div>
+
+                <div className="divide-y divide-[#E8DFC8]">
+                  {filteredAdminQuizzes.length === 0 ? (
+                    <p className="p-8 text-center text-sm text-slate-500">
+                      {quizzes.length === 0
+                        ? 'لا توجد اختبارات مضافة بعد.'
+                        : 'لا توجد اختبارات مطابقة للفلتر المختار.'}
+                    </p>
+                  ) : (
+                    filteredAdminQuizzes.map((q) => {
+                      const linkedSubject = lectureById.get(q.lectureId)?.subject;
+                      return (
+                        <div key={q.id} className="p-5 flex items-start justify-between gap-4">
+                          <div className="space-y-1">
+                            <p className="text-xs text-slate-500 tabular-nums">
+                              {cohortMap.get(q.cohortId) || q.cohortId}
+                              {linkedSubject ? (
+                                <>
+                                  {' · '}
+                                  <span className="font-semibold text-[#0F5A45]">
+                                    {linkedSubject}
+                                  </span>
+                                </>
+                              ) : null}
+                              {' · '}
+                              {q.questions.length} أسئلة
+                            </p>
+                            <h3 className="text-sm font-bold text-[#082E23]">{q.title}</h3>
+                            <p className="text-xs text-slate-600 tabular-nums">
+                              يفتح: {formatArabicDateShort(q.openAt)} — يغلق:{' '}
+                              {formatArabicDateShort(q.closeAt)}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingQuizId(q.id);
+                                setQuizCohortId(q.cohortId);
+                                setQuizLectureId(q.lectureId);
+                                setQuizTitle(q.title);
+                                setQuizInstructions(q.instructions);
+                                setQuizOpenLocal(toLocalDateTimeInput(q.openAt));
+                                setQuizCloseLocal(toLocalDateTimeInput(q.closeAt));
+                                setQuizDuration(q.durationMinutes);
+                                setQuizPassing(q.passingScore);
+                                setQuizPublished(q.isPublished);
+                                setQuizQuestions(q.questions);
+                                window.scrollTo({ top: 180, behavior: 'smooth' });
+                              }}
+                              className="p-2 border border-[#E8DFC8] rounded-lg text-slate-600 hover:bg-[#F5EFE0] cursor-pointer"
+                              title="تعديل الاختبار"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            {confirmDeleteId === q.id ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await deleteQuiz(q.id);
+                                  setConfirmDeleteId(null);
+                                  await loadAllAdminData();
+                                  onDataChanged();
+                                }}
+                                className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
+                              >
+                                تأكيد
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(q.id)}
+                                className="p-2 border border-[#E8DFC8] rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                title="حذف الاختبار"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
               </div>
             </div>
           )}
