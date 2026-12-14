@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getRedirectResult, onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { deleteUser, onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth } from './lib/firebase';
 import {
   checkIsAdmin,
@@ -11,6 +11,7 @@ import {
   listLecturesForCohort,
   listQuizzesForCohort,
   listSubmissionsForStudent,
+  markPreEnrolledClaimed,
 } from './lib/academyService';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar, type ActiveSection } from './components/Navbar';
@@ -49,27 +50,142 @@ function ZulfiAcademyApp() {
   const [activeSection, setActiveSection] = useState<ActiveSection>('lectures');
   const [navTick, setNavTick] = useState(0);
   const [loginViewOpen, setLoginViewOpen] = useState(false);
+  const [externalAuthError, setExternalAuthError] = useState('');
 
   const loadWorkspaceData = useCallback(
     async (currentUser: User, adminFlag: boolean, preferredSupervisorCohortId?: string) => {
       setDataLoading(true);
       try {
-        const [activeCohorts, profile, adminHash] = await Promise.all([
+        const pendingEmail = sessionStorage.getItem('zulfi_pending_signup_email') || '';
+        const pendingHash = sessionStorage.getItem('zulfi_pending_signup_hash') || '';
+        const isPendingFirstSignup =
+          Boolean(pendingHash) &&
+          pendingEmail === (currentUser.email || '').trim().toLowerCase();
+        if (isPendingFirstSignup) {
+          sessionStorage.removeItem('zulfi_pending_signup_email');
+          sessionStorage.removeItem('zulfi_pending_signup_hash');
+        }
+
+        const signedInWithPassword = currentUser.providerData.some(
+          (p) => p.providerId === 'password'
+        );
+
+        let firestorePermissionError = false;
+        const capturePermErr = (err: unknown) => {
+          const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+          const code = ((err as { code?: string })?.code || '').toLowerCase();
+          if (
+            code.includes('permission-denied') ||
+            msg.includes('missing or insufficient permissions') ||
+            msg.includes('permission-denied') ||
+            msg.includes('permission_denied')
+          ) {
+            firestorePermissionError = true;
+          }
+        };
+
+        const [activeCohorts, initialProfile, adminHash] = await Promise.all([
           listCohorts(true).catch(() => [] as Cohort[]),
-          getStudentProfile(currentUser.uid).catch(() => null),
+          getStudentProfile(currentUser.uid).catch((err) => {
+            capturePermErr(err);
+            return null;
+          }),
           adminFlag
-            ? getAdminPasswordHash(currentUser.uid, currentUser.email).catch(() => null)
+            ? getAdminPasswordHash(currentUser.uid, currentUser.email).catch((err) => {
+                capturePermErr(err);
+                return null;
+              })
             : Promise.resolve(null),
         ]);
+
+        let profile = initialProfile;
+        let pre: PreEnrolledStudent | null = null;
+        if (!profile && currentUser.email) {
+          try {
+            pre = await getPreEnrolledStudent(currentUser.email);
+          } catch (err) {
+            capturePermErr(err);
+            pre = null;
+          }
+        }
+
+        const permErrorMessage =
+          'تعذر إتمام تسجيل الدخول في الوقت الحالي. يرجى المحاولة مرة أخرى لاحقاً أو التواصل مع إدارة الأكاديمية.';
+
+        if (firestorePermissionError && !profile && !pre && !adminFlag) {
+          sessionStorage.removeItem('zulfi_verified_initial_pw');
+          setExternalAuthError(permErrorMessage);
+          if (isPendingFirstSignup) {
+            setLoginViewOpen(true);
+            await deleteUser(currentUser).catch(() => signOut(auth));
+            return;
+          }
+        }
+
+        // Validate brand-new Email+Password account creation against DB lists & passwords
+        if (isPendingFirstSignup) {
+          if (adminFlag) {
+            if (adminHash && pendingHash !== adminHash) {
+              sessionStorage.removeItem('zulfi_verified_initial_pw');
+              setExternalAuthError('كلمة المرور غير صحيحة لهذا البريد.');
+              setLoginViewOpen(true);
+              await deleteUser(currentUser).catch(() => signOut(auth));
+              return;
+            }
+          } else if (!profile) {
+            if (!pre) {
+              sessionStorage.removeItem('zulfi_verified_initial_pw');
+              setExternalAuthError(
+                firestorePermissionError
+                  ? permErrorMessage
+                  : 'هذا البريد غير مسجل في قوائم الأكاديمية. يُرجى مراجعة إدارة الأكاديمية أو مشرف الدفعة.'
+              );
+              setLoginViewOpen(true);
+              await deleteUser(currentUser).catch(() => signOut(auth));
+              return;
+            }
+            if (pendingHash !== pre.defaultPinHash) {
+              sessionStorage.removeItem('zulfi_verified_initial_pw');
+              setExternalAuthError('كلمة المرور غير مطابقة لكلمة المرور المسجلة لهذا البريد.');
+              setLoginViewOpen(true);
+              await deleteUser(currentUser).catch(() => signOut(auth));
+              return;
+            }
+            // If admin assigned a personal password with no forced change, activate profile immediately
+            if (!pre.mustChangePassword) {
+              try {
+                profile = await createOrUpdateStudentProfile({
+                  uid: currentUser.uid,
+                  fullName: pre.fullName,
+                  email: currentUser.email || pre.email,
+                  cohortId: pre.cohortId,
+                  cohortName: pre.cohortName,
+                  existingPinHash: pre.defaultPinHash,
+                  mustChangePassword: false,
+                });
+                await markPreEnrolledClaimed(pre.email).catch(() => {});
+                pre = null;
+                sessionStorage.removeItem('zulfi_verified_initial_pw');
+              } catch {
+                // Fall back to pre-enrolled flow if immediate activation failed
+              }
+            }
+          }
+        }
+
         setCohorts(activeCohorts);
         setStudentProfile(profile);
         setAdminPasswordHash(adminHash);
 
         let adminSession = false;
         if (adminFlag) {
+          const unlockedKey = `zulfi_admin_unlocked_${currentUser.uid}`;
           adminSession =
             Boolean(adminHash) &&
-            sessionStorage.getItem(`zulfi_admin_unlocked_${currentUser.uid}`) === '1';
+            (signedInWithPassword || sessionStorage.getItem(unlockedKey) === '1');
+          if (adminSession) {
+            sessionStorage.setItem(unlockedKey, '1');
+          }
           setAdminUnlocked(adminSession);
         } else {
           setAdminUnlocked(false);
@@ -78,10 +194,6 @@ function ZulfiAcademyApp() {
         if (profile) {
           setPreEnrolled(null);
           const pinKey = `zulfi_pin_verified_${currentUser.uid}`;
-          const signedInWithPassword = currentUser.providerData.some(
-            (p) => p.providerId === 'password'
-          );
-          // Users who signed in via email+password or unlocked admins do not need a second PIN prompt
           const verifiedSession =
             !profile.mustChangePassword &&
             (adminSession || signedInWithPassword || sessionStorage.getItem(pinKey) === '1');
@@ -104,14 +216,6 @@ function ZulfiAcademyApp() {
           }
         } else {
           setPinUnlocked(false);
-          let pre: PreEnrolledStudent | null = null;
-          if (currentUser.email) {
-            try {
-              pre = await getPreEnrolledStudent(currentUser.email);
-            } catch {
-              pre = null;
-            }
-          }
           setPreEnrolled(pre);
 
           if (adminFlag && adminSession && activeCohorts.length > 0) {
@@ -146,10 +250,6 @@ function ZulfiAcademyApp() {
   );
 
   useEffect(() => {
-    void getRedirectResult(auth).catch(() => {
-      // Handled within AuthPortal when redirect flow is triggered
-    });
-
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       try {
@@ -211,14 +311,17 @@ function ZulfiAcademyApp() {
     if (user) {
       sessionStorage.removeItem(`zulfi_pin_verified_${user.uid}`);
       sessionStorage.removeItem(`zulfi_admin_unlocked_${user.uid}`);
+      sessionStorage.removeItem('zulfi_verified_initial_pw');
       setAdminUnlocked(false);
       setAdminPasswordHash(null);
       setPreEnrolled(null);
       setAccountModalOpen(false);
+      setExternalAuthError('');
       await signOut(auth);
       setActiveSection('lectures');
       setLoginViewOpen(false);
     } else {
+      setExternalAuthError('');
       setLoginViewOpen(true);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -297,6 +400,8 @@ function ZulfiAcademyApp() {
             adminPasswordHash={adminPasswordHash}
             preEnrolled={preEnrolled}
             loginViewOpen={loginViewOpen}
+            externalError={externalAuthError}
+            onClearExternalError={() => setExternalAuthError('')}
             onSetLoginView={setLoginViewOpen}
             onPinUnlocked={() => setPinUnlocked(true)}
             onProfileSaved={async (profile) => {

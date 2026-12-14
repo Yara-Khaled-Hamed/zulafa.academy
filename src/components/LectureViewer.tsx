@@ -213,9 +213,7 @@ export function LectureViewer({
                     <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-white space-y-4">
                       <PlayCircle className="w-12 h-12 text-[#F3D37A]" />
                       <p className="text-sm text-[#F5EFE0] max-w-md leading-relaxed">
-                        {video.kind === 'telegram-link'
-                          ? 'هذا الرابط يشير إلى قناة تليجرام خاصة؛ للتشغيل المباشر داخل الموقع استخدم رابط منشور عام من تليجرام أو Google Drive أو YouTube.'
-                          : 'التسجيل متاح عبر الرابط المرفق لهذه المحاضرة.'}
+                        التسجيل متاح عبر الرابط المرفق لهذه المحاضرة.
                       </p>
                       <div className="flex flex-wrap items-center justify-center gap-3">
                         <button

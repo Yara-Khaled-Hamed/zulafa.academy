@@ -267,7 +267,7 @@ function buildAcademySystemInstruction(ctx?: ChatContextInput): string {
     'نظام المنصة والحسابات:',
     '- تنزل المحاضرات (الصوتية أو المرئية) مع المرفقات والملخصات العلمية وتُشغَّل داخل المنصة مباشرة وفق الموعد المجدول.',
     '- تُفتح الاختبارات في مواعيدها المحددة مع تصحيح فوري وحفظ للدرجات في تبويب «نتائجي».',
-    '- الدخول مقتصر على الطلبة والمشرفين المسجلين لدى إدارة الأكاديمية فقط (عبر Google أو البريد وكلمة المرور). الطلبة المضافون مسبقاً يدخلون أول مرة بكلمة المرور الافتراضية ثم يعيّنون كلمة مرور شخصية، ويمكنهم تعديل الاسم وكلمة المرور لاحقاً من زر «حسابي» في الشريط العلوي.',
+    '- الدخول مقتصر على الطلبة والمشرفين المسجلين لدى إدارة الأكاديمية فقط عبر البريد الإلكتروني وكلمة المرور. الطلبة المضافون مسبقاً يدخلون أول مرة بكلمة المرور المسلمة لهم (أو الافتراضية ثم يعيّنون كلمة مرور شخصية)، ويمكنهم تعديل الاسم وكلمة المرور لاحقاً من زر «حسابي» في الشريط العلوي.',
     '',
     'ضوابط الإجابة:',
     '- التزم بالدقة والوضوح والإيجاز (فقرة قصيرة أو نقاط مرتبة عند الحاجة).',
@@ -504,6 +504,115 @@ async function startServer() {
     } catch {
       if (!res.headersSent) {
         res.status(502).send('Failed to stream media');
+      }
+    }
+  });
+
+  app.get('/api/drive/stream', async (req: Request, res: Response) => {
+    const driveId = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{10,120}$/.test(driveId)) {
+      res.status(400).send('Invalid Google Drive file id');
+      return;
+    }
+
+    const isAllowedDriveHost = (hostname: string) => {
+      const host = hostname.toLowerCase();
+      return (
+        host === 'drive.google.com' ||
+        host === 'docs.google.com' ||
+        host === 'drive.usercontent.google.com' ||
+        host.endsWith('.googleusercontent.com')
+      );
+    };
+
+    const controller = new AbortController();
+    req.on('close', () => controller.abort());
+
+    try {
+      const rangeHeader = req.headers.range;
+      let currentUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveId)}&confirm=t`;
+      let upstream: globalThis.Response | null = null;
+
+      for (let hop = 0; hop < 6; hop++) {
+        const parsed = new URL(currentUrl);
+        if (parsed.protocol !== 'https:' || !isAllowedDriveHost(parsed.hostname)) {
+          upstream = null;
+          break;
+        }
+        const upstreamHeaders: Record<string, string> = {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        };
+        if (typeof rangeHeader === 'string' && /^bytes=\d*-\d*$/i.test(rangeHeader)) {
+          upstreamHeaders.Range = rangeHeader;
+        }
+
+        const resp = await fetch(currentUrl, {
+          method: 'GET',
+          headers: upstreamHeaders,
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+
+        if (resp.status >= 300 && resp.status < 400) {
+          const location = resp.headers.get('location');
+          if (!location) {
+            upstream = null;
+            break;
+          }
+          currentUrl = new URL(location, currentUrl).toString();
+          continue;
+        }
+
+        upstream = resp;
+        break;
+      }
+
+      if (!upstream) {
+        res.status(502).send('Invalid redirect from Google Drive');
+        return;
+      }
+
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(upstream.status).send('Drive media unavailable');
+        return;
+      }
+
+      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      if (/text\/html/i.test(contentType)) {
+        res.status(403).send('Google Drive file is not publicly downloadable');
+        return;
+      }
+
+      const safeType = /^(audio|video|application\/octet-stream|application\/ogg)/i.test(contentType)
+        ? contentType
+        : 'application/octet-stream';
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', safeType);
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
+
+      const contentLength = upstream.headers.get('content-length');
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as NodeReadableStream);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502);
+        res.end();
+      });
+      nodeStream.pipe(res);
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).send('Failed to stream Google Drive media');
       }
     }
   });

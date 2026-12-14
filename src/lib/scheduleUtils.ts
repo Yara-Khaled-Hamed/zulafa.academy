@@ -109,6 +109,10 @@ export function getTelegramStreamProxyUrl(cdnUrl: string): string {
   return `/api/telegram/stream?url=${encodeURIComponent(cdnUrl)}`;
 }
 
+export function getDriveStreamProxyUrl(driveId: string): string {
+  return `/api/drive/stream?id=${encodeURIComponent(driveId)}`;
+}
+
 export function resolveTelegramMediaClient(rawUrl: string): Promise<TelegramResolvedMedia | null> {
   const tg = parseTelegramUrl(rawUrl);
   if (!tg.isTelegram || !tg.canEmbed) return Promise.resolve(null);
@@ -302,6 +306,7 @@ export interface AudioUrlInfo {
   embedUrl: string;
   isDriveIframe: boolean;
   drivePreviewUrl: string;
+  driveId?: string;
 }
 
 export function getAudioUrlInfo(rawUrl: string): AudioUrlInfo {
@@ -317,6 +322,7 @@ export function getAudioUrlInfo(rawUrl: string): AudioUrlInfo {
       embedUrl: preview,
       isDriveIframe: true,
       drivePreviewUrl: preview,
+      driveId,
     };
   }
 

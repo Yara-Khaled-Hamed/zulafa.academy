@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   getAudioUrlInfo,
+  getDriveStreamProxyUrl,
   getTelegramStreamProxyUrl,
   resolveTelegramMediaClient,
   type TelegramResolvedMedia,
@@ -72,6 +73,8 @@ export function AudioRecordingPlayer({ title, url, compact = false }: AudioRecor
   const directTelegramCdnUrl = tgMedia?.audioUrl || tgMedia?.videoUrl || '';
   const effectiveStreamUrl = directTelegramCdnUrl
     ? getTelegramStreamProxyUrl(directTelegramCdnUrl)
+    : audioInfo.kind === 'drive' && audioInfo.driveId
+    ? getDriveStreamProxyUrl(audioInfo.driveId)
     : audioInfo.kind === 'audio'
     ? audioInfo.streamUrl
     : '';
@@ -217,7 +220,7 @@ export function AudioRecordingPlayer({ title, url, compact = false }: AudioRecor
           </div>
 
           {streamError && (
-            <div className="space-y-2 pt-1 border-t border-[#EFE8D5]">
+            <div className="space-y-2.5 pt-2 border-t border-[#EFE8D5]">
               {audioInfo.kind === 'telegram-embed' && audioInfo.embedUrl ? (
                 <iframe
                   src={audioInfo.embedUrl}
@@ -225,15 +228,15 @@ export function AudioRecordingPlayer({ title, url, compact = false }: AudioRecor
                   className="w-full h-44 rounded-md border border-[#E8DFC8] bg-white"
                 />
               ) : (
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#9E6B0D]">
-                  <span>تعذر بث هذا الرابط مباشرة في المتصفح؛ يمكنك فتحه أو تحميله مباشرة.</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-[#FBF9F4] border border-[#E8DFC8] rounded-md p-3">
+                  <span>الملف الصوتي غير متاح للتشغيل المباشر حالياً.</span>
                   <a
-                    href={audioInfo.downloadUrl}
+                    href={audioInfo.kind === 'drive' ? url : audioInfo.downloadUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-medium text-[#0F5A45] underline"
+                    className="inline-flex items-center gap-1 font-semibold text-[#0F5A45] underline shrink-0"
                   >
-                    <span>فتح رابط الصوت</span>
+                    <span>فتح الملف في نافذة جديدة</span>
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 </div>
@@ -242,12 +245,18 @@ export function AudioRecordingPlayer({ title, url, compact = false }: AudioRecor
           )}
         </div>
       ) : audioInfo.kind === 'drive' ? (
-        <iframe
-          src={audioInfo.embedUrl}
-          title={title}
-          className="w-full h-24 rounded-md border border-[#E8DFC8] bg-white"
-          allow="autoplay"
-        />
+        <div className="bg-white border border-[#E8DFC8] rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-slate-600">الملف الصوتي غير متاح للتشغيل المباشر حالياً.</p>
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] shrink-0"
+          >
+            <span>فتح التسجيل</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
       ) : audioInfo.kind === 'telegram-embed' ? (
         <div className="space-y-2">
           <iframe
@@ -262,7 +271,7 @@ export function AudioRecordingPlayer({ title, url, compact = false }: AudioRecor
       ) : (
         <div className="bg-white border border-[#E8DFC8] rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-slate-600 leading-relaxed">
-            هذا الرابط من قناة تليجرام خاصة لا تسمح بالتشغيل المضمّن خارج التطبيق؛ يُنصح باستخدام رابط قناة عامة أو رابط Google Drive / MP3 ليشتغل مباشرة داخل الموقع.
+            التسجيل الصوتي متاح للاستماع عبر الرابط المرفق.
           </p>
           <a
             href={audioInfo.downloadUrl}
@@ -271,7 +280,7 @@ export function AudioRecordingPlayer({ title, url, compact = false }: AudioRecor
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] shrink-0"
           >
             <Play className="w-3.5 h-3.5" />
-            <span>تشغيل في تليجرام</span>
+            <span>الاستماع للتسجيل</span>
             <ExternalLink className="w-3.5 h-3.5" />
           </a>
         </div>

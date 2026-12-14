@@ -113,7 +113,7 @@ export function PdfViewerModal({ title, url, onClose }: PdfViewerModalProps) {
           ) : pdf.isTelegramPrivate || !activeEmbedUrl ? (
             <div className="max-w-md bg-white border border-[#E8DFC8] rounded-xl p-6 text-center space-y-4">
               <p className="text-sm text-slate-700 leading-relaxed">
-                هذا الملف من قناة تليجرام خاصة لا تسمح بالمعاينة داخل المواقع؛ لفتحه داخل الموقع مباشرة يُنصح برفع الملف على Google Drive أو مشاركة منشور قناة عامة.
+                تعذر عرض هذا الملف داخل الصفحة حالياً؛ يمكنك فتحه في نافذة جديدة أو تحميله.
               </p>
               <a
                 href={pdf.originalUrl}
@@ -121,7 +121,7 @@ export function PdfViewerModal({ title, url, onClose }: PdfViewerModalProps) {
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0F5A45] text-white text-sm font-medium rounded-lg hover:bg-[#0B4635]"
               >
-                <span>فتح الملف في تليجرام</span>
+                <span>فتح الملف</span>
                 <ExternalLink className="w-4 h-4" />
               </a>
             </div>

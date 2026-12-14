@@ -3,9 +3,8 @@ import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
   reauthenticateWithCredential,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signInWithPopup,
-  signInWithRedirect,
   updatePassword,
   type User,
 } from 'firebase/auth';
@@ -18,7 +17,7 @@ import {
   LogOut,
   ShieldCheck,
 } from 'lucide-react';
-import { auth, googleProvider, sha256Hex } from '../lib/firebase';
+import { auth, sha256Hex } from '../lib/firebase';
 import {
   ACADEMY_CURRICULUM_SUBJECTS,
   ACADEMY_INFO,
@@ -40,6 +39,8 @@ interface AuthPortalProps {
   adminPasswordHash: string | null;
   preEnrolled: PreEnrolledStudent | null;
   loginViewOpen?: boolean;
+  externalError?: string;
+  onClearExternalError?: () => void;
   onSetLoginView?: (open: boolean) => void;
   onPinUnlocked: () => void;
   onProfileSaved: (profile: StudentProfile) => void;
@@ -56,21 +57,19 @@ export function AuthPortal({
   adminPasswordHash,
   preEnrolled,
   loginViewOpen = false,
+  externalError = '',
+  onClearExternalError,
   onSetLoginView,
   onPinUnlocked,
   onProfileSaved,
   onAdminUnlocked,
   onSignOut,
 }: AuthPortalProps) {
-  const [authMode, setAuthMode] = useState<'google' | 'password'>('password');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [showPopupRetry, setShowPopupRetry] = useState(false);
   const [infoMsg, setInfoMsg] = useState('');
-
-  const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
 
   const classifyOperationFailure = (err: unknown, fallbackMsg: string) => {
     const rawMsg = (err instanceof Error ? err.message : String(err)).toLowerCase();
@@ -92,48 +91,43 @@ export function AuthPortal({
   const [unlockPin, setUnlockPin] = useState('');
   const [adminPinInput, setAdminPinInput] = useState('');
   const [adminPinConfirm, setAdminPinConfirm] = useState('');
-  const [defaultPinVerify, setDefaultPinVerify] = useState('123456');
+  const [defaultPinVerify, setDefaultPinVerify] = useState(
+    () => sessionStorage.getItem('zulfi_verified_initial_pw') || '123456'
+  );
   const [newPersonalPass, setNewPersonalPass] = useState('');
   const [confirmPersonalPass, setConfirmPersonalPass] = useState('');
 
-  const handleGoogleSignIn = async () => {
+  const [emailAlreadyInUse, setEmailAlreadyInUse] = useState(false);
+
+  const handleSendPasswordReset = async () => {
+    const trimmedEmail = emailInput.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setErrorMsg('يرجى كتابة بريدك الإلكتروني أولاً ثم الضغط على تعيين / استعادة كلمة المرور.');
+      return;
+    }
     setErrorMsg('');
-    setShowPopupRetry(false);
     setInfoMsg('');
     setBusy(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await sendPasswordResetEmail(auth, trimmedEmail);
+      setEmailAlreadyInUse(false);
+      setInfoMsg(
+        'تم إرسال رابط تعيين كلمة المرور إلى بريدك الإلكتروني. يرجى مراجعة رسائلك ثم العودة لتسجيل الدخول بكلمة المرور الجديدة.'
+      );
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/popup-closed-by-user') {
-        setErrorMsg('تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية. يمكنك المحاولة مرة أخرى.');
-      } else if (code === 'auth/popup-blocked' || code === 'auth/cancelled-popup-request') {
-        setShowPopupRetry(!isInIframe);
+      if (code === 'auth/invalid-email') {
+        setErrorMsg('صيغة البريد الإلكتروني غير صحيحة.');
+      } else if (code === 'auth/user-not-found') {
         setErrorMsg(
-          'حظر المتصفح نافذة تسجيل الدخول المنبثقة. يمكنك السماح بالنوافذ المنبثقة أو تسجيل الدخول عبر البريد الإلكتروني وكلمة المرور.'
+          'هذا البريد لم يُفعَّل بعد؛ إذا كان مسجلاً لدى الأكاديمية فادخل أولاً بكلمة المرور المسجلة لك.'
         );
-      } else if (code === 'auth/unauthorized-domain' || code === 'auth/operation-not-allowed') {
-        setErrorMsg(
-          'الدخول السريع عبر Google غير متاح على هذا الرابط حالياً. يمكنك الدخول باستخدام البريد الإلكتروني وكلمة المرور.'
-        );
-      } else if (code === 'auth/network-request-failed') {
-        setErrorMsg('تعذر الاتصال بالخدمة حالياً. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.');
+      } else if (code === 'auth/too-many-requests') {
+        setErrorMsg('تم إرسال عدة طلبات خلال وقت قصير. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.');
       } else {
-        setErrorMsg('تعذر إتمام تسجيل الدخول عبر Google حالياً. يرجى المحاولة مرة أخرى أو استخدام البريد وكلمة المرور.');
+        setErrorMsg('تعذر إرسال رابط كلمة المرور حالياً. تأكد من كتابة البريد المسجل بشكل صحيح.');
       }
     } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleGoogleRedirectFallback = async () => {
-    setErrorMsg('');
-    setShowPopupRetry(false);
-    setBusy(true);
-    try {
-      await signInWithRedirect(auth, googleProvider);
-    } catch {
-      setErrorMsg('تعذر إتمام تسجيل الدخول حالياً. يرجى المحاولة باستخدام البريد وكلمة المرور.');
       setBusy(false);
     }
   };
@@ -141,10 +135,12 @@ export function AuthPortal({
   const handleEmailPasswordSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-    setShowPopupRetry(false);
+    onClearExternalError?.();
     setInfoMsg('');
+    setEmailAlreadyInUse(false);
     const trimmedEmail = emailInput.trim();
-    if (!trimmedEmail || !passwordInput) {
+    const cleanPass = passwordInput.trim();
+    if (!trimmedEmail || !cleanPass) {
       setErrorMsg('يرجى إدخال البريد الإلكتروني وكلمة المرور.');
       return;
     }
@@ -152,20 +148,34 @@ export function AuthPortal({
     try {
       try {
         await signInWithEmailAndPassword(auth, trimmedEmail, passwordInput);
+        sessionStorage.setItem('zulfi_verified_initial_pw', passwordInput);
+        setDefaultPinVerify(passwordInput);
       } catch (loginErr: unknown) {
         const loginCode = (loginErr as { code?: string })?.code || '';
-        // First-time login for pre-enrolled Excel roster students using default 123456 password
+        // First-time login for pre-enrolled students or pre-added admin emails using their DB password
         if (
           (loginCode === 'auth/invalid-credential' || loginCode === 'auth/user-not-found') &&
-          passwordInput.trim() === '123456'
+          cleanPass.length >= 6
         ) {
+          const passHash = await sha256Hex(cleanPass);
+          sessionStorage.setItem('zulfi_pending_signup_email', trimmedEmail.toLowerCase());
+          sessionStorage.setItem('zulfi_pending_signup_hash', passHash);
+          sessionStorage.setItem('zulfi_verified_initial_pw', cleanPass);
+          setDefaultPinVerify(cleanPass);
           try {
-            await createUserWithEmailAndPassword(auth, trimmedEmail, '123456');
+            await createUserWithEmailAndPassword(auth, trimmedEmail, cleanPass);
             return;
           } catch (createErr: unknown) {
+            sessionStorage.removeItem('zulfi_pending_signup_email');
+            sessionStorage.removeItem('zulfi_pending_signup_hash');
+            sessionStorage.removeItem('zulfi_verified_initial_pw');
             const createCode = (createErr as { code?: string })?.code || '';
             if (createCode === 'auth/email-already-in-use') {
-              throw loginErr;
+              setEmailAlreadyInUse(true);
+              setErrorMsg(
+                'هذا البريد مسجل مسبقاً في النظام بكلمة مرور أخرى أو يحتاج تعيين كلمة مرور. تأكد من كلمة المرور أو اضغط بالأسفل لإرسال رابط تعيين كلمة مرور لبريدك.'
+              );
+              return;
             }
             throw createErr;
           }
@@ -179,15 +189,26 @@ export function AuthPortal({
         code === 'auth/wrong-password' ||
         code === 'auth/user-not-found'
       ) {
-        setErrorMsg('البريد الإلكتروني أو كلمة المرور غير صحيحة. يرجى التحقق والمحاولة مرة أخرى.');
+        setErrorMsg(
+          cleanPass.length < 6
+            ? 'كلمة المرور قصيرة (يجب أن تكون 6 خانات على الأقل) أو البريد غير مسجل.'
+            : 'البريد الإلكتروني أو كلمة المرور غير صحيحة. يرجى التحقق والمحاولة مرة أخرى.'
+        );
       } else if (code === 'auth/invalid-email') {
         setErrorMsg('صيغة البريد الإلكتروني غير صحيحة.');
+      } else if (code === 'auth/weak-password') {
+        setErrorMsg('يجب أن تتكون كلمة المرور من 6 أحرف أو أرقام على الأقل.');
       } else if (code === 'auth/too-many-requests') {
         setErrorMsg('تم إجراء عدة محاولات متتالية خلال وقت قصير. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.');
       } else if (code === 'auth/network-request-failed') {
-        setErrorMsg('تعذر الاتصال بالخادم حالياً. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.');
-      } else if (code === 'auth/operation-not-allowed') {
-        setErrorMsg('تسجيل الدخول عبر البريد غير متاح حالياً. يمكنك الدخول باستخدام حساب Google.');
+        setErrorMsg('تعذر الاتصال حالياً. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.');
+      } else if (
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/admin-restricted-operation'
+      ) {
+        setErrorMsg(
+          'تعذر تسجيل الدخول في الوقت الحالي. يرجى المحاولة لاحقاً أو مراجعة إدارة الأكاديمية.'
+        );
       } else {
         setErrorMsg('تعذر تسجيل الدخول في الوقت الحالي. يرجى المحاولة مرة أخرى أو مراجعة إدارة الأكاديمية.');
       }
@@ -205,15 +226,14 @@ export function AuthPortal({
       await updatePassword(user, newPass);
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
-      if (code === 'auth/requires-recent-login' && fallbackCurrentPass) {
-        try {
-          const cred = EmailAuthProvider.credential(user.email, fallbackCurrentPass);
-          await reauthenticateWithCredential(user, cred);
-          await updatePassword(user, newPass);
-        } catch {
-          // Keep Firestore pinHash updated even if Auth reauth could not complete silently
-        }
+      const currentPass = fallbackCurrentPass || sessionStorage.getItem('zulfi_verified_initial_pw') || '';
+      if (code === 'auth/requires-recent-login' && currentPass) {
+        const cred = EmailAuthProvider.credential(user.email, currentPass);
+        await reauthenticateWithCredential(user, cred);
+        await updatePassword(user, newPass);
+        return;
       }
+      throw err;
     }
   };
 
@@ -289,13 +309,17 @@ export function AuthPortal({
 
     setBusy(true);
     try {
-      await syncAuthPasswordIfPresent(cleanNew, '123456');
+      await syncAuthPasswordIfPresent(
+        cleanNew,
+        sessionStorage.getItem('zulfi_verified_initial_pw') || '123456'
+      );
       const updated = await updateStudentOwnAccount({
         uid: user.uid,
         fullName: existingProfile.fullName,
         newPinPlain: cleanNew,
         clearMustChangePassword: true,
       });
+      sessionStorage.removeItem('zulfi_verified_initial_pw');
       sessionStorage.setItem(`zulfi_pin_verified_${user.uid}`, '1');
       onProfileSaved(updated);
       onPinUnlocked();
@@ -359,6 +383,7 @@ export function AuthPortal({
         mustChangePassword: false,
       });
       await markPreEnrolledClaimed(preEnrolled.email);
+      sessionStorage.removeItem('zulfi_verified_initial_pw');
       sessionStorage.setItem(`zulfi_pin_verified_${user.uid}`, '1');
       onProfileSaved(saved);
       onPinUnlocked();
@@ -719,10 +744,11 @@ export function AuthPortal({
               {user.email}
             </p>
             <h1 className="text-2xl font-bold text-[#082E23]">
-              البريد غير مسجل في قوائم الأكاديمية
+              {externalError ? 'تعذر إتمام تسجيل الدخول' : 'البريد غير مسجل في قوائم الأكاديمية'}
             </h1>
             <p className="text-sm text-slate-600 leading-relaxed">
-              الدخول إلى منصة أكاديمية زلفى مقتصر على الطلبة والمشرفين المدرجة بياناتهم لدى إدارة الأكاديمية فقط. إذا كنت من طلبة الأكاديمية، يُرجى التواصل مع مشرف دفعتك أو الإدارة لإدراج بريدك الإلكتروني.
+              {externalError ||
+                'الدخول إلى منصة أكاديمية زلفى مقتصر على الطلبة والمشرفين المدرجة بياناتهم لدى إدارة الأكاديمية فقط. إذا كنت من طلبة الأكاديمية، يُرجى التواصل مع مشرف دفعتك أو الإدارة لإدراج بريدك الإلكتروني.'}
             </p>
           </div>
           <button
@@ -771,115 +797,75 @@ export function AuthPortal({
           </div>
 
           <p className="text-sm text-slate-600 leading-relaxed">
-            الدخول مخصص للطلبة والمشرفين المسجلين في قوائم الأكاديمية فقط.
+            أدخل البريد الإلكتروني وكلمة المرور المسجلين لك في قوائم الأكاديمية للدخول إلى بوابتك العلمية.
           </p>
 
-          {/* Segmented Mode Control */}
-          <div className="grid grid-cols-2 gap-1 p-1 bg-[#F5EFE0] rounded-lg">
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('password');
-                setErrorMsg('');
-                setShowPopupRetry(false);
-              }}
-              className={`py-2 px-3 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                authMode === 'password'
-                  ? 'bg-white text-[#0F5A45] shadow-sm'
-                  : 'text-slate-600 hover:text-[#082E23]'
-              }`}
-            >
-              البريد وكلمة المرور
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode('google');
-                setErrorMsg('');
-                setShowPopupRetry(false);
-              }}
-              className={`py-2 px-3 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                authMode === 'google'
-                  ? 'bg-white text-[#0F5A45] shadow-sm'
-                  : 'text-slate-600 hover:text-[#082E23]'
-              }`}
-            >
-              حساب Google
-            </button>
-          </div>
+          <form onSubmit={handleEmailPasswordSubmit} className="space-y-4">
+            <div className="space-y-1">
+              <label htmlFor="auth-email" className="block text-xs font-medium text-slate-700">
+                البريد الإلكتروني المسجل
+              </label>
+              <input
+                id="auth-email"
+                type="email"
+                dir="ltr"
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                placeholder="student@gmail.com"
+                className="w-full px-3.5 py-2.5 border border-[#DDD2B5] rounded-lg text-sm text-[#082E23] focus:outline-none focus:ring-2 focus:ring-[#0F5A45]/20 focus:border-[#0F5A45]"
+                required
+              />
+            </div>
 
-          {authMode === 'password' ? (
-            <form onSubmit={handleEmailPasswordSubmit} className="space-y-4">
-              <div className="space-y-1">
-                <label htmlFor="auth-email" className="block text-xs font-medium text-slate-700">
-                  البريد الإلكتروني المسجل
-                </label>
-                <input
-                  id="auth-email"
-                  type="email"
-                  dir="ltr"
-                  value={emailInput}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="student@gmail.com"
-                  className="w-full px-3.5 py-2.5 border border-[#DDD2B5] rounded-lg text-sm text-[#082E23] focus:outline-none focus:ring-2 focus:ring-[#0F5A45]/20 focus:border-[#0F5A45]"
-                  required
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="auth-password" className="block text-xs font-medium text-slate-700">
-                  كلمة المرور
-                </label>
-                <input
-                  id="auth-password"
-                  type="password"
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full px-3.5 py-2.5 border border-[#DDD2B5] rounded-lg text-sm text-[#082E23] focus:outline-none focus:ring-2 focus:ring-[#0F5A45]/20 focus:border-[#0F5A45]"
-                  required
-                />
-                <p className="text-[11px] text-slate-500 pt-1">
-                  للدخول الأول بعد تسجيل الإدارة لبياناتك: كلمة المرور الافتراضية هي 123456.
-                </p>
-              </div>
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full py-2.5 px-5 bg-[#0F5A45] text-white text-sm font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 transition-colors cursor-pointer"
-              >
-                {busy ? 'جارٍ التحقق...' : 'دخول إلى المنصة'}
-              </button>
-            </form>
-          ) : (
-            <div className="space-y-4 pt-1">
-              <p className="text-sm text-slate-600 leading-relaxed">
-                سجّل الدخول بحساب Google المعتمد لك لدى الأكاديمية للوصول المباشر إلى دفعتك وموادك العلمية.
+            <div className="space-y-1">
+              <label htmlFor="auth-password" className="block text-xs font-medium text-slate-700">
+                كلمة المرور
+              </label>
+              <input
+                id="auth-password"
+                type="password"
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder="••••••••"
+                className="w-full px-3.5 py-2.5 border border-[#DDD2B5] rounded-lg text-sm text-[#082E23] focus:outline-none focus:ring-2 focus:ring-[#0F5A45]/20 focus:border-[#0F5A45]"
+                required
+              />
+              <p className="text-[11px] text-slate-500 pt-1">
+                للدخول الأول إذا تم إدراج بريدك بكلمة مرور افتراضية: استخدم 123456 ثم عيّن كلمة مرورك الخاصة.
               </p>
+            </div>
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full py-2.5 px-5 bg-[#0F5A45] text-white text-sm font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              {busy ? 'جارٍ التحقق...' : 'دخول إلى المنصة'}
+            </button>
+
+            <div className="flex justify-end">
               <button
                 type="button"
                 disabled={busy}
-                onClick={handleGoogleSignIn}
-                className="w-full py-3 px-5 bg-[#0F5A45] text-white text-sm font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
+                onClick={handleSendPasswordReset}
+                className="text-xs font-medium text-[#0F5A45] hover:underline disabled:opacity-60 cursor-pointer"
               >
-                <ShieldCheck className="w-5 h-5 text-[#F3D37A]" />
-                <span>{busy ? 'جارٍ الاتصال...' : 'تسجيل الدخول بحساب Google'}</span>
+                نسيت كلمة المرور؟ إرسال رابط تعيين كلمة مرور إلى البريد
               </button>
             </div>
-          )}
+          </form>
 
-          {errorMsg && (
-            <div className="text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg p-3.5 space-y-2 leading-relaxed">
-              <p>{errorMsg}</p>
-              {showPopupRetry && !isInIframe && (
+          {(errorMsg || externalError) && (
+            <div className="text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg p-3.5 leading-relaxed space-y-2">
+              <p>{errorMsg || externalError}</p>
+              {emailAlreadyInUse && (
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={handleGoogleRedirectFallback}
-                  className="px-3 py-1.5 bg-white border border-red-300 text-red-900 rounded-md font-medium hover:bg-red-100/60 cursor-pointer"
+                  onClick={handleSendPasswordReset}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-red-300 text-red-800 font-semibold rounded-md hover:bg-red-100 cursor-pointer"
                 >
-                  المحاولة بطريقة الدخول البديلة
+                  إرسال رابط تعيين كلمة مرور إلى البريد الآن
                 </button>
               )}
             </div>

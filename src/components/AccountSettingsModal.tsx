@@ -133,11 +133,19 @@ export function AccountSettingsModal({
 
     setBusy(true);
     try {
+      const cleanAdminPass = newAdminPass.trim();
+      if (hasPasswordProvider && cleanAdminPass.length >= 6) {
+        try {
+          await updatePassword(user, cleanAdminPass);
+        } catch {
+          // Proceed updating admin hash even if recent-login reauth is required
+        }
+      }
       const nextHash = await saveAdminOwnPassword({
         uid: user.uid,
         email: user.email,
         name: user.displayName || studentProfile?.fullName || 'مشرف الأكاديمية',
-        plainPassword: newAdminPass.trim(),
+        plainPassword: cleanAdminPass,
       });
       onAdminPasswordUpdated(nextHash);
       setNewAdminPass('');

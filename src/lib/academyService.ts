@@ -427,7 +427,8 @@ export async function deletePreEnrolledStudent(emailId: string): Promise<void> {
 export async function bulkImportPreEnrolledStudents(input: {
   cohortId: string;
   cohortName: string;
-  rows: Array<{ fullName: string; email: string }>;
+  mustChangePassword?: boolean;
+  rows: Array<{ fullName: string; email: string; password?: string; mustChangePassword?: boolean }>;
 }): Promise<{ importedCount: number; skippedCount: number }> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول كمشرف أولاً.');
@@ -435,17 +436,26 @@ export async function bulkImportPreEnrolledStudents(input: {
   const emailPattern = /^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/;
   const defaultPinHash = await sha256Hex('123456');
 
-  const uniqueMap = new Map<string, { fullName: string; email: string }>();
+  const uniqueMap = new Map<
+    string,
+    { fullName: string; email: string; password?: string; mustChangePassword?: boolean }
+  >();
   let skippedCount = 0;
 
   for (const row of input.rows) {
     const cleanEmail = row.email.trim().toLowerCase();
     const cleanName = clampString(row.fullName, FIELD_LIMITS.studentNameMax);
+    const cleanPass = row.password?.trim() || '';
     if (!emailPattern.test(cleanEmail) || cleanName.length < 2) {
       skippedCount += 1;
       continue;
     }
-    uniqueMap.set(cleanEmail, { fullName: cleanName, email: cleanEmail });
+    uniqueMap.set(cleanEmail, {
+      fullName: cleanName,
+      email: cleanEmail,
+      password: cleanPass.length >= 6 ? cleanPass : undefined,
+      mustChangePassword: row.mustChangePassword,
+    });
   }
 
   const validRows = Array.from(uniqueMap.values());
@@ -454,15 +464,28 @@ export async function bulkImportPreEnrolledStudents(input: {
   try {
     for (let i = 0; i < validRows.length; i += chunkSize) {
       const slice = validRows.slice(i, i + chunkSize);
+      const hashedRows = await Promise.all(
+        slice.map(async (entry) => {
+          const pinHash = entry.password ? await sha256Hex(entry.password) : defaultPinHash;
+          const requiresChange =
+            typeof entry.mustChangePassword === 'boolean'
+              ? entry.mustChangePassword
+              : typeof input.mustChangePassword === 'boolean'
+              ? input.mustChangePassword
+              : !entry.password || entry.password === '123456';
+          return { ...entry, pinHash, requiresChange };
+        })
+      );
+
       const batch = writeBatch(db);
-      for (const entry of slice) {
+      for (const entry of hashedRows) {
         batch.set(doc(db, 'preEnrolledStudents', entry.email), {
           email: entry.email,
           fullName: entry.fullName,
           cohortId: input.cohortId,
           cohortName: clampString(input.cohortName, FIELD_LIMITS.cohortNameMax),
-          defaultPinHash,
-          mustChangePassword: true,
+          defaultPinHash: entry.pinHash,
+          mustChangePassword: entry.requiresChange,
           status: 'pending',
           importedBy: uid,
           createdAt: serverTimestamp(),

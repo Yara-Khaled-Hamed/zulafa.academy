@@ -95,7 +95,11 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [importCohortId, setImportCohortId] = useState('');
   const [singleStudentName, setSingleStudentName] = useState('');
   const [singleStudentEmail, setSingleStudentEmail] = useState('');
-  const [parsedExcelRows, setParsedExcelRows] = useState<Array<{ fullName: string; email: string }>>([]);
+  const [singleStudentPassword, setSingleStudentPassword] = useState('123456');
+  const [singleStudentMustChange, setSingleStudentMustChange] = useState(true);
+  const [parsedExcelRows, setParsedExcelRows] = useState<
+    Array<{ fullName: string; email: string; password?: string }>
+  >([]);
   const [excelInvalidCount, setExcelInvalidCount] = useState(0);
   const [excelFileName, setExcelFileName] = useState('');
 
@@ -311,6 +315,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
       let nameIdx = -1;
       let emailIdx = -1;
+      let passIdx = -1;
       let startRow = 0;
       const firstRow = (rows[0] || []).map((c) => String(c || '').trim().toLowerCase());
       firstRow.forEach((cell, idx) => {
@@ -335,13 +340,24 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         ) {
           emailIdx = idx;
         }
+        if (
+          passIdx === -1 &&
+          (cell.includes('كلمة') ||
+            cell.includes('مرور') ||
+            cell.includes('سري') ||
+            cell.includes('باسورد') ||
+            cell.includes('pass') ||
+            cell.includes('pin'))
+        ) {
+          passIdx = idx;
+        }
       });
-      if (nameIdx !== -1 || emailIdx !== -1) {
+      if (nameIdx !== -1 || emailIdx !== -1 || passIdx !== -1) {
         startRow = 1;
       }
 
       const emailRegex = /^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/i;
-      const valid: Array<{ fullName: string; email: string }> = [];
+      const valid: Array<{ fullName: string; email: string; password?: string }> = [];
       let invalid = 0;
 
       for (let r = startRow; r < rows.length; r++) {
@@ -360,8 +376,14 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
             cells.find((c) => c && c !== detectedEmail && !emailRegex.test(c)) || '';
         }
 
+        const detectedPass = passIdx !== -1 ? (cells[passIdx] || '').trim() : '';
+
         if (emailRegex.test(detectedEmail) && detectedName.length >= 2) {
-          valid.push({ fullName: detectedName, email: detectedEmail.toLowerCase() });
+          valid.push({
+            fullName: detectedName,
+            email: detectedEmail.toLowerCase(),
+            password: detectedPass.length >= 6 ? detectedPass : undefined,
+          });
         } else {
           invalid += 1;
         }
@@ -428,9 +450,17 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     }
     const cleanName = singleStudentName.trim();
     const cleanEmail = singleStudentEmail.trim().toLowerCase();
+    const cleanPass = singleStudentPassword.trim() || '123456';
     const emailRegex = /^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/i;
     if (cleanName.length < 2 || !emailRegex.test(cleanEmail)) {
       setFeedback({ type: 'err', text: 'يرجى إدخال اسم الطالب وبريده الإلكتروني بصورة صحيحة.' });
+      return;
+    }
+    if (cleanPass.length < 6) {
+      setFeedback({
+        type: 'err',
+        text: 'يجب أن تتكون كلمة المرور المسجلة للطالب من ٦ خانات على الأقل.',
+      });
       return;
     }
 
@@ -440,13 +470,22 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       await bulkImportPreEnrolledStudents({
         cohortId: targetCohort.id,
         cohortName: targetCohort.name,
-        rows: [{ fullName: cleanName, email: cleanEmail }],
+        rows: [
+          {
+            fullName: cleanName,
+            email: cleanEmail,
+            password: cleanPass,
+            mustChangePassword: singleStudentMustChange,
+          },
+        ],
       });
       setSingleStudentName('');
       setSingleStudentEmail('');
+      setSingleStudentPassword('123456');
+      setSingleStudentMustChange(true);
       setFeedback({
         type: 'ok',
-        text: `تم إدراج الطالب "${cleanName}" في "${targetCohort.name}" بكلمة المرور الافتراضية (123456).`,
+        text: `تم إدراج الطالب "${cleanName}" في "${targetCohort.name}" بكلمة المرور المحددة في قاعدة البيانات.`,
       });
       await loadAllAdminData();
     } catch {
@@ -1443,7 +1482,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         تسجيل طالب فردي بالاسم والبريد
                       </h2>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        يُسجَّل الطالب في الدفعة بكلمة المرور الافتراضية (123456) ويُسمح له بالدخول.
+                        يُسجَّل البريد بكلمة المرور الخاصة به في قاعدة البيانات للدخول المباشر.
                       </p>
                     </div>
                   </div>
@@ -1488,6 +1527,35 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     />
                   </div>
 
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-700">
+                      كلمة المرور الخاصة بالبريد (٦ خانات فأكثر)
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={singleStudentPassword}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setSingleStudentPassword(nextVal);
+                        setSingleStudentMustChange(nextVal.trim() === '123456');
+                      }}
+                      placeholder="123456"
+                      className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm font-mono"
+                      required
+                    />
+                  </div>
+
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={singleStudentMustChange}
+                      onChange={(e) => setSingleStudentMustChange(e.target.checked)}
+                      className="rounded border-[#DDD2B5] text-[#0F5A45] focus:ring-[#0F5A45]"
+                    />
+                    <span>طلب تغيير كلمة المرور في أول تسجيل دخول فقط</span>
+                  </label>
+
                   <button
                     type="submit"
                     disabled={busy || cohorts.length === 0}
@@ -1508,9 +1576,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         </h2>
                         <p className="text-xs text-slate-600 leading-relaxed">
                           ارفع ملفاً يحتوي على عمود <span className="font-semibold text-slate-800">الاسم</span> وعمود{' '}
-                          <span className="font-semibold text-slate-800">البريد الإلكتروني</span>. يُربط كل طالب بالدفعة المختارة وتُعيَّن له كلمة المرور الافتراضية{' '}
+                          <span className="font-semibold text-slate-800">البريد الإلكتروني</span> وعمود اختياري{' '}
+                          <span className="font-semibold text-slate-800">كلمة المرور</span> (وإلا تُعيَّن{' '}
                           <span className="font-mono font-semibold text-slate-900" dir="ltr">123456</span>{' '}
-                          ويُجبر على تغييرها عند أول دخول.
+                          مع طلب تغييرها في أول دخول فقط).
                         </p>
                       </div>
                     </div>
@@ -1584,6 +1653,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                               <th className="py-2 px-3 font-semibold">#</th>
                               <th className="py-2 px-3 font-semibold">اسم الطالب</th>
                               <th className="py-2 px-3 font-semibold">البريد الإلكتروني</th>
+                              <th className="py-2 px-3 font-semibold">كلمة المرور</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[#EFE8D5]">
@@ -1593,6 +1663,9 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                 <td className="py-2 px-3 font-medium text-[#082E23]">{row.fullName}</td>
                                 <td className="py-2 px-3 font-mono text-slate-600" dir="ltr">
                                   {row.email}
+                                </td>
+                                <td className="py-2 px-3 text-slate-600">
+                                  {row.password ? 'محددة بالملف' : '123456'}
                                 </td>
                               </tr>
                             ))}
@@ -1681,7 +1754,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     <thead className="bg-[#FBF9F4] border-b border-[#E8DFC8] text-xs text-slate-600">
                       <tr>
                         <th className="py-3 px-5 font-semibold">الاسم</th>
-                        <th className="py-3 px-5 font-semibold">البريد (Gmail)</th>
+                        <th className="py-3 px-5 font-semibold">البريد الإلكتروني</th>
                         <th className="py-3 px-5 font-semibold">الدفعة</th>
                         <th className="py-3 px-5 font-semibold">الحالة</th>
                         <th className="py-3 px-5 font-semibold">إجراء</th>
@@ -1783,10 +1856,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   e.preventDefault();
                   const emailVal = newAdminEmail.trim().toLowerCase();
                   if (!emailVal || !emailVal.includes('@')) return;
-                  if (newAdminPassword.trim().length < 4) {
+                  if (newAdminPassword.trim().length < 6) {
                     setFeedback({
                       type: 'err',
-                      text: 'يرجى تحديد كلمة مرور خاصة بهذا المشرف لا تقل عن ٤ خانات.',
+                      text: 'يرجى تحديد كلمة مرور خاصة بهذا المشرف لا تقل عن ٦ خانات.',
                     });
                     return;
                   }
@@ -1812,11 +1885,11 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
               >
                 <h2 className="text-xl font-bold text-[#082E23]">إضافة مشرف جديد بالبريد</h2>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  فقط المشرف الأساسي والبريد المضاف في هذه القائمة يُسمح لهم بالدخول إلى لوحة الإدارة بعد إدخال كلمة المرور المحددة لكل بريد.
+                  فقط المشرف الأساسي والبريد المضاف في هذه القائمة يُسمح لهم بالدخول إلى لوحة الإدارة بكلمة المرور المحددة لكل بريد.
                 </p>
 
                 <div className="space-y-1">
-                  <label className="block text-xs font-medium text-slate-700">البريد الإلكتروني (Gmail)</label>
+                  <label className="block text-xs font-medium text-slate-700">البريد الإلكتروني</label>
                   <input
                     type="email"
                     dir="ltr"
@@ -1830,7 +1903,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
                 <div className="space-y-1">
                   <label className="block text-xs font-medium text-slate-700">
-                    كلمة المرور الخاصة بهذا البريد الإداري (٤ خانات فأكثر)
+                    كلمة المرور الخاصة بهذا البريد الإداري (٦ خانات فأكثر)
                   </label>
                   <input
                     type="password"

@@ -1,7 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
-  GoogleAuthProvider,
   setPersistence,
   browserLocalPersistence,
 } from 'firebase/auth';
@@ -58,8 +57,7 @@ function createFirestoreClient(): Firestore {
 
 export const db = createFirestoreClient();
 export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+auth.languageCode = 'ar';
 
 setPersistence(auth, browserLocalPersistence).catch(() => {
   // Fallback safely if storage persistence is restricted in iframe context

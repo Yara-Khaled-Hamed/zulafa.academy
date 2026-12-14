@@ -84,7 +84,7 @@ export function QuizRunner({
       const msg = err instanceof Error ? err.message : '';
       if (msg.includes('Missing or insufficient permissions')) {
         setErrorMsg(
-          'تعذر تسليم الاختبار: انتهى وقت الاختبار المسموح به على الخادم أو تم التسليم مسبقاً.'
+          'تعذر تسليم الاختبار: انتهى الوقت المحدد للاختبار أو تم التسليم مسبقاً.'
         );
       } else {
         setErrorMsg('تعذر حفظ إجابات الاختبار. يرجى المحاولة مرة أخرى.');
