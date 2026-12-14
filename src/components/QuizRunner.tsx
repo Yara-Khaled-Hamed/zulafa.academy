@@ -1,0 +1,280 @@
+import { useEffect, useState } from 'react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Lock,
+  XCircle,
+} from 'lucide-react';
+import {
+  formatArabicDateTime,
+  formatRemainingTime,
+  getQuizWindowState,
+} from '../lib/scheduleUtils';
+import { submitQuizAttempt } from '../lib/academyService';
+import type { Quiz, QuizSubmission, StudentProfile } from '../types/academy';
+
+interface QuizRunnerProps {
+  quiz: Quiz;
+  student: StudentProfile;
+  existingSubmission?: QuizSubmission;
+  nowMs: number;
+  onBack: () => void;
+  onSubmitted: (submission: QuizSubmission) => void;
+}
+
+export function QuizRunner({
+  quiz,
+  student,
+  existingSubmission,
+  nowMs,
+  onBack,
+  onSubmitted,
+}: QuizRunnerProps) {
+  const [answers, setAnswers] = useState<number[]>(
+    () => existingSubmission?.answers ?? quiz.questions.map(() => -1)
+  );
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [secondsLeft, setSecondsLeft] = useState(() => quiz.durationMinutes * 60);
+
+  const windowState = getQuizWindowState(quiz, nowMs);
+  const closeMs = quiz.closeTimestamp ? quiz.closeTimestamp.toMillis() : Date.parse(quiz.closeAt);
+
+  useEffect(() => {
+    if (existingSubmission || windowState !== 'open') return;
+    const timer = window.setInterval(() => {
+      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [existingSubmission, windowState]);
+
+  const formatTimer = (sec: number) => {
+    const mins = Math.floor(sec / 60);
+    const rem = sec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  };
+
+  const handleSelectOption = (qIndex: number, optIndex: number) => {
+    if (existingSubmission) return;
+    setAnswers((prev) => {
+      const next = [...prev];
+      next[qIndex] = optIndex;
+      return next;
+    });
+  };
+
+  const handleSubmit = async () => {
+    setErrorMsg('');
+    const unanswered = answers.findIndex((a) => a < 0);
+    if (unanswered !== -1) {
+      setErrorMsg(`يرجى الإجابة عن السؤال رقم ${unanswered + 1} قبل تسليم الاختبار.`);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const result = await submitQuizAttempt({
+        quiz,
+        student,
+        answers,
+      });
+      onSubmitted(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('Missing or insufficient permissions')) {
+        setErrorMsg(
+          'تعذر تسليم الاختبار: انتهى وقت الاختبار المسموح به على الخادم أو تم التسليم مسبقاً.'
+        );
+      } else {
+        setErrorMsg('تعذر حفظ إجابات الاختبار. يرجى المحاولة مرة أخرى.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const activeAnswers = existingSubmission ? existingSubmission.answers : answers;
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-[#0F5A45] transition-colors cursor-pointer"
+        >
+          <ArrowRight className="w-4 h-4" />
+          <span>العودة إلى الاختبارات</span>
+        </button>
+
+        {!existingSubmission && windowState === 'open' && (
+          <div className="flex items-center gap-2 text-sm font-mono font-medium text-[#0F5A45] tabular-nums">
+            <Clock className="w-4 h-4 text-[#C89020]" />
+            <span>الوقت المتبقي: {formatTimer(secondsLeft)}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Quiz Header */}
+      <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8 space-y-4">
+        <div className="space-y-1.5">
+          <p className="text-xs text-[#9E6B0D] font-medium">
+            {quiz.lectureTitle} · درجة النجاح {quiz.passingScore}%
+          </p>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[#082E23]">{quiz.title}</h1>
+        </div>
+        {quiz.instructions && (
+          <p className="text-sm text-slate-600 leading-relaxed">{quiz.instructions}</p>
+        )}
+        <div className="pt-3 border-t border-[#EFE8D5] flex flex-wrap gap-x-6 gap-y-2 text-xs text-slate-500 tabular-nums">
+          <span>موعد الفتح: {formatArabicDateTime(quiz.openAt)}</span>
+          <span>موعد الإغلاق: {formatArabicDateTime(quiz.closeAt)}</span>
+          {windowState === 'open' && !existingSubmission && (
+            <span className="text-[#0F5A45] font-medium">
+              يغلق خلال {formatRemainingTime(closeMs, nowMs)}
+            </span>
+          )}
+        </div>
+
+        {/* Result Banner if already submitted */}
+        {existingSubmission && (
+          <div className="pt-4 border-t border-[#E8DFC8] flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              {existingSubmission.score >= quiz.passingScore ? (
+                <CheckCircle2 className="w-6 h-6 text-[#0F5A45] shrink-0" />
+              ) : (
+                <XCircle className="w-6 h-6 text-[#9E6B0D] shrink-0" />
+              )}
+              <div>
+                <p className="text-base font-bold text-[#082E23] tabular-nums">
+                  النتيجة النهائية: {existingSubmission.score}% ({existingSubmission.correctCount} من {existingSubmission.totalQuestions})
+                </p>
+                <p className="text-xs text-slate-600">
+                  {existingSubmission.score >= quiz.passingScore
+                    ? 'اجتزت الاختبار بنجاح — بارك الله في علمك.'
+                    : 'يمكنك مراجعة الإجابات الصحيحة أدناه والاستزادة من المحاضرة.'}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Locked State if not submitted and window is not open */}
+      {!existingSubmission && windowState !== 'open' ? (
+        <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center space-y-3">
+          <Lock className="w-8 h-8 text-[#C89020] mx-auto" />
+          <h2 className="text-xl font-bold text-[#082E23]">
+            {windowState === 'upcoming' ? 'الاختبار لم يبدأ بعد' : 'انتهى وقت هذا الاختبار'}
+          </h2>
+          <p className="text-sm text-slate-600">
+            {windowState === 'upcoming'
+              ? `يُتاح الدخول إلى الأسئلة يوم ${formatArabicDateTime(quiz.openAt)}.`
+              : `أُغلق الاختبار في ${formatArabicDateTime(quiz.closeAt)}.`}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {quiz.questions.map((q, qIdx) => {
+            const chosen = activeAnswers[qIdx];
+            const isCorrect = existingSubmission ? chosen === q.correctIndex : false;
+
+            return (
+              <div
+                key={`q-${qIdx}`}
+                className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4"
+              >
+                <div className="flex items-start justify-between gap-4">
+                  <h3 className="text-base font-semibold text-[#082E23] leading-relaxed">
+                    <span className="text-[#C89020] tabular-nums ml-2">{qIdx + 1}.</span>
+                    {q.prompt}
+                  </h3>
+                  {existingSubmission && (
+                    <span
+                      className={`text-xs font-medium shrink-0 inline-flex items-center gap-1 ${
+                        isCorrect ? 'text-[#0F5A45]' : 'text-red-700'
+                      }`}
+                    >
+                      {isCorrect ? (
+                        <>
+                          <CheckCircle2 className="w-4 h-4 text-[#C89020]" />
+                          <span>صحيحة</span>
+                        </>
+                      ) : (
+                        <>
+                          <XCircle className="w-4 h-4" />
+                          <span>غير صحيحة</span>
+                        </>
+                      )}
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  {q.options.map((opt, optIdx) => {
+                    const isSelected = chosen === optIdx;
+                    const showCorrectHighlight =
+                      Boolean(existingSubmission) && optIdx === q.correctIndex;
+                    const showWrongHighlight =
+                      Boolean(existingSubmission) && isSelected && optIdx !== q.correctIndex;
+
+                    return (
+                      <button
+                        key={`q-${qIdx}-opt-${optIdx}`}
+                        type="button"
+                        disabled={Boolean(existingSubmission)}
+                        onClick={() => handleSelectOption(qIdx, optIdx)}
+                        className={`w-full text-right px-4 py-3 rounded-lg border text-sm transition-colors flex items-center justify-between gap-3 ${
+                          showCorrectHighlight
+                            ? 'border-[#0F5A45] bg-[#0F5A45]/10 text-[#0F5A45] font-medium'
+                            : showWrongHighlight
+                            ? 'border-red-300 bg-red-50 text-red-800'
+                            : isSelected
+                            ? 'border-[#0F5A45] bg-[#F5EFE0] text-[#082E23] font-medium'
+                            : 'border-[#E8DFC8] hover:border-[#C89020] hover:bg-[#FBF9F4] text-slate-700'
+                        } ${existingSubmission ? 'cursor-default' : 'cursor-pointer'}`}
+                      >
+                        <span>{opt}</span>
+                        <span
+                          className={`w-4 h-4 rounded-full border shrink-0 flex items-center justify-center ${
+                            isSelected || showCorrectHighlight
+                              ? 'border-[#0F5A45]'
+                              : 'border-[#DDD2B5]'
+                          }`}
+                        >
+                          {(isSelected || showCorrectHighlight) && (
+                            <span className="w-2 h-2 rounded-full bg-[#0F5A45]" />
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+
+          {errorMsg && (
+            <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">
+              {errorMsg}
+            </p>
+          )}
+
+          {!existingSubmission && (
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleSubmit}
+                className="px-6 py-3 bg-[#0F5A45] text-white text-sm font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                {submitting ? 'جارٍ التصحيح والحفظ...' : 'تسليم إجابات الاختبار'}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

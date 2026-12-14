@@ -1,0 +1,234 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Authorized academy administrator record",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "passwordHash": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "name", "createdAt"]
+    },
+    "AdminEmail": {
+      "title": "AdminEmail",
+      "description": "Email allowlist entry for academy supervisors managed by the primary admin",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "note": { "type": "string", "maxLength": 120 },
+        "passwordHash": { "type": "string", "maxLength": 128 },
+        "addedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "note", "addedBy", "createdAt"]
+    },
+    "Cohort": {
+      "title": "Cohort",
+      "description": "An academy batch/cohort (دفعة دراسية)",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 600 },
+        "termLabel": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "isActive": { "type": "boolean" },
+        "requiresCode": { "type": "boolean" },
+        "accessCodeHash": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "description", "termLabel", "isActive", "requiresCode", "accessCodeHash", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Enrolled student profile with Gmail, cohort assignment, and hashed personal PIN",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "cohortId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^/\\\\]+$" },
+        "cohortName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "pinHash": { "type": "string", "minLength": 64, "maxLength": 128 },
+        "mustChangePassword": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "email", "cohortId", "cohortName", "pinHash", "status", "createdAt", "updatedAt"]
+    },
+    "PreEnrolledStudent": {
+      "title": "PreEnrolledStudent",
+      "description": "Excel-imported student roster entry pre-assigned to a cohort with default PIN 123456",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "cohortId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^/\\\\]+$" },
+        "cohortName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "defaultPinHash": { "type": "string", "minLength": 64, "maxLength": 128 },
+        "mustChangePassword": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending", "claimed"] },
+        "importedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "fullName", "cohortId", "cohortName", "defaultPinHash", "mustChangePassword", "status", "importedBy", "createdAt", "updatedAt"]
+    },
+    "Lecture": {
+      "title": "Lecture",
+      "description": "Recorded lecture with scheduled release day, summary, audio/video, and study materials",
+      "type": "object",
+      "properties": {
+        "cohortId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^/\\\\]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "subject": {
+          "type": "string",
+          "enum": ["العقيدة", "الفقه", "التزكية", "الحديث"]
+        },
+        "lecturerName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "orderIndex": { "type": "integer" },
+        "releaseAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "releaseTimestamp": { "type": "string", "format": "date-time" },
+        "durationMinutes": { "type": "integer" },
+        "videoUrl": { "type": "string", "maxLength": 500 },
+        "audioUrl": { "type": "string", "maxLength": 500 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "materials": { "type": "array" },
+        "isPublished": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "cohortId",
+        "title",
+        "subject",
+        "lecturerName",
+        "orderIndex",
+        "releaseAt",
+        "releaseTimestamp",
+        "durationMinutes",
+        "videoUrl",
+        "summary",
+        "materials",
+        "isPublished",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Quiz": {
+      "title": "Quiz",
+      "description": "Timed lecture quiz with scheduled open and close timestamps",
+      "type": "object",
+      "properties": {
+        "cohortId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^/\\\\]+$" },
+        "lectureId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lectureTitle": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "instructions": { "type": "string", "maxLength": 1000 },
+        "openAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "closeAt": { "type": "string", "format": "date-time", "maxLength": 40 },
+        "openTimestamp": { "type": "string", "format": "date-time" },
+        "closeTimestamp": { "type": "string", "format": "date-time" },
+        "durationMinutes": { "type": "integer" },
+        "passingScore": { "type": "integer" },
+        "questions": { "type": "array" },
+        "isPublished": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "cohortId",
+        "lectureId",
+        "lectureTitle",
+        "title",
+        "instructions",
+        "openAt",
+        "closeAt",
+        "openTimestamp",
+        "closeTimestamp",
+        "durationMinutes",
+        "passingScore",
+        "questions",
+        "isPublished",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QuizSubmission": {
+      "title": "QuizSubmission",
+      "description": "Student quiz attempt and graded result",
+      "type": "object",
+      "properties": {
+        "quizId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lectureId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cohortId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^/\\\\]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "studentEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "answers": { "type": "array" },
+        "score": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "totalQuestions": { "type": "integer" },
+        "submittedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "quizId",
+        "lectureId",
+        "cohortId",
+        "studentId",
+        "studentName",
+        "studentEmail",
+        "answers",
+        "score",
+        "correctCount",
+        "totalQuestions",
+        "submittedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Authorized academy supervisors/admins"
+    },
+    "/adminEmails/{adminEmail}": {
+      "schema": { "$ref": "#/entities/AdminEmail" },
+      "description": "Allowlisted supervisor emails managed by primary admin"
+    },
+    "/cohorts/{cohortId}": {
+      "schema": { "$ref": "#/entities/Cohort" },
+      "description": "Academy cohorts / batches"
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Student enrollment profiles isolated by owner or admin"
+    },
+    "/preEnrolledStudents/{emailId}": {
+      "schema": { "$ref": "#/entities/PreEnrolledStudent" },
+      "description": "Bulk Excel-imported student roster records pre-assigned to cohorts"
+    },
+    "/lectures/{lectureId}": {
+      "schema": { "$ref": "#/entities/Lecture" },
+      "description": "Recorded lectures and study materials scoped to a cohort"
+    },
+    "/quizzes/{quizId}": {
+      "schema": { "$ref": "#/entities/Quiz" },
+      "description": "Scheduled quizzes linked to lectures and cohorts"
+    },
+    "/quizSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/QuizSubmission" },
+      "description": "Student quiz submissions locked after creation"
+    }
+  }
+}

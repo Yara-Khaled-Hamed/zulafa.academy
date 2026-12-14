@@ -1,0 +1,471 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive & Identity Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCohortId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && !id.matches('.*[/\\\\].*');
+    }
+
+    function isValidEmailId(emailId) {
+      return emailId is string && emailId.size() >= 5 && emailId.size() <= 160 && emailId.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn();
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function hasVerifiedEmail() {
+      return isVerified() && ('email' in request.auth.token) && request.auth.token.email is string && request.auth.token.email.size() > 0;
+    }
+
+    function isBootstrappedAdmin() {
+      return hasVerifiedEmail() && request.auth.token.email.lower() == 'yarakhaledweschool@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (hasVerifiedEmail() && exists(/databases/$(database)/documents/adminEmails/$(request.auth.token.email.lower())))
+        || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function studentDocExists() {
+      return isVerified() && exists(/databases/$(database)/documents/students/$(request.auth.uid));
+    }
+
+    function studentData() {
+      return get(/databases/$(database)/documents/students/$(request.auth.uid)).data;
+    }
+
+    function isActiveStudent() {
+      return studentDocExists() && studentData().status == 'active';
+    }
+
+    // --- Validation Blueprints ---
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'name', 'passwordHash', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 128))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidCohort(data) {
+      return data.keys().hasAll(['name', 'description', 'termLabel', 'isActive', 'requiresCode', 'accessCodeHash', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'description', 'termLabel', 'isActive', 'requiresCode', 'accessCodeHash', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.description is string && data.description.size() <= 600
+        && data.termLabel is string && data.termLabel.size() >= 2 && data.termLabel.size() <= 80
+        && data.isActive is bool
+        && data.requiresCode is bool
+        && data.accessCodeHash is string && data.accessCodeHash.size() <= 128
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'cohortId', 'cohortName', 'pinHash', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && isValidCohortId(data.cohortId)
+        && data.cohortName is string && data.cohortName.size() >= 2 && data.cohortName.size() <= 120
+        && data.pinHash is string && data.pinHash.size() >= 64 && data.pinHash.size() <= 128
+        && (!('mustChangePassword' in data) || data.mustChangePassword is bool)
+        && data.status in ['active', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPreEnrolled(data) {
+      return data.keys().hasAll(['email', 'fullName', 'cohortId', 'cohortName', 'defaultPinHash', 'mustChangePassword', 'status', 'importedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'fullName', 'cohortId', 'cohortName', 'defaultPinHash', 'mustChangePassword', 'status', 'importedBy', 'createdAt', 'updatedAt'])
+        && isValidEmailId(data.email)
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && isValidCohortId(data.cohortId)
+        && data.cohortName is string && data.cohortName.size() >= 2 && data.cohortName.size() <= 120
+        && data.defaultPinHash is string && data.defaultPinHash.size() >= 64 && data.defaultPinHash.size() <= 128
+        && data.mustChangePassword is bool
+        && data.status in ['pending', 'claimed']
+        && isValidId(data.importedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminEmail(data) {
+      return data.keys().hasAll(['email', 'note', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['email', 'note', 'passwordHash', 'addedBy', 'createdAt', 'updatedAt'])
+        && isValidEmailId(data.email)
+        && data.note is string && data.note.size() <= 120
+        && (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 128))
+        && isValidId(data.addedBy)
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidLecture(data) {
+      return data.keys().hasAll([
+          'cohortId', 'title', 'subject', 'lecturerName', 'orderIndex',
+          'releaseAt', 'releaseTimestamp', 'durationMinutes', 'videoUrl',
+          'summary', 'materials', 'isPublished', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'cohortId', 'title', 'subject', 'lecturerName', 'orderIndex',
+          'releaseAt', 'releaseTimestamp', 'durationMinutes', 'videoUrl', 'audioUrl',
+          'summary', 'materials', 'isPublished', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidCohortId(data.cohortId)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.subject in [
+          'الفقه', 'العقيدة', 'الحديث', 'التزكية',
+          'الأربعون النووية', 'علوم القرآن', 'التفسير',
+          'أصول الفقه', 'مدخل لأصول الفقه وقواعده', 'النحو',
+          'المنظومة البيقونية', 'أصول الدعوة', 'شبهات وردود', 'مادة المنهج'
+        ]
+        && data.lecturerName is string && data.lecturerName.size() >= 2 && data.lecturerName.size() <= 100
+        && data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 500
+        && data.releaseAt is string && data.releaseAt.size() >= 10 && data.releaseAt.size() <= 40
+        && data.releaseTimestamp is timestamp
+        && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 600
+        && data.videoUrl is string && data.videoUrl.size() <= 500
+        && (!('audioUrl' in data) || (data.audioUrl is string && data.audioUrl.size() <= 500))
+        && data.summary is string && data.summary.size() <= 4000
+        && data.materials is list && data.materials.size() <= 10
+        && (data.materials.size() == 0 || (
+          data.materials[0] is map
+          && data.materials[0].keys().hasAll(['title', 'type', 'url'])
+          && data.materials[0].keys().hasOnly(['title', 'type', 'url'])
+          && data.materials[0].title is string && data.materials[0].title.size() <= 120
+          && data.materials[0].type in ['pdf', 'slides', 'audio', 'notes']
+          && data.materials[0].url is string && data.materials[0].url.size() <= 500
+        ))
+        && data.isPublished is bool
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuiz(data) {
+      return data.keys().hasAll([
+          'cohortId', 'lectureId', 'lectureTitle', 'title', 'instructions',
+          'openAt', 'closeAt', 'openTimestamp', 'closeTimestamp',
+          'durationMinutes', 'passingScore', 'questions', 'isPublished',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'cohortId', 'lectureId', 'lectureTitle', 'title', 'instructions',
+          'openAt', 'closeAt', 'openTimestamp', 'closeTimestamp',
+          'durationMinutes', 'passingScore', 'questions', 'isPublished',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidCohortId(data.cohortId)
+        && isValidId(data.lectureId)
+        && data.lectureTitle is string && data.lectureTitle.size() >= 2 && data.lectureTitle.size() <= 160
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.instructions is string && data.instructions.size() <= 1000
+        && data.openAt is string && data.openAt.size() >= 10 && data.openAt.size() <= 40
+        && data.closeAt is string && data.closeAt.size() >= 10 && data.closeAt.size() <= 40
+        && data.openTimestamp is timestamp
+        && data.closeTimestamp is timestamp
+        && data.closeTimestamp > data.openTimestamp
+        && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 300
+        && data.passingScore is int && data.passingScore >= 0 && data.passingScore <= 100
+        && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 25
+        && data.questions[0] is map
+        && data.questions[0].keys().hasAll(['prompt', 'options', 'correctIndex'])
+        && data.questions[0].keys().hasOnly(['prompt', 'options', 'correctIndex'])
+        && data.questions[0].prompt is string && data.questions[0].prompt.size() >= 2 && data.questions[0].prompt.size() <= 500
+        && data.questions[0].options is list && data.questions[0].options.size() >= 2 && data.questions[0].options.size() <= 6
+        && data.questions[0].options[0] is string
+        && data.questions[0].correctIndex is int && data.questions[0].correctIndex >= 0 && data.questions[0].correctIndex < 6
+        && data.isPublished is bool
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll([
+          'quizId', 'lectureId', 'cohortId', 'studentId', 'studentName',
+          'studentEmail', 'answers', 'score', 'correctCount', 'totalQuestions', 'submittedAt'
+        ])
+        && data.keys().hasOnly([
+          'quizId', 'lectureId', 'cohortId', 'studentId', 'studentName',
+          'studentEmail', 'answers', 'score', 'correctCount', 'totalQuestions', 'submittedAt'
+        ])
+        && isValidId(data.quizId)
+        && isValidId(data.lectureId)
+        && isValidCohortId(data.cohortId)
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 100
+        && data.studentEmail is string && data.studentEmail.size() >= 3 && data.studentEmail.size() <= 160
+        && data.answers is list && data.answers.size() >= 1 && data.answers.size() <= 25
+        && data.answers[0] is int
+        && data.score is int && data.score >= 0 && data.score <= 100
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 25
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 25
+        && data.submittedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId) && isAdmin() && isValidAdmin(incoming()) && incoming().uid == adminId && incoming().createdAt == request.time;
+      allow update: if isValidId(adminId)
+        && isAdmin()
+        && isValidAdmin(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'name', 'passwordHash', 'updatedAt']);
+      allow delete: if isValidId(adminId) && isBootstrappedAdmin();
+    }
+
+    match /adminEmails/{adminEmail} {
+      allow get: if isValidEmailId(adminEmail) && hasVerifiedEmail() && (request.auth.token.email.lower() == adminEmail || isBootstrappedAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidEmailId(adminEmail)
+        && isBootstrappedAdmin()
+        && isValidAdminEmail(incoming())
+        && incoming().email == adminEmail
+        && incoming().addedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidEmailId(adminEmail)
+        && hasVerifiedEmail()
+        && isValidAdminEmail(incoming())
+        && incoming().email == existing().email
+        && incoming().addedBy == existing().addedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isBootstrappedAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['note', 'passwordHash', 'updatedAt']))
+          || (request.auth.token.email.lower() == adminEmail && incoming().diff(existing()).affectedKeys().hasOnly(['passwordHash', 'updatedAt']))
+        );
+      allow delete: if isValidEmailId(adminEmail) && isBootstrappedAdmin();
+    }
+
+    match /cohorts/{cohortId} {
+      allow get: if isValidCohortId(cohortId) && isVerified() && (isAdmin() || existing().isActive == true);
+      allow list: if isVerified() && (isAdmin() || resource.data.isActive == true);
+      allow create: if isValidCohortId(cohortId)
+        && isAdmin()
+        && isValidCohort(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidCohortId(cohortId)
+        && isAdmin()
+        && isValidCohort(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'termLabel', 'isActive', 'requiresCode', 'accessCodeHash', 'updatedAt']);
+      allow delete: if isValidCohortId(cohortId) && isAdmin();
+    }
+
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && (isOwner(studentId) || isAdmin());
+      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(studentId)
+        && isOwner(studentId)
+        && isValidStudent(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email.lower() == request.auth.token.email.lower()
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
+        && (
+          isAdmin()
+          || (
+            hasVerifiedEmail()
+            && exists(/databases/$(database)/documents/preEnrolledStudents/$(request.auth.token.email.lower()))
+            && get(/databases/$(database)/documents/preEnrolledStudents/$(request.auth.token.email.lower())).data.cohortId == incoming().cohortId
+          )
+        );
+      allow update: if isValidId(studentId)
+        && isVerified()
+        && isValidStudent(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'status', 'updatedAt']))
+          || (
+            isOwner(studentId)
+            && existing().status == 'active'
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    match /preEnrolledStudents/{emailId} {
+      allow get: if isValidEmailId(emailId) && isVerified() && (request.auth.token.email.lower() == emailId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidEmailId(emailId)
+        && isAdmin()
+        && isValidPreEnrolled(incoming())
+        && incoming().email == emailId
+        && incoming().importedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId));
+      allow update: if isValidEmailId(emailId)
+        && isVerified()
+        && isValidPreEnrolled(incoming())
+        && incoming().email == existing().email
+        && incoming().importedBy == existing().importedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'cohortId', 'cohortName', 'defaultPinHash', 'mustChangePassword', 'status', 'updatedAt']))
+          || (
+            request.auth.token.email.lower() == emailId
+            && incoming().status == 'claimed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidEmailId(emailId) && isAdmin();
+    }
+
+    match /lectures/{lectureId} {
+      allow get: if isValidId(lectureId) && (
+        isAdmin()
+        || (isActiveStudent() && existing().isPublished == true && existing().cohortId == studentData().cohortId)
+      );
+      allow list: if isAdmin() || (
+        isActiveStudent()
+        && resource.data.isPublished == true
+        && resource.data.cohortId == studentData().cohortId
+      );
+      allow create: if isValidId(lectureId)
+        && isAdmin()
+        && isValidLecture(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
+          || existsAfter(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
+        );
+      allow update: if isValidId(lectureId)
+        && isAdmin()
+        && isValidLecture(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'cohortId', 'title', 'subject', 'lecturerName', 'orderIndex',
+          'releaseAt', 'releaseTimestamp', 'durationMinutes', 'videoUrl', 'audioUrl',
+          'summary', 'materials', 'isPublished', 'updatedAt'
+        ]);
+      allow delete: if isValidId(lectureId) && isAdmin();
+    }
+
+    match /quizzes/{quizId} {
+      allow get: if isValidId(quizId) && (
+        isAdmin()
+        || (isActiveStudent() && existing().isPublished == true && existing().cohortId == studentData().cohortId)
+      );
+      allow list: if isAdmin() || (
+        isActiveStudent()
+        && resource.data.isPublished == true
+        && resource.data.cohortId == studentData().cohortId
+      );
+      allow create: if isValidId(quizId)
+        && isAdmin()
+        && isValidQuiz(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
+          || existsAfter(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
+        )
+        && (
+          exists(/databases/$(database)/documents/lectures/$(incoming().lectureId))
+          || existsAfter(/databases/$(database)/documents/lectures/$(incoming().lectureId))
+        );
+      allow update: if isValidId(quizId)
+        && isAdmin()
+        && isValidQuiz(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
+        && exists(/databases/$(database)/documents/lectures/$(incoming().lectureId))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'cohortId', 'lectureId', 'lectureTitle', 'title', 'instructions',
+          'openAt', 'closeAt', 'openTimestamp', 'closeTimestamp',
+          'durationMinutes', 'passingScore', 'questions', 'isPublished', 'updatedAt'
+        ]);
+      allow delete: if isValidId(quizId) && isAdmin();
+    }
+
+    match /quizSubmissions/{submissionId} {
+      allow get: if isValidId(submissionId) && (
+        isAdmin()
+        || (isVerified() && existing().studentId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isVerified() && resource.data.studentId == request.auth.uid);
+      allow create: if isValidId(submissionId)
+        && isActiveStudent()
+        && isValidSubmission(incoming())
+        && incoming().studentId == request.auth.uid
+        && incoming().studentEmail.lower() == request.auth.token.email.lower()
+        && incoming().cohortId == studentData().cohortId
+        && incoming().submittedAt == request.time
+        && exists(/databases/$(database)/documents/quizzes/$(incoming().quizId))
+        && get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data.isPublished == true
+        && get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data.cohortId == studentData().cohortId
+        && request.time >= get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data.openTimestamp
+        && request.time <= get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data.closeTimestamp;
+      allow update: if isValidId(submissionId)
+        && isAdmin()
+        && isValidSubmission(incoming())
+        && incoming().quizId == existing().quizId
+        && incoming().studentId == existing().studentId
+        && incoming().submittedAt == existing().submittedAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['answers', 'score', 'correctCount']);
+      allow delete: if isValidId(submissionId) && isAdmin();
+    }
+  }
+}

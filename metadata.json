@@ -1,0 +1,6 @@
+{
+  "name": "أكاديمية زلفي للعلم الشرعي",
+  "description": "منصة أكاديمية زلفي التعليمية لطلبة العلم الشرعي: المحاضرات المسجلة المجدولة، الماتيريال العلمية، والاختبارات الدورية حسب الدفعات.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

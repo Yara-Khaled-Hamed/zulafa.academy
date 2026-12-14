@@ -1,0 +1,171 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export const SUBJECT_OPTIONS = [
+  'الفقه',
+  'العقيدة',
+  'الحديث',
+  'التزكية',
+  'الأربعون النووية',
+  'علوم القرآن',
+  'التفسير',
+  'أصول الفقه',
+  'مدخل لأصول الفقه وقواعده',
+  'النحو',
+  'المنظومة البيقونية',
+  'أصول الدعوة',
+  'شبهات وردود',
+  'مادة المنهج',
+] as const;
+
+export type SubjectName = (typeof SUBJECT_OPTIONS)[number];
+
+export interface AdminRecord {
+  id: string;
+  uid: string;
+  email: string;
+  name: string;
+  passwordHash?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface AdminEmailEntry {
+  id: string;
+  email: string;
+  note: string;
+  passwordHash?: string;
+  addedBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export type MaterialType = 'pdf' | 'slides' | 'audio' | 'notes';
+
+export interface LectureMaterial {
+  title: string;
+  type: MaterialType;
+  url: string;
+}
+
+export interface Cohort {
+  id: string;
+  name: string;
+  description: string;
+  termLabel: string;
+  isActive: boolean;
+  requiresCode: boolean;
+  accessCodeHash: string;
+  createdBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface StudentProfile {
+  id: string;
+  uid: string;
+  fullName: string;
+  email: string;
+  cohortId: string;
+  cohortName: string;
+  pinHash: string;
+  mustChangePassword?: boolean;
+  status: 'active' | 'suspended';
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface PreEnrolledStudent {
+  id: string;
+  email: string;
+  fullName: string;
+  cohortId: string;
+  cohortName: string;
+  defaultPinHash: string;
+  mustChangePassword: boolean;
+  status: 'pending' | 'claimed';
+  importedBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface Lecture {
+  id: string;
+  cohortId: string;
+  title: string;
+  subject: SubjectName;
+  lecturerName: string;
+  orderIndex: number;
+  releaseAt: string;
+  releaseTimestamp?: Timestamp;
+  durationMinutes: number;
+  videoUrl: string;
+  audioUrl?: string;
+  summary: string;
+  materials: LectureMaterial[];
+  isPublished: boolean;
+  createdBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface QuizQuestion {
+  prompt: string;
+  options: string[];
+  correctIndex: number;
+}
+
+export interface Quiz {
+  id: string;
+  cohortId: string;
+  lectureId: string;
+  lectureTitle: string;
+  title: string;
+  instructions: string;
+  openAt: string;
+  closeAt: string;
+  openTimestamp?: Timestamp;
+  closeTimestamp?: Timestamp;
+  durationMinutes: number;
+  passingScore: number;
+  questions: QuizQuestion[];
+  isPublished: boolean;
+  createdBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface QuizSubmission {
+  id: string;
+  quizId: string;
+  lectureId: string;
+  cohortId: string;
+  studentId: string;
+  studentName: string;
+  studentEmail: string;
+  answers: number[];
+  score: number;
+  correctCount: number;
+  totalQuestions: number;
+  submittedAt?: Timestamp;
+}
+
+export const FIELD_LIMITS = {
+  idPattern: /^[a-zA-Z0-9_-]+$/,
+  maxIdLength: 128,
+  cohortNameMax: 120,
+  cohortDescMax: 600,
+  termLabelMax: 80,
+  studentNameMax: 100,
+  emailMax: 160,
+  lectureTitleMax: 160,
+  lecturerNameMax: 100,
+  videoUrlMax: 500,
+  summaryMax: 4000,
+  maxMaterials: 10,
+  materialTitleMax: 120,
+  materialUrlMax: 500,
+  quizTitleMax: 160,
+  quizInstructionsMax: 1000,
+  maxQuestions: 25,
+  questionPromptMax: 500,
+} as const;

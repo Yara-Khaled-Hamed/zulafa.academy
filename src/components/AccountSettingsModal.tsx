@@ -1,0 +1,313 @@
+import { useState, type FormEvent } from 'react';
+import {
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword,
+  type User,
+} from 'firebase/auth';
+import { KeyRound, ShieldCheck, UserCog, X } from 'lucide-react';
+import { saveAdminOwnPassword, updateStudentOwnAccount } from '../lib/academyService';
+import type { StudentProfile } from '../types/academy';
+
+interface AccountSettingsModalProps {
+  user: User;
+  studentProfile: StudentProfile | null;
+  isAdmin: boolean;
+  adminUnlocked: boolean;
+  onProfileUpdated: (profile: StudentProfile) => void;
+  onAdminPasswordUpdated: (newHash: string) => void;
+  onClose: () => void;
+}
+
+export function AccountSettingsModal({
+  user,
+  studentProfile,
+  isAdmin,
+  adminUnlocked,
+  onProfileUpdated,
+  onAdminPasswordUpdated,
+  onClose,
+}: AccountSettingsModalProps) {
+  const [fullName, setFullName] = useState(studentProfile?.fullName || user.displayName || '');
+  const [currentAuthPassword, setCurrentAuthPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [needsReauth, setNeedsReauth] = useState(false);
+
+  const [newAdminPass, setNewAdminPass] = useState('');
+  const [confirmAdminPass, setConfirmAdminPass] = useState('');
+
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+
+  const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
+
+  const handleSaveStudent = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!studentProfile) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+
+    const cleanName = fullName.trim();
+    if (cleanName.length < 2) {
+      setErrorMsg('يرجى إدخال الاسم الكامل (حرفين على الأقل).');
+      return;
+    }
+
+    const wantsPasswordChange = newPassword.trim().length > 0;
+    if (wantsPasswordChange) {
+      if (newPassword.trim().length < 6) {
+        setErrorMsg('يجب أن تتكون كلمة المرور الجديدة من 6 أحرف أو أرقام على الأقل.');
+        return;
+      }
+      if (newPassword.trim() !== confirmPassword.trim()) {
+        setErrorMsg('كلمتا المرور غير متطابقتين.');
+        return;
+      }
+    }
+
+    setBusy(true);
+    try {
+      if (wantsPasswordChange && hasPasswordProvider && user.email) {
+        try {
+          if (needsReauth && currentAuthPassword) {
+            const cred = EmailAuthProvider.credential(user.email, currentAuthPassword);
+            await reauthenticateWithCredential(user, cred);
+          }
+          await updatePassword(user, newPassword.trim());
+        } catch (authErr: unknown) {
+          const code = (authErr as { code?: string })?.code;
+          if (code === 'auth/requires-recent-login') {
+            setNeedsReauth(true);
+            setErrorMsg('لتحديث كلمة مرور تسجيل الدخول، يرجى إدخال كلمة المرور الحالية أولاً ثم إعادة الحفظ.');
+            setBusy(false);
+            return;
+          }
+          if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+            setErrorMsg('كلمة المرور الحالية غير صحيحة.');
+            setBusy(false);
+            return;
+          }
+        }
+      }
+
+      const updated = await updateStudentOwnAccount({
+        uid: studentProfile.uid,
+        fullName: cleanName,
+        newPinPlain: wantsPasswordChange ? newPassword.trim() : undefined,
+        clearMustChangePassword: Boolean(studentProfile.mustChangePassword),
+      });
+      onProfileUpdated(updated);
+      setNewPassword('');
+      setConfirmPassword('');
+      setCurrentAuthPassword('');
+      setNeedsReauth(false);
+      setSuccessMsg('تم تحديث بيانات الحساب وكلمة المرور بنجاح.');
+    } catch (err: unknown) {
+      const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+      if (msg.includes('permission')) {
+        setErrorMsg('تعذر حفظ التعديلات حالياً. يرجى المحاولة بعد قليل أو التواصل مع إدارة الأكاديمية.');
+      } else {
+        setErrorMsg('تعذر تحديث بيانات الحساب. حاول مرة أخرى.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveAdminPass = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user.email) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+
+    if (newAdminPass.trim().length < 4) {
+      setErrorMsg('يجب أن تتكون كلمة مرور المشرف من 4 خانات على الأقل.');
+      return;
+    }
+    if (newAdminPass.trim() !== confirmAdminPass.trim()) {
+      setErrorMsg('كلمتا مرور المشرف غير متطابقتين.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const nextHash = await saveAdminOwnPassword({
+        uid: user.uid,
+        email: user.email,
+        name: user.displayName || studentProfile?.fullName || 'مشرف الأكاديمية',
+        plainPassword: newAdminPass.trim(),
+      });
+      onAdminPasswordUpdated(nextHash);
+      setNewAdminPass('');
+      setConfirmAdminPass('');
+      setSuccessMsg('تم تحديث كلمة مرور المشرف الخاصة بهذا البريد بنجاح.');
+    } catch {
+      setErrorMsg('تعذر تحديث كلمة مرور المشرف.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-[#082E23]/60 backdrop-blur-xs flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="إعدادات الحساب"
+    >
+      <div className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-6">
+        <div className="flex items-center justify-between border-b border-[#E8DFC8] pb-4">
+          <div className="flex items-center gap-2.5">
+            <UserCog className="w-5 h-5 text-[#C89020]" />
+            <div>
+              <h2 className="text-lg font-bold text-[#082E23]">إعدادات الحساب وكلمة المرور</h2>
+              <p className="text-xs text-slate-500 font-mono" dir="ltr">
+                {user.email}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 border border-[#E8DFC8] rounded-lg text-slate-500 hover:text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {errorMsg && (
+          <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-3 leading-relaxed">
+            {errorMsg}
+          </p>
+        )}
+        {successMsg && (
+          <p className="text-xs text-[#0F5A45] bg-[#F5EFE0] border border-[#C89020]/50 rounded-lg p-3 leading-relaxed font-medium">
+            {successMsg}
+          </p>
+        )}
+
+        {studentProfile && (
+          <form onSubmit={handleSaveStudent} className="space-y-4">
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-700">الاسم الكامل للطالب</label>
+              <input
+                type="text"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
+                required
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-700">الدفعة الدراسية</label>
+              <input
+                type="text"
+                value={studentProfile.cohortName}
+                disabled
+                className="w-full px-3.5 py-2 border border-[#E8DFC8] bg-[#FBF9F4] text-slate-600 rounded-lg text-sm"
+              />
+            </div>
+
+            {needsReauth && (
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700">كلمة المرور الحالية</label>
+                <input
+                  type="password"
+                  value={currentAuthPassword}
+                  onChange={(e) => setCurrentAuthPassword(e.target.value)}
+                  placeholder="أدخل كلمة المرور الحالية"
+                  className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
+                  required
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700">
+                  كلمة مرور جديدة (اختياري)
+                </label>
+                <div className="relative">
+                  <input
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="٦ خانات فأكثر"
+                    className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
+                  />
+                  <KeyRound className="w-3.5 h-3.5 text-[#C89020] absolute left-3 top-3" />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700">تأكيد كلمة المرور</label>
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="أعد كتابة كلمة المرور"
+                  className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full py-2.5 px-5 bg-[#0F5A45] text-white text-sm font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer"
+            >
+              {busy ? 'جارٍ الحفظ...' : 'حفظ بيانات الطالب'}
+            </button>
+          </form>
+        )}
+
+        {isAdmin && adminUnlocked && (
+          <form
+            onSubmit={handleSaveAdminPass}
+            className={`space-y-4 ${studentProfile ? 'pt-5 border-t border-[#E8DFC8]' : ''}`}
+          >
+            <div className="flex items-center gap-2 text-sm font-bold text-[#082E23]">
+              <ShieldCheck className="w-4 h-4 text-[#C89020]" />
+              <span>تغيير كلمة مرور المشرف الخاصة بهذا البريد</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700">كلمة مرور المشرف الجديدة</label>
+                <input
+                  type="password"
+                  value={newAdminPass}
+                  onChange={(e) => setNewAdminPass(e.target.value)}
+                  placeholder="٤ خانات فأكثر"
+                  className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700">تأكيد كلمة مرور المشرف</label>
+                <input
+                  type="password"
+                  value={confirmAdminPass}
+                  onChange={(e) => setConfirmAdminPass(e.target.value)}
+                  placeholder="أعد كتابة الكلمة"
+                  className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
+                  required
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full py-2.5 px-5 border border-[#0F5A45] text-[#0F5A45] text-sm font-medium rounded-lg hover:bg-[#0F5A45]/5 disabled:opacity-60 cursor-pointer"
+            >
+              تحديث كلمة مرور المشرف
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}
