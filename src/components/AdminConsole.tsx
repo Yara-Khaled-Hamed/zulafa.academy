@@ -2002,17 +2002,17 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                             type="password"
                             value={editingAdminPass}
                             onChange={(e) => setEditingAdminPass(e.target.value)}
-                            placeholder="كلمة مرور جديدة (٤ خانات فأكثر)"
+                            placeholder="كلمة مرور جديدة (٦ خانات فأكثر)"
                             className="flex-1 min-w-[200px] px-3 py-1.5 border border-[#DDD2B5] rounded-lg text-xs"
                           />
                           <button
                             type="button"
                             disabled={busy}
                             onClick={async () => {
-                              if (editingAdminPass.trim().length < 4) {
+                              if (editingAdminPass.trim().length < 6) {
                                 setFeedback({
                                   type: 'err',
-                                  text: 'يجب أن تتكون كلمة مرور المشرف من ٤ خانات على الأقل.',
+                                  text: 'يجب أن تتكون كلمة مرور المشرف من ٦ خانات على الأقل.',
                                 });
                                 return;
                               }

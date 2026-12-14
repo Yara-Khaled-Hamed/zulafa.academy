@@ -52,26 +52,41 @@ function isPermissionDeniedError(error: unknown): boolean {
   );
 }
 
-export async function checkIsAdmin(uid: string, email?: string | null): Promise<boolean> {
+export async function checkAdminAccess(
+  uid: string,
+  email?: string | null
+): Promise<{ isAdmin: boolean; permissionDenied: boolean }> {
   const normalizedEmail = email?.trim().toLowerCase() || '';
-  if (normalizedEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) return true;
+  if (normalizedEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+    return { isAdmin: true, permissionDenied: false };
+  }
+  let permissionDenied = false;
   if (normalizedEmail) {
     try {
       const emailSnap = await getDoc(doc(db, 'adminEmails', normalizedEmail));
-      if (emailSnap.exists()) return true;
+      if (emailSnap.exists()) return { isAdmin: true, permissionDenied: false };
     } catch (error) {
-      if (!isPermissionDeniedError(error)) {
+      if (isPermissionDeniedError(error)) {
+        permissionDenied = true;
+      } else {
         handleFirestoreError(error, OperationType.GET, `adminEmails/${normalizedEmail}`);
       }
     }
   }
   try {
     const snap = await getDoc(doc(db, 'admins', uid));
-    return snap.exists();
+    return { isAdmin: snap.exists(), permissionDenied };
   } catch (error) {
-    if (isPermissionDeniedError(error)) return false;
+    if (isPermissionDeniedError(error)) {
+      return { isAdmin: false, permissionDenied: true };
+    }
     handleFirestoreError(error, OperationType.GET, `admins/${uid}`);
   }
+}
+
+export async function checkIsAdmin(uid: string, email?: string | null): Promise<boolean> {
+  const res = await checkAdminAccess(uid, email);
+  return res.isAdmin;
 }
 
 export async function getAdminPasswordHash(uid: string, email?: string | null): Promise<string | null> {

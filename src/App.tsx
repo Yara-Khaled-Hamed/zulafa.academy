@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { deleteUser, onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth } from './lib/firebase';
 import {
-  checkIsAdmin,
+  checkAdminAccess,
   createOrUpdateStudentProfile,
   getAdminPasswordHash,
   getPreEnrolledStudent,
@@ -61,7 +61,12 @@ function ZulfiAcademyApp() {
   const [externalAuthError, setExternalAuthError] = useState('');
 
   const loadWorkspaceData = useCallback(
-    async (currentUser: User, adminFlag: boolean, preferredSupervisorCohortId?: string) => {
+    async (
+      currentUser: User,
+      adminFlag: boolean,
+      preferredSupervisorCohortId?: string,
+      adminCheckDenied = false
+    ) => {
       setDataLoading(true);
       try {
         const pendingEmail = sessionStorage.getItem('zulfi_pending_signup_email') || '';
@@ -78,7 +83,7 @@ function ZulfiAcademyApp() {
           (p) => p.providerId === 'password'
         );
 
-        let firestorePermissionError = false;
+        let firestorePermissionError = adminCheckDenied;
         const capturePermErr = (err: unknown) => {
           const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
           const code = ((err as { code?: string })?.code || '').toLowerCase();
@@ -263,9 +268,12 @@ function ZulfiAcademyApp() {
       try {
         if (nextUser) {
           setLoginViewOpen(false);
-          const adminFlag = await checkIsAdmin(nextUser.uid, nextUser.email);
+          const { isAdmin: adminFlag, permissionDenied } = await checkAdminAccess(
+            nextUser.uid,
+            nextUser.email
+          );
           setIsAdmin(adminFlag);
-          await loadWorkspaceData(nextUser, adminFlag);
+          await loadWorkspaceData(nextUser, adminFlag, undefined, permissionDenied);
         } else {
           setIsAdmin(false);
           setAdminUnlocked(false);
