@@ -115,6 +115,17 @@ export function normalizeExternalUrl(rawUrl: string): string {
   return trimmed;
 }
 
+export function sanitizeEmailInput(raw: string): string {
+  return raw
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[،٫]/g, '.')
+    .replace(
+      /[\s\u0000-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFFF0-\uFFFF]/g,
+      ''
+    );
+}
+
 export interface TelegramResolvedMedia {
   resolved: boolean;
   isPublicPost: boolean;

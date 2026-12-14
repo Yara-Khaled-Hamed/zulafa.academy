@@ -1,20 +1,23 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { Fragment, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { sendPasswordResetEmail } from 'firebase/auth';
 import {
   BookOpen,
   CalendarClock,
-  CheckCircle2,
   ClipboardCheck,
   Database,
   Edit3,
   FileSpreadsheet,
   KeyRound,
   Plus,
+  Search,
   ShieldCheck,
   Trash2,
   Upload,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
+import { AdminResultsExplorer, type UnifiedStudentRow } from './AdminResultsExplorer';
 import { auth, BOOTSTRAPPED_ADMIN_EMAIL } from '../lib/firebase';
 import {
   addAdminEmail,
@@ -23,6 +26,7 @@ import {
   deleteLecture,
   deletePreEnrolledStudent,
   deleteQuiz,
+  flagStudentMustChangePassword,
   listAdminEmails,
   listAllLectures,
   listAllQuizzes,
@@ -31,17 +35,20 @@ import {
   listCohorts,
   listPreEnrolledStudents,
   removeAdminEmail,
+  resetPreEnrolledStudentPassword,
   saveCohort,
   saveLecture,
   saveQuiz,
   seedSampleCurriculum,
   updateAdminEmailPassword,
+  updateStudentProfileAdmin,
   updateStudentStatus,
 } from '../lib/academyService';
 import {
   formatArabicDateShort,
   fromLocalDateTimeInput,
   normalizeExternalUrl,
+  sanitizeEmailInput,
   toLocalDateTimeInput,
 } from '../lib/scheduleUtils';
 import {
@@ -101,6 +108,14 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   >([]);
   const [excelInvalidCount, setExcelInvalidCount] = useState(0);
   const [excelFileName, setExcelFileName] = useState('');
+  const [studentRosterCohortFilter, setStudentRosterCohortFilter] = useState<string>('all');
+  const [studentRosterSearch, setStudentRosterSearch] = useState('');
+  const [editingStudentKey, setEditingStudentKey] = useState<string | null>(null);
+  const [editStudentName, setEditStudentName] = useState('');
+  const [editStudentCohortId, setEditStudentCohortId] = useState('');
+  const [resettingStudentKey, setResettingStudentKey] = useState<string | null>(null);
+  const [resetStudentPassInput, setResetStudentPassInput] = useState('123456');
+  const [resetStudentMustChange, setResetStudentMustChange] = useState(true);
 
   // Cohort Form State
   const [editingCohortId, setEditingCohortId] = useState<string | undefined>();
@@ -378,10 +393,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
         const detectedPass = passIdx !== -1 ? (cells[passIdx] || '').trim() : '';
 
-        if (emailRegex.test(detectedEmail) && detectedName.length >= 2) {
+        if (emailRegex.test(sanitizeEmailInput(detectedEmail)) && detectedName.length >= 2) {
           valid.push({
             fullName: detectedName,
-            email: detectedEmail.toLowerCase(),
+            email: sanitizeEmailInput(detectedEmail).toLowerCase(),
             password: detectedPass.length >= 6 ? detectedPass : undefined,
           });
         } else {
@@ -449,7 +464,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       return;
     }
     const cleanName = singleStudentName.trim();
-    const cleanEmail = singleStudentEmail.trim().toLowerCase();
+    const cleanEmail = sanitizeEmailInput(singleStudentEmail).toLowerCase();
     const cleanPass = singleStudentPassword.trim() || '123456';
     const emailRegex = /^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/i;
     if (cleanName.length < 2 || !emailRegex.test(cleanEmail)) {
@@ -565,6 +580,63 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
   const cohortMap = new Map(cohorts.map((c) => [c.id, c.name]));
 
+  const unifiedStudents = useMemo<UnifiedStudentRow[]>(() => {
+    const byEmail = new Map<string, UnifiedStudentRow>();
+
+    for (const st of students) {
+      const normEmail = st.email.trim().toLowerCase();
+      byEmail.set(normEmail, {
+        key: `st_${st.id}`,
+        uid: st.uid || st.id,
+        studentDocId: st.id,
+        fullName: st.fullName,
+        email: st.email,
+        cohortId: st.cohortId,
+        cohortName: cohortMap.get(st.cohortId) || st.cohortName || st.cohortId,
+        status: st.status === 'suspended' ? 'suspended' : 'active',
+        isActivated: true,
+      });
+    }
+
+    for (const entry of preEnrolledList) {
+      const normEmail = entry.email.trim().toLowerCase();
+      const existing = byEmail.get(normEmail);
+      if (existing) {
+        existing.preEnrolledId = entry.id;
+        continue;
+      }
+      byEmail.set(normEmail, {
+        key: `pre_${entry.id}`,
+        preEnrolledId: entry.id,
+        fullName: entry.fullName,
+        email: entry.email,
+        cohortId: entry.cohortId,
+        cohortName: cohortMap.get(entry.cohortId) || entry.cohortName || entry.cohortId,
+        status: entry.status === 'claimed' ? 'active' : 'pending',
+        isActivated: entry.status === 'claimed',
+      });
+    }
+
+    return Array.from(byEmail.values()).sort((a, b) =>
+      a.fullName.localeCompare(b.fullName, 'ar')
+    );
+  }, [students, preEnrolledList, cohorts]);
+
+  const filteredUnifiedStudents = useMemo(() => {
+    const q = studentRosterSearch.trim().toLowerCase();
+    return unifiedStudents.filter((row) => {
+      if (studentRosterCohortFilter !== 'all' && row.cohortId !== studentRosterCohortFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        row.fullName.toLowerCase().includes(q) ||
+        row.email.toLowerCase().includes(q) ||
+        row.cohortName.toLowerCase().includes(q)
+      );
+    });
+  }, [unifiedStudents, studentRosterCohortFilter, studentRosterSearch]);
+
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8 space-y-8">
       {/* Header & Quick Demo Seeder */}
@@ -644,7 +716,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
           }`}
         >
           <ClipboardCheck className="w-4 h-4" />
-          <span>الطلبة والنتائج ({students.length + preEnrolledList.length})</span>
+          <span>الطلبة والنتائج ({unifiedStudents.length})</span>
         </button>
         {isPrimaryAdmin && (
           <button
@@ -1524,7 +1596,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                       spellCheck={false}
                       dir="ltr"
                       value={singleStudentEmail}
-                      onChange={(e) => setSingleStudentEmail(e.target.value.replace(/\s+/g, ''))}
+                      onChange={(e) => setSingleStudentEmail(sanitizeEmailInput(e.target.value))}
                       placeholder="student@gmail.com"
                       className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
                       required
@@ -1686,169 +1758,449 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                 </div>
               </div>
 
-              {/* Pre-enrolled Excel Students Table */}
-              {preEnrolledList.length > 0 && (
-                <div className="bg-white border border-[#E8DFC8] rounded-xl overflow-x-auto">
-                  <div className="px-6 py-4 border-b border-[#E8DFC8] flex items-center justify-between">
-                    <h2 className="text-lg font-bold text-[#082E23]">
-                      قائمة الطلبة المرفوعة من الإكسل (كلمة المرور الافتراضية: 123456)
-                    </h2>
-                    <span className="text-xs text-slate-500 tabular-nums">{preEnrolledList.length} سجل</span>
+              {/* Unified Students Roster (Excel pre-enrolled + Active/Suspended Students) */}
+              <div className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
+                <div className="px-6 py-4 border-b border-[#E8DFC8] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-bold text-[#082E23]">الطلبة المسجلون</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      تشمل القائمة جميع الطلبة المضافين عبر ملف الإكسل أو التسجيل الفردي أو الدخول المباشر.
+                    </p>
                   </div>
-                  <table className="w-full text-right text-sm">
-                    <thead className="bg-[#FBF9F4] border-b border-[#E8DFC8] text-xs text-slate-600">
-                      <tr>
-                        <th className="py-3 px-5 font-semibold">الاسم</th>
-                        <th className="py-3 px-5 font-semibold">البريد الإلكتروني</th>
-                        <th className="py-3 px-5 font-semibold">الدفعة</th>
-                        <th className="py-3 px-5 font-semibold">الحالة</th>
-                        <th className="py-3 px-5 font-semibold">حذف</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#EFE8D5]">
-                      {preEnrolledList.map((entry) => (
-                        <tr key={entry.id}>
-                          <td className="py-3 px-5 font-medium text-[#082E23]">{entry.fullName}</td>
-                          <td className="py-3 px-5 font-mono text-xs text-slate-600" dir="ltr">
-                            {entry.email}
-                          </td>
-                          <td className="py-3 px-5 text-slate-700">{entry.cohortName}</td>
-                          <td className="py-3 px-5 text-xs">
-                            <span
-                              className={
-                                entry.status === 'claimed'
-                                  ? 'text-[#0F5A45] font-medium'
-                                  : 'text-[#9E6B0D] font-medium'
-                              }
-                            >
-                              {entry.status === 'claimed'
-                                ? 'تم التفعيل وتغيير كلمة المرور'
-                                : 'في انتظار أول دخول (باسورد 123456)'}
-                            </span>
-                          </td>
-                          <td className="py-3 px-5">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await deletePreEnrolledStudent(entry.id);
-                                await loadAllAdminData();
-                              }}
-                              className="p-1.5 border border-[#E8DFC8] rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
-                              title="حذف السجل"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
 
-              <div className="bg-white border border-[#E8DFC8] rounded-xl overflow-x-auto">
-                <div className="px-6 py-4 border-b border-[#E8DFC8] flex items-center justify-between">
-                  <h2 className="text-lg font-bold text-[#082E23]">الطلبة المسجلون</h2>
-                  <span className="text-xs text-slate-500 tabular-nums">{students.length} طالب</span>
-                </div>
-                {students.length === 0 ? (
-                  <p className="p-8 text-center text-sm text-slate-500">لا يوجد طلبة مسجلون بعد.</p>
-                ) : (
-                  <table className="w-full text-right text-sm">
-                    <thead className="bg-[#FBF9F4] border-b border-[#E8DFC8] text-xs text-slate-600">
-                      <tr>
-                        <th className="py-3 px-5 font-semibold">الاسم</th>
-                        <th className="py-3 px-5 font-semibold">البريد الإلكتروني</th>
-                        <th className="py-3 px-5 font-semibold">الدفعة</th>
-                        <th className="py-3 px-5 font-semibold">الحالة</th>
-                        <th className="py-3 px-5 font-semibold">إجراء</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#EFE8D5]">
-                      {students.map((st) => (
-                        <tr key={st.id}>
-                          <td className="py-3.5 px-5 font-medium text-[#082E23]">{st.fullName}</td>
-                          <td className="py-3.5 px-5 font-mono text-xs text-slate-600" dir="ltr">
-                            {st.email}
-                          </td>
-                          <td className="py-3.5 px-5 text-slate-700">{st.cohortName}</td>
-                          <td className="py-3.5 px-5">
-                            <span
-                              className={`text-xs font-medium ${
-                                st.status === 'active' ? 'text-[#0F5A45]' : 'text-red-700'
-                              }`}
-                            >
-                              {st.status === 'active' ? 'نشط' : 'موقوف'}
-                            </span>
-                          </td>
-                          <td className="py-3.5 px-5">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await updateStudentStatus(
-                                  st.id,
-                                  st.status === 'active' ? 'suspended' : 'active'
-                                );
-                                await loadAllAdminData();
-                              }}
-                              className="text-xs font-medium text-slate-700 hover:text-[#0F5A45] underline cursor-pointer"
-                            >
-                              {st.status === 'active' ? 'إيقاف مؤقت' : 'تفعيل الحساب'}
-                            </button>
-                          </td>
-                        </tr>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="تصفية الطلبة حسب الدفعة"
+                      value={studentRosterCohortFilter}
+                      onChange={(e) => setStudentRosterCohortFilter(e.target.value)}
+                      className="px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-[#FFFDF8] text-xs text-[#082E23]"
+                    >
+                      <option value="all">جميع الدفعات ({unifiedStudents.length})</option>
+                      {cohorts.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
                       ))}
-                    </tbody>
-                  </table>
+                    </select>
+
+                    <div className="relative min-w-[200px]">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={studentRosterSearch}
+                        onChange={(e) => setStudentRosterSearch(e.target.value)}
+                        placeholder="بحث بالاسم أو البريد..."
+                        className="w-full pr-8 pl-7 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                      />
+                      {studentRosterSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setStudentRosterSearch('')}
+                          className="absolute left-2 top-2 text-slate-400 hover:text-[#082E23] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <span className="text-xs text-slate-500 tabular-nums px-1">
+                      {filteredUnifiedStudents.length} طالب
+                    </span>
+                  </div>
+                </div>
+
+                {filteredUnifiedStudents.length === 0 ? (
+                  <p className="p-8 text-center text-sm text-slate-500">
+                    {unifiedStudents.length === 0
+                      ? 'لا يوجد طلبة مسجلون بعد.'
+                      : 'لا توجد نتائج مطابقة للبحث أو الدفعة المختارة.'}
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-right text-sm">
+                      <thead className="bg-[#FBF9F4] border-b border-[#E8DFC8] text-xs text-slate-600">
+                        <tr>
+                          <th className="py-3 px-5 font-semibold">#</th>
+                          <th className="py-3 px-5 font-semibold">الاسم</th>
+                          <th className="py-3 px-5 font-semibold">البريد الإلكتروني</th>
+                          <th className="py-3 px-5 font-semibold">الدفعة</th>
+                          <th className="py-3 px-5 font-semibold">الحالة</th>
+                          <th className="py-3 px-5 font-semibold">إجراء</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#EFE8D5]">
+                        {filteredUnifiedStudents.map((st, idx) => {
+                          const isEditingThis = editingStudentKey === st.key;
+                          const isResettingThis = resettingStudentKey === st.key;
+                          return (
+                            <Fragment key={st.key}>
+                              <tr className="hover:bg-[#FBF9F4]/60">
+                                <td className="py-3.5 px-5 text-xs text-slate-500 tabular-nums">
+                                  {idx + 1}
+                                </td>
+                                <td className="py-3.5 px-5 font-medium text-[#082E23]">{st.fullName}</td>
+                                <td className="py-3.5 px-5 font-mono text-xs text-slate-600" dir="ltr">
+                                  {st.email}
+                                </td>
+                                <td className="py-3.5 px-5 text-slate-700">{st.cohortName}</td>
+                                <td className="py-3.5 px-5 text-xs">
+                                  {st.status === 'active' ? (
+                                    <span className="font-medium text-[#0F5A45]">نشط</span>
+                                  ) : st.status === 'suspended' ? (
+                                    <span className="font-medium text-red-700">موقوف</span>
+                                  ) : (
+                                    <span className="font-medium text-[#9E6B0D]">
+                                      مسجّل (بانتظار أول دخول)
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-3.5 px-5">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (isEditingThis) {
+                                          setEditingStudentKey(null);
+                                        } else {
+                                          setEditingStudentKey(st.key);
+                                          setEditStudentName(st.fullName);
+                                          setEditStudentCohortId(st.cohortId);
+                                          setResettingStudentKey(null);
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#DDD2B5] rounded-lg text-xs font-medium text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
+                                      title="تعديل اسم الطالب أو الدفعة"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5 text-[#0F5A45]" />
+                                      <span>تعديل</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (isResettingThis) {
+                                          setResettingStudentKey(null);
+                                        } else {
+                                          setResettingStudentKey(st.key);
+                                          setResetStudentPassInput('123456');
+                                          setResetStudentMustChange(true);
+                                          setEditingStudentKey(null);
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#DDD2B5] rounded-lg text-xs font-medium text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
+                                      title="إعادة تعيين كلمة المرور"
+                                    >
+                                      <KeyRound className="w-3.5 h-3.5 text-[#C89020]" />
+                                      <span>كلمة المرور</span>
+                                    </button>
+
+                                    {st.studentDocId ? (
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          await updateStudentStatus(
+                                            st.studentDocId!,
+                                            st.status === 'active' ? 'suspended' : 'active'
+                                          );
+                                          await loadAllAdminData();
+                                        }}
+                                        className="text-xs font-medium text-slate-700 hover:text-[#0F5A45] underline cursor-pointer"
+                                      >
+                                        {st.status === 'active' ? 'إيقاف مؤقت' : 'تفعيل الحساب'}
+                                      </button>
+                                    ) : st.preEnrolledId ? (
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          await deletePreEnrolledStudent(st.preEnrolledId!);
+                                          await loadAllAdminData();
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E8DFC8] rounded-lg text-xs text-red-600 hover:bg-red-50 cursor-pointer"
+                                        title="حذف السجل"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                        <span>حذف</span>
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                </td>
+                              </tr>
+
+                              {isEditingThis && (
+                                <tr className="bg-[#FBF9F4]">
+                                  <td colSpan={6} className="px-5 py-4">
+                                    <form
+                                      onSubmit={async (e) => {
+                                        e.preventDefault();
+                                        const cleanName = editStudentName.trim();
+                                        const targetCohort =
+                                          cohorts.find((c) => c.id === editStudentCohortId) ||
+                                          cohorts[0];
+                                        if (cleanName.length < 2 || !targetCohort) {
+                                          setFeedback({
+                                            type: 'err',
+                                            text: 'يرجى إدخال اسم الطالب الكامل (حرفان على الأقل) واختيار الدفعة.',
+                                          });
+                                          return;
+                                        }
+                                        setBusy(true);
+                                        setFeedback(null);
+                                        try {
+                                          await updateStudentProfileAdmin({
+                                            studentDocId: st.studentDocId,
+                                            preEnrolledId: st.preEnrolledId,
+                                            fullName: cleanName,
+                                            cohortId: targetCohort.id,
+                                            cohortName: targetCohort.name,
+                                          });
+                                          setEditingStudentKey(null);
+                                          setFeedback({
+                                            type: 'ok',
+                                            text: `تم تحديث بيانات الطالب "${cleanName}" بنجاح.`,
+                                          });
+                                          await loadAllAdminData();
+                                        } catch {
+                                          setFeedback({
+                                            type: 'err',
+                                            text: 'تعذر تحديث بيانات الطالب. يرجى المحاولة مرة أخرى.',
+                                          });
+                                        } finally {
+                                          setBusy(false);
+                                        }
+                                      }}
+                                      className="flex flex-wrap items-end gap-3"
+                                    >
+                                      <div className="flex-1 min-w-[200px] space-y-1">
+                                        <label className="block text-xs font-medium text-slate-700">
+                                          الاسم الكامل للطالب
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={editStudentName}
+                                          onChange={(e) => setEditStudentName(e.target.value)}
+                                          className="w-full px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                                          required
+                                        />
+                                      </div>
+
+                                      <div className="min-w-[200px] space-y-1">
+                                        <label className="block text-xs font-medium text-slate-700">
+                                          الدفعة
+                                        </label>
+                                        <select
+                                          value={editStudentCohortId}
+                                          onChange={(e) => setEditStudentCohortId(e.target.value)}
+                                          className="w-full px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                                        >
+                                          {cohorts.map((c) => (
+                                            <option key={c.id} value={c.id}>
+                                              {c.name}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+
+                                      <div className="flex items-center gap-2">
+                                        <button
+                                          type="submit"
+                                          disabled={busy}
+                                          className="px-4 py-1.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer"
+                                        >
+                                          حفظ التعديل
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingStudentKey(null)}
+                                          className="px-3 py-1.5 border border-[#DDD2B5] bg-white text-xs text-slate-700 rounded-lg hover:bg-[#F5EFE0] cursor-pointer"
+                                        >
+                                          إلغاء
+                                        </button>
+                                      </div>
+                                    </form>
+                                  </td>
+                                </tr>
+                              )}
+
+                              {isResettingThis && (
+                                <tr className="bg-[#FBF9F4]">
+                                  <td colSpan={6} className="px-5 py-4">
+                                    {!st.studentDocId && st.preEnrolledId ? (
+                                      <form
+                                        onSubmit={async (e) => {
+                                          e.preventDefault();
+                                          if (resetStudentPassInput.trim().length < 6) {
+                                            setFeedback({
+                                              type: 'err',
+                                              text: 'يجب أن تتكون كلمة المرور من ٦ خانات على الأقل.',
+                                            });
+                                            return;
+                                          }
+                                          setBusy(true);
+                                          setFeedback(null);
+                                          try {
+                                            await resetPreEnrolledStudentPassword({
+                                              preEnrolledId: st.preEnrolledId!,
+                                              plainPassword: resetStudentPassInput,
+                                              mustChangePassword: resetStudentMustChange,
+                                            });
+                                            setResettingStudentKey(null);
+                                            setFeedback({
+                                              type: 'ok',
+                                              text: `تم إعادة تعيين كلمة المرور للطالب "${st.fullName}" إلى (${resetStudentPassInput.trim()}) بنجاح.`,
+                                            });
+                                            await loadAllAdminData();
+                                          } catch {
+                                            setFeedback({
+                                              type: 'err',
+                                              text: 'تعذر تحديث كلمة المرور. يرجى المحاولة مرة أخرى.',
+                                            });
+                                          } finally {
+                                            setBusy(false);
+                                          }
+                                        }}
+                                        className="flex flex-wrap items-end gap-3"
+                                      >
+                                        <div className="min-w-[210px] space-y-1">
+                                          <label className="block text-xs font-medium text-slate-700">
+                                            كلمة المرور الجديدة (٦ خانات فأكثر)
+                                          </label>
+                                          <input
+                                            type="text"
+                                            dir="ltr"
+                                            value={resetStudentPassInput}
+                                            onChange={(e) =>
+                                              setResetStudentPassInput(e.target.value)
+                                            }
+                                            className="w-full px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                                            required
+                                          />
+                                        </div>
+
+                                        <label className="inline-flex items-center gap-2 text-xs text-slate-700 pb-1.5 cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={resetStudentMustChange}
+                                            onChange={(e) =>
+                                              setResetStudentMustChange(e.target.checked)
+                                            }
+                                            className="accent-[#0F5A45]"
+                                          />
+                                          <span>إلزام الطالب بتغييرها عند أول دخول</span>
+                                        </label>
+
+                                        <div className="flex items-center gap-2">
+                                          <button
+                                            type="submit"
+                                            disabled={busy}
+                                            className="px-4 py-1.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer"
+                                          >
+                                            اعتماد كلمة المرور
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setResettingStudentKey(null)}
+                                            className="px-3 py-1.5 border border-[#DDD2B5] bg-white text-xs text-slate-700 rounded-lg hover:bg-[#F5EFE0] cursor-pointer"
+                                          >
+                                            إلغاء
+                                          </button>
+                                        </div>
+                                      </form>
+                                    ) : (
+                                      <div className="flex flex-wrap items-center justify-between gap-3">
+                                        <p className="text-xs text-slate-700 leading-relaxed">
+                                          حساب الطالب <span className="font-bold">{st.fullName}</span> مفعّل بالفعل. يمكنك إرسال رابط تعيين كلمة مرور جديدة لبريده الإلكتروني فوراً، أو إلزامه بتغيير كلمة المرور عند دخوله القادم:
+                                        </p>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <button
+                                            type="button"
+                                            disabled={busy}
+                                            onClick={async () => {
+                                              setBusy(true);
+                                              setFeedback(null);
+                                              try {
+                                                await sendPasswordResetEmail(auth, st.email);
+                                                setResettingStudentKey(null);
+                                                setFeedback({
+                                                  type: 'ok',
+                                                  text: `تم إرسال رابط إعادة تعيين كلمة المرور إلى البريد الإلكتروني (${st.email}) بنجاح.`,
+                                                });
+                                              } catch {
+                                                setFeedback({
+                                                  type: 'err',
+                                                  text: 'تعذر إرسال رابط إعادة تعيين كلمة المرور. تأكد من تفعيل الحساب أو أعد المحاولة بعد قليل.',
+                                                });
+                                              } finally {
+                                                setBusy(false);
+                                              }
+                                            }}
+                                            className="px-4 py-1.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer"
+                                          >
+                                            إرسال رابط إعادة تعيين للبريد
+                                          </button>
+
+                                          {st.studentDocId && (
+                                            <button
+                                              type="button"
+                                              disabled={busy}
+                                              onClick={async () => {
+                                                setBusy(true);
+                                                setFeedback(null);
+                                                try {
+                                                  await flagStudentMustChangePassword(
+                                                    st.studentDocId!,
+                                                    true
+                                                  );
+                                                  setResettingStudentKey(null);
+                                                  setFeedback({
+                                                    type: 'ok',
+                                                    text: `سيُطلب من الطالب "${st.fullName}" تعيين كلمة مرور جديدة عند دخوله القادم.`,
+                                                  });
+                                                  await loadAllAdminData();
+                                                } catch {
+                                                  setFeedback({
+                                                    type: 'err',
+                                                    text: 'تعذر تحديث إعدادات كلمة المرور للطالب.',
+                                                  });
+                                                } finally {
+                                                  setBusy(false);
+                                                }
+                                              }}
+                                              className="px-3 py-1.5 border border-[#DDD2B5] bg-white text-xs font-medium text-[#082E23] rounded-lg hover:bg-[#F5EFE0] disabled:opacity-60 cursor-pointer"
+                                            >
+                                              إلزام بتغييرها عند الدخول القادم
+                                            </button>
+                                          )}
+
+                                          <button
+                                            type="button"
+                                            onClick={() => setResettingStudentKey(null)}
+                                            className="px-3 py-1.5 border border-[#DDD2B5] bg-white text-xs text-slate-700 rounded-lg hover:bg-[#F5EFE0] cursor-pointer"
+                                          >
+                                            إغلاق
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
               </div>
 
-              <div className="bg-white border border-[#E8DFC8] rounded-xl overflow-x-auto">
-                <div className="px-6 py-4 border-b border-[#E8DFC8] flex items-center justify-between">
-                  <h2 className="text-lg font-bold text-[#082E23]">نتائج تسليم الاختبارات</h2>
-                  <span className="text-xs text-slate-500 tabular-nums">{submissions.length} تسليم</span>
-                </div>
-                {submissions.length === 0 ? (
-                  <p className="p-8 text-center text-sm text-slate-500">لا توجد نتائج اختبارات بعد.</p>
-                ) : (
-                  <table className="w-full text-right text-sm">
-                    <thead className="bg-[#FBF9F4] border-b border-[#E8DFC8] text-xs text-slate-600">
-                      <tr>
-                        <th className="py-3 px-5 font-semibold">الطالب</th>
-                        <th className="py-3 px-5 font-semibold">الدفعة</th>
-                        <th className="py-3 px-5 font-semibold">الاختبار</th>
-                        <th className="py-3 px-5 font-semibold">الدرجة</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#EFE8D5]">
-                      {submissions.map((sub) => {
-                        const quiz = quizzes.find((q) => q.id === sub.quizId);
-                        return (
-                          <tr key={sub.id}>
-                            <td className="py-3.5 px-5 font-medium text-[#082E23]">
-                              {sub.studentName}
-                            </td>
-                            <td className="py-3.5 px-5 text-slate-600">
-                              {cohortMap.get(sub.cohortId) || sub.cohortId}
-                            </td>
-                            <td className="py-3.5 px-5 text-slate-700">
-                              {quiz?.title || sub.quizId}
-                            </td>
-                            <td className="py-3.5 px-5 tabular-nums font-bold text-[#0F5A45]">
-                              <span className="inline-flex items-center gap-1.5">
-                                <CheckCircle2 className="w-4 h-4 text-[#C89020]" />
-                                <span>
-                                  {sub.score}% ({sub.correctCount}/{sub.totalQuestions})
-                                </span>
-                              </span>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                )}
-              </div>
+              {/* Cohort & Subject Quiz Results Explorer, Dashboard, Filter & Excel Export */}
+              <AdminResultsExplorer
+                cohorts={cohorts}
+                lectures={lectures}
+                quizzes={quizzes}
+                submissions={submissions}
+                unifiedStudents={unifiedStudents}
+              />
             </div>
           )}
 
@@ -1858,7 +2210,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  const emailVal = newAdminEmail.trim().toLowerCase();
+                  const emailVal = sanitizeEmailInput(newAdminEmail).toLowerCase();
                   if (!emailVal || !emailVal.includes('@')) return;
                   if (newAdminPassword.trim().length < 6) {
                     setFeedback({
@@ -1902,7 +2254,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     spellCheck={false}
                     dir="ltr"
                     value={newAdminEmail}
-                    onChange={(e) => setNewAdminEmail(e.target.value.replace(/\s+/g, ''))}
+                    onChange={(e) => setNewAdminEmail(sanitizeEmailInput(e.target.value))}
                     placeholder="supervisor@gmail.com"
                     className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
                     required

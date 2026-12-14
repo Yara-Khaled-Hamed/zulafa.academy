@@ -22,6 +22,7 @@ import {
   OperationType,
   sha256Hex,
 } from './firebase';
+import { sanitizeEmailInput } from './scheduleUtils';
 import {
   FIELD_LIMITS,
   type AdminEmailEntry,
@@ -185,7 +186,7 @@ export async function addAdminEmail(
 ): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
-  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedEmail = sanitizeEmailInput(email).toLowerCase();
   const passwordHash = plainPassword.trim() ? await sha256Hex(plainPassword.trim()) : '';
   const path = `adminEmails/${normalizedEmail}`;
   try {
@@ -203,7 +204,7 @@ export async function addAdminEmail(
 }
 
 export async function updateAdminEmailPassword(email: string, plainPassword: string): Promise<void> {
-  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedEmail = sanitizeEmailInput(email).toLowerCase();
   const passwordHash = await sha256Hex(plainPassword.trim());
   const path = `adminEmails/${normalizedEmail}`;
   try {
@@ -217,7 +218,7 @@ export async function updateAdminEmailPassword(email: string, plainPassword: str
 }
 
 export async function removeAdminEmail(email: string): Promise<void> {
-  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedEmail = sanitizeEmailInput(email).toLowerCase();
   const path = `adminEmails/${normalizedEmail}`;
   try {
     await deleteDoc(doc(db, 'adminEmails', normalizedEmail));
@@ -422,7 +423,7 @@ export async function markPreEnrolledClaimed(email: string): Promise<void> {
 export async function listPreEnrolledStudents(): Promise<PreEnrolledStudent[]> {
   const path = 'preEnrolledStudents';
   try {
-    const q = query(collection(db, path), limit(500));
+    const q = query(collection(db, path), limit(2000));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PreEnrolledStudent, 'id'>) }));
   } catch (error) {
@@ -458,7 +459,7 @@ export async function bulkImportPreEnrolledStudents(input: {
   let skippedCount = 0;
 
   for (const row of input.rows) {
-    const cleanEmail = row.email.trim().toLowerCase();
+    const cleanEmail = sanitizeEmailInput(row.email).toLowerCase();
     const cleanName = clampString(row.fullName, FIELD_LIMITS.studentNameMax);
     const cleanPass = row.password?.trim() || '';
     if (!emailPattern.test(cleanEmail) || cleanName.length < 2) {
@@ -519,8 +520,8 @@ export async function listAllStudents(cohortId?: string): Promise<StudentProfile
   const path = 'students';
   try {
     const q = cohortId
-      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(500))
-      : query(collection(db, path), limit(500));
+      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(2000))
+      : query(collection(db, path), limit(2000));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentProfile, 'id'>) }));
   } catch (error) {
@@ -536,6 +537,85 @@ export async function updateStudentStatus(
   try {
     await updateDoc(doc(db, 'students', studentId), {
       status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateStudentProfileAdmin(input: {
+  studentDocId?: string;
+  preEnrolledId?: string;
+  fullName: string;
+  cohortId: string;
+  cohortName: string;
+}): Promise<void> {
+  const safeName = clampString(input.fullName, FIELD_LIMITS.studentNameMax);
+  const safeCohortName = clampString(input.cohortName, FIELD_LIMITS.cohortNameMax);
+  if (safeName.length < 2) {
+    throw new Error('يجب أن يتكون اسم الطالب من حرفين على الأقل.');
+  }
+
+  if (input.studentDocId) {
+    const path = `students/${input.studentDocId}`;
+    try {
+      await updateDoc(doc(db, 'students', input.studentDocId), {
+        fullName: safeName,
+        cohortId: input.cohortId,
+        cohortName: safeCohortName,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  if (input.preEnrolledId) {
+    const path = `preEnrolledStudents/${input.preEnrolledId}`;
+    try {
+      await updateDoc(doc(db, 'preEnrolledStudents', input.preEnrolledId), {
+        fullName: safeName,
+        cohortId: input.cohortId,
+        cohortName: safeCohortName,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+}
+
+export async function resetPreEnrolledStudentPassword(input: {
+  preEnrolledId: string;
+  plainPassword: string;
+  mustChangePassword: boolean;
+}): Promise<void> {
+  const cleanPass = input.plainPassword.trim();
+  if (cleanPass.length < 6) {
+    throw new Error('يجب أن تتكون كلمة المرور من 6 خانات على الأقل.');
+  }
+  const defaultPinHash = await sha256Hex(cleanPass);
+  const path = `preEnrolledStudents/${input.preEnrolledId}`;
+  try {
+    await updateDoc(doc(db, 'preEnrolledStudents', input.preEnrolledId), {
+      defaultPinHash,
+      mustChangePassword: input.mustChangePassword,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function flagStudentMustChangePassword(
+  studentId: string,
+  mustChangePassword: boolean
+): Promise<void> {
+  const path = `students/${studentId}`;
+  try {
+    await updateDoc(doc(db, 'students', studentId), {
+      mustChangePassword,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -798,8 +878,8 @@ export async function listAllSubmissions(cohortId?: string): Promise<QuizSubmiss
   const path = 'quizSubmissions';
   try {
     const q = cohortId
-      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(500))
-      : query(collection(db, path), limit(500));
+      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(5000))
+      : query(collection(db, path), limit(5000));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<QuizSubmission, 'id'>) }));
   } catch (error) {
