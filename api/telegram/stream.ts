@@ -54,7 +54,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     res.statusCode = upstream.status;
     res.setHeader('Content-Type', safeType);
-    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
 
     const acceptRanges = upstream.headers.get('accept-ranges');
     if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);

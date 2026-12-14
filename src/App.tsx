@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { deleteUser, onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth } from './lib/firebase';
 import {
@@ -16,9 +16,18 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar, type ActiveSection } from './components/Navbar';
 import { AuthPortal } from './components/AuthPortal';
-import { StudentDashboard } from './components/StudentDashboard';
-import { AdminConsole } from './components/AdminConsole';
-import { AccountSettingsModal } from './components/AccountSettingsModal';
+
+const StudentDashboard = lazy(() =>
+  import('./components/StudentDashboard').then((m) => ({ default: m.StudentDashboard }))
+);
+const AdminConsole = lazy(() =>
+  import('./components/AdminConsole').then((m) => ({ default: m.AdminConsole }))
+);
+const AccountSettingsModal = lazy(() =>
+  import('./components/AccountSettingsModal').then((m) => ({
+    default: m.AccountSettingsModal,
+  }))
+);
 import type {
   Cohort,
   Lecture,
@@ -84,7 +93,7 @@ function ZulfiAcademyApp() {
         };
 
         const [activeCohorts, initialProfile, adminHash] = await Promise.all([
-          listCohorts(true).catch(() => [] as Cohort[]),
+          adminFlag ? listCohorts(true).catch(() => [] as Cohort[]) : Promise.resolve([] as Cohort[]),
           getStudentProfile(currentUser.uid).catch((err) => {
             capturePermErr(err);
             return null;
@@ -409,50 +418,68 @@ function ZulfiAcademyApp() {
             onSignOut={handleAuthAction}
           />
         ) : activeSection === 'admin' && isAdmin && adminUnlocked ? (
-          <AdminConsole
-            onDataChanged={() => {
-              if (user) void loadWorkspaceData(user, isAdmin, supervisorCohortId);
-            }}
-          />
+          <Suspense
+            fallback={
+              <div className="max-w-7xl mx-auto px-4 sm:px-8 py-20 text-center text-sm text-slate-600">
+                جارٍ تحميل لوحة الإدارة...
+              </div>
+            }
+          >
+            <AdminConsole
+              onDataChanged={() => {
+                if (user) void loadWorkspaceData(user, isAdmin, supervisorCohortId);
+              }}
+            />
+          </Suspense>
         ) : effectiveStudentViewProfile ? (
-          <StudentDashboard
-            student={effectiveStudentViewProfile}
-            lectures={lectures}
-            quizzes={quizzes}
-            submissions={submissions}
-            activeSection={activeSection === 'admin' ? 'lectures' : activeSection}
-            navTick={navTick}
-            onNavigate={(sec) => {
-              setActiveSection(sec);
-              setNavTick((t) => t + 1);
-            }}
-            onSubmissionAdded={(sub) =>
-              setSubmissions((prev) => [...prev.filter((p) => p.id !== sub.id), sub])
+          <Suspense
+            fallback={
+              <div className="max-w-7xl mx-auto px-4 sm:px-8 py-20 text-center text-sm text-slate-600">
+                جارٍ تحميل البوابة العلمية...
+              </div>
             }
-            supervisorCohortMode={
-              isAdmin && adminUnlocked && !studentProfile
-                ? {
-                    cohorts,
-                    selectedCohortId: selectedSupervisorCohort?.id || '',
-                    onSelectCohort: (id) => void handleSupervisorSelectCohort(id),
-                    onJoinCohortAsStudent: handleSupervisorJoinCohort,
-                  }
-                : undefined
-            }
-          />
+          >
+            <StudentDashboard
+              student={effectiveStudentViewProfile}
+              lectures={lectures}
+              quizzes={quizzes}
+              submissions={submissions}
+              activeSection={activeSection === 'admin' ? 'lectures' : activeSection}
+              navTick={navTick}
+              onNavigate={(sec) => {
+                setActiveSection(sec);
+                setNavTick((t) => t + 1);
+              }}
+              onSubmissionAdded={(sub) =>
+                setSubmissions((prev) => [...prev.filter((p) => p.id !== sub.id), sub])
+              }
+              supervisorCohortMode={
+                isAdmin && adminUnlocked && !studentProfile
+                  ? {
+                      cohorts,
+                      selectedCohortId: selectedSupervisorCohort?.id || '',
+                      onSelectCohort: (id) => void handleSupervisorSelectCohort(id),
+                      onJoinCohortAsStudent: handleSupervisorJoinCohort,
+                    }
+                  : undefined
+              }
+            />
+          </Suspense>
         ) : null}
       </div>
 
       {accountModalOpen && user && (
-        <AccountSettingsModal
-          user={user}
-          studentProfile={studentProfile}
-          isAdmin={isAdmin}
-          adminUnlocked={adminUnlocked}
-          onProfileUpdated={(updated) => setStudentProfile(updated)}
-          onAdminPasswordUpdated={(newHash) => setAdminPasswordHash(newHash)}
-          onClose={() => setAccountModalOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <AccountSettingsModal
+            user={user}
+            studentProfile={studentProfile}
+            isAdmin={isAdmin}
+            adminUnlocked={adminUnlocked}
+            onProfileUpdated={(updated) => setStudentProfile(updated)}
+            onAdminPasswordUpdated={(newHash) => setAdminPasswordHash(newHash)}
+            onClose={() => setAccountModalOpen(false)}
+          />
+        </Suspense>
       )}
 
       <footer className="border-t border-[#E8DFC8] bg-[#FFFDF8] mt-12">

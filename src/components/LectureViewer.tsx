@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   ArrowRight,
   CalendarClock,
@@ -25,8 +25,11 @@ import {
   type TelegramResolvedMedia,
 } from '../lib/scheduleUtils';
 import { AudioRecordingPlayer } from './AudioRecordingPlayer';
-import { PdfViewerModal } from './PdfViewerModal';
 import type { Lecture, Quiz, QuizSubmission } from '../types/academy';
+
+const PdfViewerModal = lazy(() =>
+  import('./PdfViewerModal').then((m) => ({ default: m.PdfViewerModal }))
+);
 
 interface LectureViewerProps {
   lecture: Lecture;
@@ -437,11 +440,13 @@ export function LectureViewer({
       </div>
 
       {pdfPreview && (
-        <PdfViewerModal
-          title={pdfPreview.title}
-          url={pdfPreview.url}
-          onClose={() => setPdfPreview(null)}
-        />
+        <Suspense fallback={null}>
+          <PdfViewerModal
+            title={pdfPreview.title}
+            url={pdfPreview.url}
+            onClose={() => setPdfPreview(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

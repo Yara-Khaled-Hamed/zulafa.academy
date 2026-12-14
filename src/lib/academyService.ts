@@ -504,8 +504,8 @@ export async function listAllStudents(cohortId?: string): Promise<StudentProfile
   const path = 'students';
   try {
     const q = cohortId
-      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(100))
-      : query(collection(db, path), limit(100));
+      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(500))
+      : query(collection(db, path), limit(500));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentProfile, 'id'>) }));
   } catch (error) {
@@ -535,12 +535,12 @@ export async function listLecturesForCohort(
   const path = 'lectures';
   try {
     const q = includeUnpublished
-      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(100))
+      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(500))
       : query(
           collection(db, path),
           where('cohortId', '==', cohortId),
           where('isPublished', '==', true),
-          limit(100)
+          limit(500)
         );
     const snap = await getDocs(q);
     const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Lecture, 'id'>) }));
@@ -553,7 +553,7 @@ export async function listLecturesForCohort(
 export async function listAllLectures(): Promise<Lecture[]> {
   const path = 'lectures';
   try {
-    const q = query(collection(db, path), orderBy('orderIndex', 'asc'), limit(100));
+    const q = query(collection(db, path), orderBy('orderIndex', 'asc'), limit(300));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Lecture, 'id'>) }));
   } catch (error) {
@@ -657,12 +657,12 @@ export async function listQuizzesForCohort(
   const path = 'quizzes';
   try {
     const q = includeUnpublished
-      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(100))
+      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(500))
       : query(
           collection(db, path),
           where('cohortId', '==', cohortId),
           where('isPublished', '==', true),
-          limit(100)
+          limit(500)
         );
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Quiz, 'id'>) }));
@@ -674,7 +674,7 @@ export async function listQuizzesForCohort(
 export async function listAllQuizzes(): Promise<Quiz[]> {
   const path = 'quizzes';
   try {
-    const q = query(collection(db, path), limit(100));
+    const q = query(collection(db, path), limit(300));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Quiz, 'id'>) }));
   } catch (error) {
@@ -771,7 +771,7 @@ export async function deleteQuiz(quizId: string): Promise<void> {
 export async function listSubmissionsForStudent(uid: string): Promise<QuizSubmission[]> {
   const path = 'quizSubmissions';
   try {
-    const q = query(collection(db, path), where('studentId', '==', uid), limit(100));
+    const q = query(collection(db, path), where('studentId', '==', uid), limit(300));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<QuizSubmission, 'id'>) }));
   } catch (error) {
@@ -783,8 +783,8 @@ export async function listAllSubmissions(cohortId?: string): Promise<QuizSubmiss
   const path = 'quizSubmissions';
   try {
     const q = cohortId
-      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(100))
-      : query(collection(db, path), limit(100));
+      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(500))
+      : query(collection(db, path), limit(500));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<QuizSubmission, 'id'>) }));
   } catch (error) {

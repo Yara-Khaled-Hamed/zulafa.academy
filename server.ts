@@ -434,6 +434,7 @@ async function startServer() {
     }
 
     const result = await resolveTelegramPost(rawUrl);
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=300');
     res.json(result);
   });
 
@@ -479,7 +480,7 @@ async function startServer() {
 
       res.status(upstream.status);
       res.setHeader('Content-Type', safeType);
-      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
 
       const acceptRanges = upstream.headers.get('accept-ranges');
       if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
@@ -590,7 +591,7 @@ async function startServer() {
 
       res.status(upstream.status);
       res.setHeader('Content-Type', safeType);
-      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
       res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
 
       const contentLength = upstream.headers.get('content-length');
@@ -626,10 +627,23 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Not built');

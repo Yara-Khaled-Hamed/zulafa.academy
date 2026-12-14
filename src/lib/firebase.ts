@@ -7,8 +7,8 @@ import {
 import {
   getFirestore,
   initializeFirestore,
-  doc,
-  getDocFromServer,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -46,10 +46,14 @@ const app = initializeApp(resolvedConfig);
 function createFirestoreClient(): Firestore {
   const customDbId =
     resolvedDatabaseId && resolvedDatabaseId !== '(default)' ? resolvedDatabaseId : undefined;
+  const settings = {
+    localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+    experimentalAutoDetectLongPolling: true,
+  };
   try {
     return customDbId
-      ? initializeFirestore(app, { experimentalAutoDetectLongPolling: true }, customDbId)
-      : initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+      ? initializeFirestore(app, settings, customDbId)
+      : initializeFirestore(app, settings);
   } catch {
     return customDbId ? getFirestore(app, customDbId) : getFirestore(app);
   }
@@ -117,17 +121,6 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration. Firestore client is offline.');
-    }
-  }
-}
-
-void testConnection();
 
 export async function sha256Hex(value: string): Promise<string> {
   const normalized = value.trim();

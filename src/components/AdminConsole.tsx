@@ -1,5 +1,4 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import * as XLSX from 'xlsx';
 import {
   BookOpen,
   CalendarClock,
@@ -299,6 +298,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     setExcelFileName(file.name);
     setFeedback(null);
     try {
+      const XLSX = await import('xlsx');
       const buffer = await file.arrayBuffer();
       const workbook = XLSX.read(buffer, { type: 'array' });
       const firstSheetName = workbook.SheetNames[0];

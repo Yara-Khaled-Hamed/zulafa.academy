@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -30,8 +30,6 @@ import {
   getQuizWindowState,
   isLectureReleasedThisWeek,
 } from '../lib/scheduleUtils';
-import { LectureViewer } from './LectureViewer';
-import { QuizRunner } from './QuizRunner';
 import type { ActiveSection } from './Navbar';
 import {
   SUBJECT_OPTIONS,
@@ -41,6 +39,13 @@ import {
   type QuizSubmission,
   type StudentProfile,
 } from '../types/academy';
+
+const LectureViewer = lazy(() =>
+  import('./LectureViewer').then((m) => ({ default: m.LectureViewer }))
+);
+const QuizRunner = lazy(() =>
+  import('./QuizRunner').then((m) => ({ default: m.QuizRunner }))
+);
 
 interface StudentDashboardProps {
   student: StudentProfile;
@@ -72,10 +77,11 @@ export function StudentDashboard({
 }: StudentDashboardProps) {
   const [lectureSearch, setLectureSearch] = useState('');
   const [selectedSubjectPage, setSelectedSubjectPage] = useState<string | null>(null);
+  const [subjectVisibleCount, setSubjectVisibleCount] = useState(16);
   const [selectedLectureId, setSelectedLectureId] = useState<string | null>(null);
   const [selectedQuizId, setSelectedQuizId] = useState<string | null>(null);
   const [joiningCohort, setJoiningCohort] = useState(false);
-  const [showWeeklySchedule, setShowWeeklySchedule] = useState(true);
+  const [showWeeklySchedule, setShowWeeklySchedule] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -85,9 +91,114 @@ export function StudentDashboard({
   }, [activeSection, navTick]);
 
   useEffect(() => {
+    setSubjectVisibleCount(16);
+  }, [selectedSubjectPage, activeSection, navTick]);
+
+  useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => window.clearInterval(id);
   }, []);
+
+  const submissionByQuizId = useMemo(() => {
+    const map = new Map<string, QuizSubmission>();
+    submissions.forEach((s) => map.set(s.quizId, s));
+    return map;
+  }, [submissions]);
+
+  const quizByLectureId = useMemo(() => {
+    const map = new Map<string, Quiz>();
+    quizzes.forEach((q) => map.set(q.lectureId, q));
+    return map;
+  }, [quizzes]);
+
+  const releasedLectures = useMemo(
+    () => lectures.filter((l) => getLectureAvailability(l, nowMs) === 'released'),
+    [lectures, nowMs]
+  );
+
+  const thisWeekLectures = useMemo(
+    () => lectures.filter((l) => isLectureReleasedThisWeek(l, nowMs)),
+    [lectures, nowMs]
+  );
+
+  const weekRangeLabel = useMemo(() => {
+    const weekBounds = getAcademicWeekBounds(nowMs);
+    const fmt = new Intl.DateTimeFormat('ar-EG', { day: 'numeric', month: 'short' });
+    return `${fmt.format(new Date(weekBounds.startMs))} – ${fmt.format(new Date(weekBounds.endMs))}`;
+  }, [nowMs]);
+
+  const quickJumpSubjects = useMemo(() => {
+    const introCoreSubjects = SUBJECT_OPTIONS.slice(0, 4);
+    const activeSubjectsList = SUBJECT_OPTIONS.filter(
+      (subj, idx) => idx < 4 || lectures.some((l) => l.subject === subj)
+    );
+    return activeSubjectsList.length > 0 ? activeSubjectsList : [...introCoreSubjects];
+  }, [lectures]);
+
+  const subjectCountsMap = useMemo(() => {
+    const map = new Map<string, { all: number; released: number; thisWeek: number }>();
+    for (const lec of lectures) {
+      const entry = map.get(lec.subject) || { all: 0, released: 0, thisWeek: 0 };
+      entry.all += 1;
+      if (getLectureAvailability(lec, nowMs) === 'released') {
+        entry.released += 1;
+      }
+      if (isLectureReleasedThisWeek(lec, nowMs)) {
+        entry.thisWeek += 1;
+      }
+      map.set(lec.subject, entry);
+    }
+    return map;
+  }, [lectures, nowMs]);
+
+  const subjectAllLectures = useMemo(
+    () => (selectedSubjectPage ? lectures.filter((l) => l.subject === selectedSubjectPage) : []),
+    [lectures, selectedSubjectPage]
+  );
+
+  const subjectQuizzes = useMemo(() => {
+    if (!selectedSubjectPage) return [];
+    const subjectLectureIds = new Set(subjectAllLectures.map((l) => l.id));
+    return quizzes.filter((q) => subjectLectureIds.has(q.lectureId));
+  }, [selectedSubjectPage, subjectAllLectures, quizzes]);
+
+  const openQuizzesCount = useMemo(
+    () =>
+      quizzes.filter((q) => getQuizWindowState(q, nowMs) === 'open' && !submissionByQuizId.has(q.id))
+        .length,
+    [quizzes, nowMs, submissionByQuizId]
+  );
+
+  const avgScore = useMemo(
+    () =>
+      submissions.length > 0
+        ? Math.round(submissions.reduce((sum, s) => sum + s.score, 0) / submissions.length)
+        : 0,
+    [submissions]
+  );
+
+  const normalizedSearch = lectureSearch.trim().toLowerCase();
+
+  const filteredLectures = useMemo(() => {
+    const base = normalizedSearch ? releasedLectures : thisWeekLectures;
+    if (!normalizedSearch) return base;
+    return base.filter(
+      (l) =>
+        l.title.toLowerCase().includes(normalizedSearch) ||
+        l.lecturerName.toLowerCase().includes(normalizedSearch) ||
+        l.subject.toLowerCase().includes(normalizedSearch) ||
+        l.summary.toLowerCase().includes(normalizedSearch)
+    );
+  }, [normalizedSearch, releasedLectures, thisWeekLectures]);
+
+  const subjectGroupsToShow = useMemo(
+    () =>
+      SUBJECT_OPTIONS.map((subj) => ({
+        subject: subj,
+        items: filteredLectures.filter((l) => l.subject === subj),
+      })).filter((g) => g.items.length > 0),
+    [filteredLectures]
+  );
 
   if (student.status === 'suspended') {
     return (
@@ -103,25 +214,6 @@ export function StudentDashboard({
     );
   }
 
-  const submissionByQuizId = new Map<string, QuizSubmission>();
-  submissions.forEach((s) => submissionByQuizId.set(s.quizId, s));
-
-  const quizByLectureId = new Map<string, Quiz>();
-  quizzes.forEach((q) => quizByLectureId.set(q.lectureId, q));
-
-  const releasedLectures = lectures.filter(
-    (l) => getLectureAvailability(l, nowMs) === 'released'
-  );
-  const thisWeekLectures = lectures.filter((l) => isLectureReleasedThisWeek(l, nowMs));
-  const weekBounds = getAcademicWeekBounds(nowMs);
-  const weekRangeLabel = `${new Intl.DateTimeFormat('ar-EG', {
-    day: 'numeric',
-    month: 'short',
-  }).format(new Date(weekBounds.startMs))} – ${new Intl.DateTimeFormat('ar-EG', {
-    day: 'numeric',
-    month: 'short',
-  }).format(new Date(weekBounds.endMs))}`;
-
   const selectedLecture = selectedLectureId
     ? lectures.find((l) => l.id === selectedLectureId) || null
     : null;
@@ -132,14 +224,22 @@ export function StudentDashboard({
   if (selectedQuiz) {
     return (
       <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8">
-        <QuizRunner
-          quiz={selectedQuiz}
-          student={student}
-          existingSubmission={submissionByQuizId.get(selectedQuiz.id)}
-          nowMs={nowMs}
-          onBack={() => setSelectedQuizId(null)}
-          onSubmitted={(sub) => onSubmissionAdded(sub)}
-        />
+        <Suspense
+          fallback={
+            <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center text-sm text-slate-600">
+              جارٍ تحميل الاختبار...
+            </div>
+          }
+        >
+          <QuizRunner
+            quiz={selectedQuiz}
+            student={student}
+            existingSubmission={submissionByQuizId.get(selectedQuiz.id)}
+            nowMs={nowMs}
+            onBack={() => setSelectedQuizId(null)}
+            onSubmitted={(sub) => onSubmissionAdded(sub)}
+          />
+        </Suspense>
       </main>
     );
   }
@@ -151,19 +251,27 @@ export function StudentDashboard({
     );
     return (
       <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8">
-        <LectureViewer
-          lecture={selectedLecture}
-          subjectLectures={sameSubjectLectures}
-          linkedQuiz={linkedQuiz}
-          submission={linkedQuiz ? submissionByQuizId.get(linkedQuiz.id) : undefined}
-          nowMs={nowMs}
-          onBack={() => setSelectedLectureId(null)}
-          onSelectLecture={(nextId) => setSelectedLectureId(nextId)}
-          onOpenQuiz={(q) => {
-            setSelectedLectureId(null);
-            setSelectedQuizId(q.id);
-          }}
-        />
+        <Suspense
+          fallback={
+            <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center text-sm text-slate-600">
+              جارٍ فتح المحاضرة...
+            </div>
+          }
+        >
+          <LectureViewer
+            lecture={selectedLecture}
+            subjectLectures={sameSubjectLectures}
+            linkedQuiz={linkedQuiz}
+            submission={linkedQuiz ? submissionByQuizId.get(linkedQuiz.id) : undefined}
+            nowMs={nowMs}
+            onBack={() => setSelectedLectureId(null)}
+            onSelectLecture={(nextId) => setSelectedLectureId(nextId)}
+            onOpenQuiz={(q) => {
+              setSelectedLectureId(null);
+              setSelectedQuizId(q.id);
+            }}
+          />
+        </Suspense>
       </main>
     );
   }
@@ -246,25 +354,11 @@ export function StudentDashboard({
     );
   };
 
-  const introCoreSubjects = SUBJECT_OPTIONS.slice(0, 4);
-  const activeSubjectsList = SUBJECT_OPTIONS.filter(
-    (subj, idx) => idx < 4 || lectures.some((l) => l.subject === subj)
-  );
-  const quickJumpSubjects =
-    activeSubjectsList.length > 0 ? activeSubjectsList : [...introCoreSubjects];
-
   // DEDICATED SUBJECT DETAIL PAGE
   if (activeSection === 'lectures' && selectedSubjectPage) {
     const subjectInfo = getSubjectDetailInfo(selectedSubjectPage);
-    const subjectAllLectures = lectures.filter((l) => l.subject === selectedSubjectPage);
-    const subjectReleasedCount = subjectAllLectures.filter(
-      (l) => getLectureAvailability(l, nowMs) === 'released'
-    ).length;
-    const subjectThisWeekCount = subjectAllLectures.filter((l) =>
-      isLectureReleasedThisWeek(l, nowMs)
-    ).length;
-    const subjectLectureIds = new Set(subjectAllLectures.map((l) => l.id));
-    const subjectQuizzes = quizzes.filter((q) => subjectLectureIds.has(q.lectureId));
+    const visibleSubjectLectures = subjectAllLectures.slice(0, subjectVisibleCount);
+    const hasMoreSubjectLectures = subjectAllLectures.length > subjectVisibleCount;
 
     return (
       <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8 space-y-8">
@@ -298,41 +392,18 @@ export function StudentDashboard({
 
         {/* Subject Overview & Details Card */}
         <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8 space-y-6">
-          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6">
-            <div className="space-y-3 max-w-3xl">
-              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#9E6B0D]">
-                <BookOpen className="w-4 h-4 text-[#C89020]" />
-                <span>تفاصيل المادة العلمية · {student.cohortName}</span>
-              </div>
-              <h1 className="text-2xl sm:text-4xl font-bold text-[#082E23]">
-                مادة {subjectInfo.title}
-              </h1>
-              <p className="text-sm font-medium text-[#0F5A45]">{subjectInfo.subtitle}</p>
-              <p className="text-sm sm:text-base text-slate-700 leading-relaxed">
-                {subjectInfo.description}
-              </p>
+          <div className="space-y-3 max-w-3xl">
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#9E6B0D]">
+              <BookOpen className="w-4 h-4 text-[#C89020]" />
+              <span>تفاصيل المادة العلمية · {student.cohortName}</span>
             </div>
-
-            <div className="grid grid-cols-3 gap-5 bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 sm:p-5 shrink-0">
-              <div>
-                <p className="text-[11px] text-slate-500">محاضرات الأسبوع</p>
-                <p className="text-2xl font-bold text-[#0F5A45] tabular-nums mt-1">
-                  {subjectThisWeekCount}
-                </p>
-              </div>
-              <div className="border-r border-[#E8DFC8] pr-4">
-                <p className="text-[11px] text-slate-500">المحاضرات المتاحة</p>
-                <p className="text-2xl font-bold text-[#082E23] tabular-nums mt-1">
-                  {subjectReleasedCount} / {subjectAllLectures.length}
-                </p>
-              </div>
-              <div className="border-r border-[#E8DFC8] pr-4">
-                <p className="text-[11px] text-slate-500">الاختبارات</p>
-                <p className="text-2xl font-bold text-[#9E6B0D] tabular-nums mt-1">
-                  {subjectQuizzes.length}
-                </p>
-              </div>
-            </div>
+            <h1 className="text-2xl sm:text-4xl font-bold text-[#082E23]">
+              مادة {subjectInfo.title}
+            </h1>
+            <p className="text-sm font-medium text-[#0F5A45]">{subjectInfo.subtitle}</p>
+            <p className="text-sm sm:text-base text-slate-700 leading-relaxed">
+              {subjectInfo.description}
+            </p>
           </div>
 
           {(subjectInfo.lectureDay || subjectInfo.quizDay || subjectInfo.bookOrReference) && (
@@ -378,8 +449,28 @@ export function StudentDashboard({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {subjectAllLectures.map((lec, idx) => renderLectureCard(lec, idx))}
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                {visibleSubjectLectures.map((lec, idx) => renderLectureCard(lec, idx))}
+              </div>
+              {hasMoreSubjectLectures && (
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setSubjectVisibleCount((prev) => prev + 16)}
+                    className="px-5 py-2.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] transition-colors cursor-pointer"
+                  >
+                    عرض المزيد ({Math.min(16, subjectAllLectures.length - subjectVisibleCount)} إضافية)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSubjectVisibleCount(subjectAllLectures.length)}
+                    className="px-4 py-2.5 border border-[#DDD2B5] bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] transition-colors cursor-pointer tabular-nums"
+                  >
+                    عرض الكل ({subjectAllLectures.length})
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -462,31 +553,6 @@ export function StudentDashboard({
       </main>
     );
   }
-
-  const openQuizzesCount = quizzes.filter(
-    (q) => getQuizWindowState(q, nowMs) === 'open' && !submissionByQuizId.has(q.id)
-  ).length;
-  const avgScore =
-    submissions.length > 0
-      ? Math.round(submissions.reduce((sum, s) => sum + s.score, 0) / submissions.length)
-      : 0;
-
-  const normalizedSearch = lectureSearch.trim().toLowerCase();
-  const baseLecturesForOverview = normalizedSearch ? releasedLectures : thisWeekLectures;
-  const filteredLectures = baseLecturesForOverview.filter((l) => {
-    if (!normalizedSearch) return true;
-    return (
-      l.title.toLowerCase().includes(normalizedSearch) ||
-      l.lecturerName.toLowerCase().includes(normalizedSearch) ||
-      l.subject.toLowerCase().includes(normalizedSearch) ||
-      l.summary.toLowerCase().includes(normalizedSearch)
-    );
-  });
-
-  const subjectGroupsToShow = SUBJECT_OPTIONS.map((subj) => ({
-    subject: subj,
-    items: filteredLectures.filter((l) => l.subject === subj),
-  })).filter((g) => g.items.length > 0);
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8 space-y-8">
@@ -656,9 +722,7 @@ export function StudentDashboard({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
               {quickJumpSubjects.map((subj) => {
-                const allInSubj = lectures.filter((l) => l.subject === subj);
-                const releasedInSubj = releasedLectures.filter((l) => l.subject === subj);
-                const thisWeekInSubj = thisWeekLectures.filter((l) => l.subject === subj);
+                const counts = subjectCountsMap.get(subj) || { all: 0, released: 0, thisWeek: 0 };
                 const info = getSubjectDetailInfo(subj);
                 return (
                   <button
@@ -679,8 +743,8 @@ export function StudentDashboard({
 
                     <div className="pt-2.5 border-t border-[#EFE8D5] flex items-center justify-between gap-2 text-xs">
                       <span className="text-slate-600 tabular-nums">
-                        هذا الأسبوع: <strong className="text-[#0F5A45]">{thisWeekInSubj.length}</strong> · الكل:{' '}
-                        {releasedInSubj.length}/{allInSubj.length}
+                        هذا الأسبوع: <strong className="text-[#0F5A45]">{counts.thisWeek}</strong> · الكل:{' '}
+                        {counts.released}/{counts.all}
                       </span>
                       <span className="inline-flex items-center gap-1 text-[#0F5A45] font-semibold shrink-0">
                         <span>عرض المادة</span>

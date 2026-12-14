@@ -737,6 +737,7 @@ export function AuthPortal({
           <img
             src="/assets/aistudio/Emerald_and_Gold_Islamic_Academy_Emblem_8f65a89c.png"
             alt="شعار أكاديمية زلفى للعلم الشرعي"
+            decoding="async"
             className="w-20 h-20 rounded-xl object-cover border border-[#E8DFC8] mx-auto"
           />
           <div className="space-y-2">
@@ -777,6 +778,7 @@ export function AuthPortal({
               <img
                 src="/assets/aistudio/Emerald_and_Gold_Islamic_Academy_Emblem_8f65a89c.png"
                 alt="شعار أكاديمية زلفى للعلم الشرعي"
+                decoding="async"
                 className="w-12 h-12 rounded-xl object-cover border border-[#E8DFC8]"
               />
               <div>
@@ -894,6 +896,8 @@ export function AuthPortal({
           src="/src/assets/images/hero_zulfi_academy_1797191165439.jpg"
           alt="مكتبة أكاديمية زلفى للعلم الشرعي"
           referrerPolicy="no-referrer"
+          fetchPriority="high"
+          decoding="async"
           className="absolute inset-0 w-full h-full object-cover"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-[#082E23]/65 via-[#082E23]/15 to-transparent" />
@@ -902,6 +906,7 @@ export function AuthPortal({
             <img
               src="/assets/aistudio/Emerald_and_Gold_Islamic_Academy_Emblem_8f65a89c.png"
               alt="شعار أكاديمية زلفى للعلم الشرعي"
+              decoding="async"
               className="w-14 h-14 rounded-xl object-cover border border-[#F3D37A]/70 bg-[#FBF9F4] shrink-0"
             />
             <p className="text-xs sm:text-sm font-medium text-[#F3D37A]">
