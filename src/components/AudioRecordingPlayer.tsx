@@ -1,14 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
+  CloudDownload,
   Download,
   ExternalLink,
   Headphones,
   Pause,
   Play,
   RefreshCw,
+  Trash2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import {
+  formatBytesArabic,
+  getOfflineMediaBlobUrl,
+  getOfflineMediaRecord,
+  removeOfflineMedia,
+  saveMediaForOffline,
+  subscribeOfflineMediaChanges,
+  type OfflineMediaRecord,
+} from '../lib/offlineMedia';
 import {
   getAudioUrlInfo,
   getDriveStreamProxyUrl,
@@ -22,6 +34,7 @@ interface AudioRecordingPlayerProps {
   url: string;
   storageKey?: string;
   compact?: boolean;
+  onCompleted?: () => void;
 }
 
 function hashMediaKey(input: string): string {
@@ -50,11 +63,13 @@ export function AudioRecordingPlayer({
   url,
   storageKey,
   compact = false,
+  onCompleted,
 }: AudioRecordingPlayerProps) {
   const audioInfo = getAudioUrlInfo(url);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const lastSavedAtRef = useRef(0);
   const restoredForUrlRef = useRef('');
+  const completedFiredRef = useRef(false);
 
   const persistenceKey = useMemo(
     () => `zulfi_audio_pos_${storageKey || hashMediaKey(url)}`,
@@ -72,6 +87,14 @@ export function AudioRecordingPlayer({
 
   const [resolvingTg, setResolvingTg] = useState(audioInfo.kind === 'telegram-embed');
   const [tgMedia, setTgMedia] = useState<TelegramResolvedMedia | null>(null);
+
+  const [offlineRecord, setOfflineRecord] = useState<OfflineMediaRecord | null>(() =>
+    getOfflineMediaRecord(url)
+  );
+  const [offlineBlobUrl, setOfflineBlobUrl] = useState<string | null>(null);
+  const [savingOffline, setSavingOffline] = useState(false);
+  const [saveProgress, setSaveProgress] = useState<number | null>(null);
+  const [offlineError, setOfflineError] = useState('');
 
   const persistPosition = useCallback(
     (timeVal: number) => {
@@ -92,6 +115,43 @@ export function AudioRecordingPlayer({
       // Ignore storage errors
     }
   }, [persistenceKey]);
+
+  useEffect(() => {
+    completedFiredRef.current = false;
+  }, [url]);
+
+  useEffect(() => {
+    let active = true;
+    let currentBlobUrl: string | null = null;
+
+    const loadOffline = async () => {
+      const rec = getOfflineMediaRecord(url);
+      if (active) setOfflineRecord(rec);
+      const cached = await getOfflineMediaBlobUrl(url);
+      if (!active) {
+        if (cached?.blobUrl) URL.revokeObjectURL(cached.blobUrl);
+        return;
+      }
+      if (currentBlobUrl && currentBlobUrl !== cached?.blobUrl) {
+        URL.revokeObjectURL(currentBlobUrl);
+      }
+      currentBlobUrl = cached?.blobUrl || null;
+      setOfflineBlobUrl(currentBlobUrl);
+    };
+
+    void loadOffline();
+    const unsub = subscribeOfflineMediaChanges(() => {
+      void loadOffline();
+    });
+
+    return () => {
+      active = false;
+      unsub();
+      if (currentBlobUrl) {
+        URL.revokeObjectURL(currentBlobUrl);
+      }
+    };
+  }, [url]);
 
   useEffect(() => {
     let active = true;
@@ -148,7 +208,9 @@ export function AudioRecordingPlayer({
     (isAudioDocument ? tgMedia?.documentUrl : '') ||
     '';
 
-  const baseStreamUrl = directTelegramCdnUrl
+  const baseStreamUrl = offlineBlobUrl
+    ? offlineBlobUrl
+    : directTelegramCdnUrl
     ? getTelegramStreamProxyUrl(directTelegramCdnUrl)
     : audioInfo.kind === 'drive' && audioInfo.driveId
     ? getDriveStreamProxyUrl(audioInfo.driveId)
@@ -156,12 +218,15 @@ export function AudioRecordingPlayer({
     ? audioInfo.streamUrl
     : '';
 
-  const effectiveStreamUrl =
-    baseStreamUrl && retryNonce > 0
-      ? `${baseStreamUrl}${baseStreamUrl.includes('?') ? '&' : '?'}retry=${retryNonce}`
-      : baseStreamUrl;
+  const effectiveStreamUrl = offlineBlobUrl
+    ? offlineBlobUrl
+    : baseStreamUrl && retryNonce > 0
+    ? `${baseStreamUrl}${baseStreamUrl.includes('?') ? '&' : '?'}retry=${retryNonce}`
+    : baseStreamUrl;
 
-  const effectiveDownloadUrl = directTelegramCdnUrl
+  const effectiveDownloadUrl = offlineBlobUrl
+    ? offlineBlobUrl
+    : directTelegramCdnUrl
     ? getTelegramStreamProxyUrl(directTelegramCdnUrl)
     : audioInfo.downloadUrl;
 
@@ -174,6 +239,32 @@ export function AudioRecordingPlayer({
   const handleRetry = () => {
     setStreamError(false);
     setRetryNonce((n) => n + 1);
+  };
+
+  const handleSaveOffline = async () => {
+    setOfflineError('');
+    setSavingOffline(true);
+    setSaveProgress(null);
+    try {
+      await saveMediaForOffline({
+        url,
+        title,
+        kindHint: 'audio',
+        onProgress: (pct) => setSaveProgress(pct),
+      });
+    } catch (err: unknown) {
+      setOfflineError(
+        err instanceof Error ? err.message : 'تعذر حفظ التسجيل للتشغيل بدون إنترنت.'
+      );
+    } finally {
+      setSavingOffline(false);
+      setSaveProgress(null);
+    }
+  };
+
+  const handleRemoveOffline = async () => {
+    setOfflineError('');
+    await removeOfflineMedia(url);
   };
 
   const togglePlay = async () => {
@@ -234,21 +325,63 @@ export function AudioRecordingPlayer({
         <div className="flex items-center gap-2 text-sm font-bold text-[#082E23] min-w-0">
           <Headphones className="w-4 h-4 text-[#0F5A45] shrink-0" />
           <span className="truncate">{title}</span>
+          {offlineRecord && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0F5A45]/10 text-[#0F5A45] text-[11px] font-semibold shrink-0">
+              <CheckCircle2 className="w-3 h-3" />
+              <span>متاح بدون نت</span>
+            </span>
+          )}
         </div>
 
-        <a
-          href={effectiveDownloadUrl}
-          download
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] shrink-0"
-        >
-          <Download className="w-3.5 h-3.5" />
-          <span>{audioInfo.kind.startsWith('telegram') && !directTelegramCdnUrl ? 'فتح' : 'تحميل الصوت'}</span>
-        </a>
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {offlineRecord ? (
+            <button
+              type="button"
+              onClick={handleRemoveOffline}
+              title={`محفوظ بدون نت (${formatBytesArabic(offlineRecord.sizeBytes)}) — اضغط للحذف من الجهاز`}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#0F5A45]/30 bg-white text-[#0F5A45] text-xs font-medium rounded-lg hover:bg-red-50 hover:text-red-700 hover:border-red-200 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>حذف من الجهاز</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={savingOffline}
+              onClick={handleSaveOffline}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#C89020]/60 bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              <CloudDownload className="w-3.5 h-3.5 text-[#0F5A45]" />
+              <span>
+                {savingOffline
+                  ? saveProgress !== null
+                    ? `جارٍ الحفظ ${saveProgress}%`
+                    : 'جارٍ الحفظ...'
+                  : 'حفظ بدون نت'}
+              </span>
+            </button>
+          )}
+
+          <a
+            href={effectiveDownloadUrl}
+            download={offlineBlobUrl ? `${title}.mp3` : true}
+            target={offlineBlobUrl ? undefined : '_blank'}
+            rel={offlineBlobUrl ? undefined : 'noopener noreferrer'}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{audioInfo.kind.startsWith('telegram') && !directTelegramCdnUrl && !offlineBlobUrl ? 'فتح' : 'تحميل الصوت'}</span>
+          </a>
+        </div>
       </div>
 
-      {resolvingTg ? (
+      {offlineError && (
+        <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">
+          {offlineError}
+        </p>
+      )}
+
+      {resolvingTg && !offlineBlobUrl ? (
         <div className="bg-white border border-[#E8DFC8] rounded-lg px-4 py-3 text-xs text-slate-600">
           جارٍ تجهيز التسجيل الصوتي للتشغيل داخل المنصة...
         </div>
@@ -285,12 +418,22 @@ export function AudioRecordingPlayer({
               }
             }}
             onTimeUpdate={(e) => {
-              const t = e.currentTarget.currentTime || 0;
+              const el = e.currentTarget;
+              const t = el.currentTime || 0;
+              const dur = el.duration || duration || 0;
               setCurrentTime(t);
               const now = Date.now();
               if (now - lastSavedAtRef.current >= 2000) {
                 lastSavedAtRef.current = now;
                 persistPosition(t);
+              }
+              if (
+                !completedFiredRef.current &&
+                dur >= 10 &&
+                (t >= dur - 3 || t / dur >= 0.97)
+              ) {
+                completedFiredRef.current = true;
+                onCompleted?.();
               }
             }}
             onEnded={() => {
@@ -298,6 +441,10 @@ export function AudioRecordingPlayer({
               setCurrentTime(0);
               setResumedFrom(null);
               clearPosition();
+              if (!completedFiredRef.current) {
+                completedFiredRef.current = true;
+                onCompleted?.();
+              }
             }}
             onPause={(e) => {
               setIsPlaying(false);
@@ -375,7 +522,7 @@ export function AudioRecordingPlayer({
             </div>
           </div>
 
-          {streamError && (
+          {streamError && !offlineBlobUrl && (
             <div className="space-y-2.5 pt-2 border-t border-[#EFE8D5]">
               {audioInfo.kind === 'telegram-embed' && audioInfo.embedUrl ? (
                 <div className="space-y-2">
@@ -399,7 +546,7 @@ export function AudioRecordingPlayer({
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 font-semibold text-[#0F5A45] underline shrink-0"
                     >
-                      <span>فتح في نافذة جديدة</span>
+                      <span>فتح في تليجرام</span>
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   </div>

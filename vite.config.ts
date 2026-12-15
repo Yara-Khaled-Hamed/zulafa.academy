@@ -91,6 +91,35 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern: ({ url }: { url: URL }) => url.pathname === '/api/telegram/resolve',
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'zulfi-tg-resolve-cache',
+                expiration: {
+                  maxEntries: 200,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ url }: { url: URL }) =>
+                url.pathname.startsWith('/assets/') || url.pathname.startsWith('/src/assets/'),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'zulfi-static-images',
+                expiration: {
+                  maxEntries: 120,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
           ],
         },
         devOptions: {
@@ -144,6 +173,9 @@ export default defineConfig(() => {
       },
     },
     server: {
+      host: '0.0.0.0',
+      port: 3000,
+      allowedHosts: true as const,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

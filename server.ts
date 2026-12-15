@@ -39,7 +39,9 @@ interface ResolvedTelegramMedia {
 }
 
 const resolveCache = new Map<string, { expiresAt: number; payload: ResolvedTelegramMedia }>();
+const inFlightResolve = new Map<string, Promise<ResolvedTelegramMedia>>();
 const CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_RESOLVE_CACHE = 500;
 
 function isAllowedTelegramCdnUrl(raw: string): URL | null {
   try {
@@ -200,41 +202,59 @@ async function resolveTelegramPost(rawUrl: string): Promise<ResolvedTelegramMedi
     return cached.payload;
   }
 
-  const embedHtml = await fetchTelegramHtml(`${post.cleanOpenUrl}?embed=1&single=1`);
-  let extracted = embedHtml ? extractMediaFromHtml(embedHtml) : extractMediaFromHtml('');
+  const pending = inFlightResolve.get(post.cleanOpenUrl);
+  if (pending) {
+    return pending;
+  }
 
-  if (!extracted.videoUrl && !extracted.audioUrl && !extracted.documentUrl) {
-    const webHtml = await fetchTelegramHtml(`https://t.me/s/${post.channel}/${post.messageId}`);
-    if (webHtml) {
-      const postChunk = sliceTargetPostHtml(webHtml, post.channel, post.messageId);
-      extracted = extractMediaFromHtml(postChunk);
+  const work = (async (): Promise<ResolvedTelegramMedia> => {
+    const embedHtml = await fetchTelegramHtml(`${post.cleanOpenUrl}?embed=1&single=1`);
+    let extracted = embedHtml ? extractMediaFromHtml(embedHtml) : extractMediaFromHtml('');
+
+    if (!extracted.videoUrl && !extracted.audioUrl && !extracted.documentUrl) {
+      const webHtml = await fetchTelegramHtml(`https://t.me/s/${post.channel}/${post.messageId}`);
+      if (webHtml) {
+        const postChunk = sliceTargetPostHtml(webHtml, post.channel, post.messageId);
+        extracted = extractMediaFromHtml(postChunk);
+      }
     }
+
+    const resolved = Boolean(extracted.videoUrl || extracted.audioUrl || extracted.documentUrl);
+    const payload: ResolvedTelegramMedia = {
+      resolved,
+      isPublicPost: true,
+      channel: post.channel,
+      messageId: post.messageId,
+      mediaKind: extracted.mediaKind,
+      videoUrl: extracted.videoUrl,
+      audioUrl: extracted.audioUrl,
+      documentUrl: extracted.documentUrl,
+      documentTitle: extracted.documentTitle,
+      posterUrl: extracted.posterUrl,
+      embedUrl: post.embedUrl,
+      openUrl: post.cleanOpenUrl,
+    };
+
+    if (resolved) {
+      if (resolveCache.size >= MAX_RESOLVE_CACHE) {
+        const oldestKey = resolveCache.keys().next().value;
+        if (oldestKey) resolveCache.delete(oldestKey);
+      }
+      resolveCache.set(post.cleanOpenUrl, {
+        expiresAt: Date.now() + CACHE_TTL_MS,
+        payload,
+      });
+    }
+
+    return payload;
+  })();
+
+  inFlightResolve.set(post.cleanOpenUrl, work);
+  try {
+    return await work;
+  } finally {
+    inFlightResolve.delete(post.cleanOpenUrl);
   }
-
-  const resolved = Boolean(extracted.videoUrl || extracted.audioUrl || extracted.documentUrl);
-  const payload: ResolvedTelegramMedia = {
-    resolved,
-    isPublicPost: true,
-    channel: post.channel,
-    messageId: post.messageId,
-    mediaKind: extracted.mediaKind,
-    videoUrl: extracted.videoUrl,
-    audioUrl: extracted.audioUrl,
-    documentUrl: extracted.documentUrl,
-    documentTitle: extracted.documentTitle,
-    posterUrl: extracted.posterUrl,
-    embedUrl: post.embedUrl,
-    openUrl: post.cleanOpenUrl,
-  };
-
-  if (resolved) {
-    resolveCache.set(post.cleanOpenUrl, {
-      expiresAt: Date.now() + CACHE_TTL_MS,
-      payload,
-    });
-  }
-
-  return payload;
 }
 
 interface ChatHistoryTurn {
@@ -466,7 +486,7 @@ async function startServer() {
     }
 
     const result = await resolveTelegramPost(rawUrl);
-    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=300');
+    res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=1200');
     res.json(result);
   });
 
@@ -693,9 +713,12 @@ async function startServer() {
         return;
       }
 
-      const safeType = /^(audio|video|application\/octet-stream|application\/ogg)/i.test(contentType)
-        ? contentType
-        : 'application/octet-stream';
+      const safeType =
+        /^(audio|video|application\/pdf|application\/octet-stream|application\/ogg)/i.test(
+          contentType
+        )
+          ? contentType
+          : 'application/octet-stream';
 
       res.status(upstream.status);
       res.setHeader('Content-Type', safeType);
@@ -722,6 +745,144 @@ async function startServer() {
     } catch {
       if (!res.headersSent) {
         res.status(502).send('Failed to stream Google Drive media');
+      }
+    }
+  });
+
+  app.get('/api/media/proxy', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 1000) {
+      res.status(400).send('Invalid media URL');
+      return;
+    }
+
+    const isPublicHttpsHost = (hostname: string): boolean => {
+      const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      if (
+        !host ||
+        host === 'localhost' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        host === '::1' ||
+        host.startsWith('fe80:') ||
+        host.startsWith('fc') ||
+        host.startsWith('fd')
+      ) {
+        return false;
+      }
+      if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+        const parts = host.split('.').map(Number);
+        if (
+          parts[0] === 0 ||
+          parts[0] === 10 ||
+          parts[0] === 127 ||
+          (parts[0] === 169 && parts[1] === 254) ||
+          (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+          (parts[0] === 192 && parts[1] === 168)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const controller = new AbortController();
+    req.on('close', () => controller.abort());
+
+    try {
+      let currentUrl = rawUrl;
+      let upstream: globalThis.Response | null = null;
+
+      for (let hop = 0; hop < 6; hop++) {
+        let parsed: URL;
+        try {
+          parsed = new URL(currentUrl);
+        } catch {
+          upstream = null;
+          break;
+        }
+        if (parsed.protocol !== 'https:' || !isPublicHttpsHost(parsed.hostname)) {
+          upstream = null;
+          break;
+        }
+        const resp = await fetch(parsed.toString(), {
+          method: 'GET',
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+          },
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+
+        if (resp.status >= 300 && resp.status < 400) {
+          const location = resp.headers.get('location');
+          if (!location) {
+            upstream = null;
+            break;
+          }
+          currentUrl = new URL(location, parsed.toString()).toString();
+          continue;
+        }
+
+        upstream = resp;
+        break;
+      }
+
+      if (!upstream) {
+        res.status(400).send('Blocked or invalid external media URL');
+        return;
+      }
+      if (!upstream.ok) {
+        res.status(upstream.status).send('External media unavailable');
+        return;
+      }
+
+      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      if (/text\/html/i.test(contentType)) {
+        res.status(415).send('URL returned HTML instead of a downloadable file');
+        return;
+      }
+      const safeType =
+        /^(audio|video|application\/pdf|application\/octet-stream|application\/ogg|image)/i.test(
+          contentType
+        )
+          ? contentType
+          : 'application/octet-stream';
+
+      const maxBytes = 85 * 1024 * 1024;
+      const contentLengthHeader = upstream.headers.get('content-length');
+      if (contentLengthHeader && Number(contentLengthHeader) > maxBytes) {
+        res.status(413).send('File too large for offline cache');
+        return;
+      }
+
+      res.status(200);
+      res.setHeader('Content-Type', safeType);
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      if (contentLengthHeader) res.setHeader('Content-Length', contentLengthHeader);
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+
+      let bytesTransferred = 0;
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as NodeReadableStream);
+      nodeStream.on('data', (chunk: Buffer) => {
+        bytesTransferred += chunk.length;
+        if (bytesTransferred > maxBytes) {
+          nodeStream.destroy(new Error('File too large'));
+        }
+      });
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502);
+        res.end();
+      });
+      nodeStream.pipe(res);
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).send('Failed to fetch external media');
       }
     }
   });

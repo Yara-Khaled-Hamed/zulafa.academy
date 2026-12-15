@@ -29,7 +29,9 @@ export interface ResolvedTelegramMedia {
 }
 
 const resolveCache = new Map<string, { expiresAt: number; payload: ResolvedTelegramMedia }>();
+const inFlightResolve = new Map<string, Promise<ResolvedTelegramMedia>>();
 const CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_RESOLVE_CACHE = 500;
 
 export function isAllowedTelegramCdnUrl(raw: string): URL | null {
   try {
@@ -190,39 +192,57 @@ export async function resolveTelegramPost(rawUrl: string): Promise<ResolvedTeleg
     return cached.payload;
   }
 
-  const embedHtml = await fetchTelegramHtml(`${post.cleanOpenUrl}?embed=1&single=1`);
-  let extracted = embedHtml ? extractMediaFromHtml(embedHtml) : extractMediaFromHtml('');
+  const pending = inFlightResolve.get(post.cleanOpenUrl);
+  if (pending) {
+    return pending;
+  }
 
-  if (!extracted.videoUrl && !extracted.audioUrl && !extracted.documentUrl) {
-    const webHtml = await fetchTelegramHtml(`https://t.me/s/${post.channel}/${post.messageId}`);
-    if (webHtml) {
-      const postChunk = sliceTargetPostHtml(webHtml, post.channel, post.messageId);
-      extracted = extractMediaFromHtml(postChunk);
+  const work = (async (): Promise<ResolvedTelegramMedia> => {
+    const embedHtml = await fetchTelegramHtml(`${post.cleanOpenUrl}?embed=1&single=1`);
+    let extracted = embedHtml ? extractMediaFromHtml(embedHtml) : extractMediaFromHtml('');
+
+    if (!extracted.videoUrl && !extracted.audioUrl && !extracted.documentUrl) {
+      const webHtml = await fetchTelegramHtml(`https://t.me/s/${post.channel}/${post.messageId}`);
+      if (webHtml) {
+        const postChunk = sliceTargetPostHtml(webHtml, post.channel, post.messageId);
+        extracted = extractMediaFromHtml(postChunk);
+      }
     }
+
+    const resolved = Boolean(extracted.videoUrl || extracted.audioUrl || extracted.documentUrl);
+    const payload: ResolvedTelegramMedia = {
+      resolved,
+      isPublicPost: true,
+      channel: post.channel,
+      messageId: post.messageId,
+      mediaKind: extracted.mediaKind,
+      videoUrl: extracted.videoUrl,
+      audioUrl: extracted.audioUrl,
+      documentUrl: extracted.documentUrl,
+      documentTitle: extracted.documentTitle,
+      posterUrl: extracted.posterUrl,
+      embedUrl: post.embedUrl,
+      openUrl: post.cleanOpenUrl,
+    };
+
+    if (resolved) {
+      if (resolveCache.size >= MAX_RESOLVE_CACHE) {
+        const oldestKey = resolveCache.keys().next().value;
+        if (oldestKey) resolveCache.delete(oldestKey);
+      }
+      resolveCache.set(post.cleanOpenUrl, {
+        expiresAt: Date.now() + CACHE_TTL_MS,
+        payload,
+      });
+    }
+
+    return payload;
+  })();
+
+  inFlightResolve.set(post.cleanOpenUrl, work);
+  try {
+    return await work;
+  } finally {
+    inFlightResolve.delete(post.cleanOpenUrl);
   }
-
-  const resolved = Boolean(extracted.videoUrl || extracted.audioUrl || extracted.documentUrl);
-  const payload: ResolvedTelegramMedia = {
-    resolved,
-    isPublicPost: true,
-    channel: post.channel,
-    messageId: post.messageId,
-    mediaKind: extracted.mediaKind,
-    videoUrl: extracted.videoUrl,
-    audioUrl: extracted.audioUrl,
-    documentUrl: extracted.documentUrl,
-    documentTitle: extracted.documentTitle,
-    posterUrl: extracted.posterUrl,
-    embedUrl: post.embedUrl,
-    openUrl: post.cleanOpenUrl,
-  };
-
-  if (resolved) {
-    resolveCache.set(post.cleanOpenUrl, {
-      expiresAt: Date.now() + CACHE_TTL_MS,
-      payload,
-    });
-  }
-
-  return payload;
 }

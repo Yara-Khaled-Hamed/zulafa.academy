@@ -26,7 +26,7 @@ export function OfflineIndicator() {
       className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-[#9E6B0D] px-3.5 py-2 text-xs font-medium text-white shadow-lg"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>أنت غير متصل بالإنترنت — قد لا تتحدث البيانات حتى يعود الاتصال</span>
+      <span>أنت غير متصل بالإنترنت — يمكنك تشغيل المحاضرات والمرفقات المحفوظة بدون نت</span>
     </div>
   );
 }

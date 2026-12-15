@@ -1,0 +1,464 @@
+import { Timestamp } from 'firebase/firestore';
+import {
+  getAudioUrlInfo,
+  getDriveStreamProxyUrl,
+  getPdfUrlInfo,
+  getTelegramStreamProxyUrl,
+  normalizeExternalUrl,
+  resolveTelegramMediaClient,
+} from './scheduleUtils';
+import type { Lecture, Quiz, QuizSubmission, StudentProfile } from '../types/academy';
+
+const OFFLINE_CACHE_NAME = 'zulfi-offline-media-v1';
+const OFFLINE_INDEX_KEY = 'zulfi_offline_media_index_v1';
+const OFFLINE_MEDIA_EVENT = 'zulfi:offline-media-changed';
+const COMPLETION_EVENT = 'zulfi:lecture-completion-changed';
+const WORKSPACE_CACHE_PREFIX = 'zulfi_workspace_snapshot_v1_';
+
+export interface OfflineMediaRecord {
+  key: string;
+  originalUrl: string;
+  title: string;
+  kind: 'audio' | 'video' | 'pdf' | 'file';
+  mimeType: string;
+  sizeBytes: number;
+  savedAt: number;
+}
+
+function hashOfflineKey(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+export function getCanonicalMediaKey(rawUrl: string): string {
+  const normalized = normalizeExternalUrl(rawUrl) || rawUrl.trim();
+  return `https://zulfi-offline.local/media/${hashOfflineKey(normalized)}`;
+}
+
+function readOfflineIndex(): Record<string, OfflineMediaRecord> {
+  try {
+    const raw = localStorage.getItem(OFFLINE_INDEX_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, OfflineMediaRecord>;
+  } catch {
+    return {};
+  }
+}
+
+function writeOfflineIndex(index: Record<string, OfflineMediaRecord>): void {
+  try {
+    localStorage.setItem(OFFLINE_INDEX_KEY, JSON.stringify(index));
+  } catch {
+    // Ignore storage quota errors
+  }
+  window.dispatchEvent(new CustomEvent(OFFLINE_MEDIA_EVENT));
+}
+
+export function getOfflineMediaRecord(rawUrl: string): OfflineMediaRecord | null {
+  if (!rawUrl || !rawUrl.trim()) return null;
+  const key = getCanonicalMediaKey(rawUrl);
+  const index = readOfflineIndex();
+  return index[key] || null;
+}
+
+export function isMediaSavedOffline(rawUrl: string): boolean {
+  return Boolean(getOfflineMediaRecord(rawUrl));
+}
+
+export function listOfflineMediaRecords(): OfflineMediaRecord[] {
+  return Object.values(readOfflineIndex()).sort((a, b) => b.savedAt - a.savedAt);
+}
+
+export function subscribeOfflineMediaChanges(callback: () => void): () => void {
+  const handler = () => callback();
+  window.addEventListener(OFFLINE_MEDIA_EVENT, handler);
+  return () => window.removeEventListener(OFFLINE_MEDIA_EVENT, handler);
+}
+
+export function formatBytesArabic(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} ك.ب`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} م.ب`;
+}
+
+async function resolveDownloadableFetchUrl(
+  rawUrl: string,
+  kindHint: 'audio' | 'video' | 'pdf' | 'file'
+): Promise<{ fetchUrl: string; fallbackProxyUrl?: string; detectedKind: OfflineMediaRecord['kind'] }> {
+  const audioInfo = getAudioUrlInfo(rawUrl);
+  const pdfInfo = getPdfUrlInfo(rawUrl);
+
+  if (audioInfo.kind === 'telegram-embed' || pdfInfo.isTelegramEmbed) {
+    const tg = await resolveTelegramMediaClient(rawUrl);
+    if (tg?.resolved) {
+      if (kindHint === 'video' && tg.videoUrl) {
+        return { fetchUrl: getTelegramStreamProxyUrl(tg.videoUrl), detectedKind: 'video' };
+      }
+      if (tg.audioUrl) {
+        return { fetchUrl: getTelegramStreamProxyUrl(tg.audioUrl), detectedKind: 'audio' };
+      }
+      if (tg.documentUrl) {
+        return {
+          fetchUrl: getTelegramStreamProxyUrl(tg.documentUrl),
+          detectedKind: kindHint === 'pdf' || tg.mediaKind === 'pdf' ? 'pdf' : kindHint,
+        };
+      }
+      if (tg.videoUrl) {
+        return { fetchUrl: getTelegramStreamProxyUrl(tg.videoUrl), detectedKind: 'video' };
+      }
+    }
+    throw new Error('تعذر استخراج رابط الملف المباشر من تليجرام للحفظ بدون إنترنت.');
+  }
+
+  if (audioInfo.kind === 'drive' && audioInfo.driveId) {
+    return {
+      fetchUrl: getDriveStreamProxyUrl(audioInfo.driveId),
+      detectedKind: kindHint,
+    };
+  }
+
+  const directUrl = kindHint === 'pdf' ? pdfInfo.downloadUrl : audioInfo.downloadUrl || rawUrl;
+  const normalizedDirect = normalizeExternalUrl(directUrl) || directUrl;
+  const proxyUrl = `/api/media/proxy?url=${encodeURIComponent(normalizedDirect)}`;
+
+  if (normalizedDirect.startsWith('/') || normalizedDirect.startsWith(window.location.origin)) {
+    return { fetchUrl: normalizedDirect, detectedKind: kindHint };
+  }
+
+  return {
+    fetchUrl: normalizedDirect,
+    fallbackProxyUrl: proxyUrl,
+    detectedKind: kindHint,
+  };
+}
+
+export async function saveMediaForOffline(input: {
+  url: string;
+  title: string;
+  kindHint: 'audio' | 'video' | 'pdf' | 'file';
+  onProgress?: (percent: number | null) => void;
+}): Promise<OfflineMediaRecord> {
+  if (typeof caches === 'undefined') {
+    throw new Error('المتصفح الحالي لا يدعم الحفظ للتشغيل بدون إنترنت.');
+  }
+
+  const { fetchUrl, fallbackProxyUrl, detectedKind } = await resolveDownloadableFetchUrl(
+    input.url,
+    input.kindHint
+  );
+
+  let response: Response | null = null;
+  try {
+    const directRes = await fetch(fetchUrl);
+    if (directRes.ok) {
+      response = directRes;
+    }
+  } catch {
+    response = null;
+  }
+
+  if (!response && fallbackProxyUrl) {
+    const proxiedRes = await fetch(fallbackProxyUrl);
+    if (proxiedRes.ok) {
+      response = proxiedRes;
+    } else {
+      throw new Error('تعذر تحميل الملف للحفظ بدون إنترنت. تأكد من صلاحية الرابط.');
+    }
+  }
+
+  if (!response || !response.ok) {
+    throw new Error('تعذر تنزيل الملف للحفظ بدون إنترنت.');
+  }
+
+  const contentType = response.headers.get('content-type') || 'application/octet-stream';
+  if (/text\/html/i.test(contentType)) {
+    throw new Error('هذا الرابط يشير إلى صفحة ويب وليس إلى ملف قابل للتشغيل بدون إنترنت.');
+  }
+
+  const totalHeader = response.headers.get('content-length');
+  const totalBytes = totalHeader ? Number(totalHeader) : 0;
+
+  let blob: Blob;
+  if (response.body && totalBytes > 0 && input.onProgress) {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let loaded = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        loaded += value.byteLength;
+        input.onProgress(Math.min(99, Math.round((loaded / totalBytes) * 100)));
+      }
+    }
+    blob = new Blob(chunks as BlobPart[], { type: contentType });
+  } else {
+    input.onProgress?.(null);
+    blob = await response.blob();
+  }
+
+  const cache = await caches.open(OFFLINE_CACHE_NAME);
+  const key = getCanonicalMediaKey(input.url);
+  const storedResponse = new Response(blob, {
+    status: 200,
+    headers: {
+      'Content-Type': blob.type || contentType,
+      'Content-Length': String(blob.size),
+    },
+  });
+  await cache.put(key, storedResponse);
+
+  const record: OfflineMediaRecord = {
+    key,
+    originalUrl: input.url,
+    title: input.title,
+    kind: detectedKind,
+    mimeType: blob.type || contentType,
+    sizeBytes: blob.size,
+    savedAt: Date.now(),
+  };
+
+  const index = readOfflineIndex();
+  index[key] = record;
+  writeOfflineIndex(index);
+  input.onProgress?.(100);
+  return record;
+}
+
+export async function removeOfflineMedia(rawUrl: string): Promise<void> {
+  const key = getCanonicalMediaKey(rawUrl);
+  if (typeof caches !== 'undefined') {
+    try {
+      const cache = await caches.open(OFFLINE_CACHE_NAME);
+      await cache.delete(key);
+    } catch {
+      // Ignore cache delete errors
+    }
+  }
+  const index = readOfflineIndex();
+  if (index[key]) {
+    delete index[key];
+    writeOfflineIndex(index);
+  }
+}
+
+export async function getOfflineMediaBlobUrl(
+  rawUrl: string
+): Promise<{ blobUrl: string; mimeType: string } | null> {
+  if (!rawUrl || typeof caches === 'undefined') return null;
+  const key = getCanonicalMediaKey(rawUrl);
+  try {
+    const cache = await caches.open(OFFLINE_CACHE_NAME);
+    const match = await cache.match(key);
+    if (!match) return null;
+    const blob = await match.blob();
+    if (!blob || blob.size === 0) return null;
+    return {
+      blobUrl: URL.createObjectURL(blob),
+      mimeType: blob.type || match.headers.get('content-type') || 'application/octet-stream',
+    };
+  } catch {
+    return null;
+  }
+}
+
+// --- Lecture Completion Tracking ---
+
+function getCompletionStorageKey(uid: string): string {
+  return `zulfi_completed_lectures_v1_${uid}`;
+}
+
+export function getCompletedLecturesMap(uid: string): Record<string, number> {
+  if (!uid) return {};
+  try {
+    const raw = localStorage.getItem(getCompletionStorageKey(uid));
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, number>;
+  } catch {
+    return {};
+  }
+}
+
+export function getCompletedLectureIds(uid: string): Set<string> {
+  return new Set(Object.keys(getCompletedLecturesMap(uid)));
+}
+
+export function isLectureCompleted(uid: string, lectureId: string): boolean {
+  if (!uid || !lectureId) return false;
+  const map = getCompletedLecturesMap(uid);
+  return Boolean(map[lectureId]);
+}
+
+export function markLectureCompleted(
+  uid: string,
+  lectureId: string,
+  completed = true
+): void {
+  if (!uid || !lectureId) return;
+  const map = getCompletedLecturesMap(uid);
+  const currentlyCompleted = Boolean(map[lectureId]);
+  if (currentlyCompleted === completed) return;
+
+  if (completed) {
+    map[lectureId] = Date.now();
+  } else {
+    delete map[lectureId];
+  }
+
+  try {
+    localStorage.setItem(getCompletionStorageKey(uid), JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+  window.dispatchEvent(new CustomEvent(COMPLETION_EVENT, { detail: { uid, lectureId, completed } }));
+}
+
+export function subscribeLectureCompletionChanges(callback: () => void): () => void {
+  const handler = () => callback();
+  window.addEventListener(COMPLETION_EVENT, handler);
+  return () => window.removeEventListener(COMPLETION_EVENT, handler);
+}
+
+// --- Fast Workspace Snapshot Cache (Instant Startup & Offline Support) ---
+
+interface SerializedLecture extends Omit<Lecture, 'releaseTimestamp' | 'createdAt' | 'updatedAt'> {
+  releaseTimestampMs?: number;
+}
+
+interface SerializedQuiz
+  extends Omit<Quiz, 'openTimestamp' | 'closeTimestamp' | 'createdAt' | 'updatedAt'> {
+  openTimestampMs?: number;
+  closeTimestampMs?: number;
+}
+
+interface SerializedSubmission extends Omit<QuizSubmission, 'submittedAt'> {
+  submittedAtMs?: number;
+}
+
+interface SerializedStudentProfile extends Omit<StudentProfile, 'createdAt' | 'updatedAt'> {}
+
+export interface WorkspaceSnapshot {
+  studentProfile: StudentProfile | null;
+  lectures: Lecture[];
+  quizzes: Quiz[];
+  submissions: QuizSubmission[];
+  isAdmin: boolean;
+  adminName: string | null;
+  cachedAt: number;
+}
+
+interface StoredWorkspaceSnapshot {
+  studentProfile: SerializedStudentProfile | null;
+  lectures: SerializedLecture[];
+  quizzes: SerializedQuiz[];
+  submissions: SerializedSubmission[];
+  isAdmin: boolean;
+  adminName: string | null;
+  cachedAt: number;
+}
+
+export function saveWorkspaceSnapshot(uid: string, snapshot: Omit<WorkspaceSnapshot, 'cachedAt'>): void {
+  if (!uid) return;
+  try {
+    const serializedProfile: SerializedStudentProfile | null = snapshot.studentProfile
+      ? {
+          id: snapshot.studentProfile.id,
+          uid: snapshot.studentProfile.uid,
+          fullName: snapshot.studentProfile.fullName,
+          email: snapshot.studentProfile.email,
+          cohortId: snapshot.studentProfile.cohortId,
+          cohortName: snapshot.studentProfile.cohortName,
+          pinHash: snapshot.studentProfile.pinHash,
+          mustChangePassword: snapshot.studentProfile.mustChangePassword,
+          status: snapshot.studentProfile.status,
+        }
+      : null;
+
+    const payload: StoredWorkspaceSnapshot = {
+      studentProfile: serializedProfile,
+      lectures: snapshot.lectures.map((l) => {
+        const { releaseTimestamp, createdAt: _c, updatedAt: _u, ...rest } = l;
+        return {
+          ...rest,
+          releaseTimestampMs: releaseTimestamp ? releaseTimestamp.toMillis() : undefined,
+        };
+      }),
+      quizzes: snapshot.quizzes.map((q) => {
+        const { openTimestamp, closeTimestamp, createdAt: _c, updatedAt: _u, ...rest } = q;
+        return {
+          ...rest,
+          openTimestampMs: openTimestamp ? openTimestamp.toMillis() : undefined,
+          closeTimestampMs: closeTimestamp ? closeTimestamp.toMillis() : undefined,
+        };
+      }),
+      submissions: snapshot.submissions.map((s) => {
+        const { submittedAt, ...rest } = s;
+        return {
+          ...rest,
+          submittedAtMs: submittedAt ? submittedAt.toMillis() : undefined,
+        };
+      }),
+      isAdmin: snapshot.isAdmin,
+      adminName: snapshot.adminName,
+      cachedAt: Date.now(),
+    };
+
+    localStorage.setItem(`${WORKSPACE_CACHE_PREFIX}${uid}`, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadWorkspaceSnapshot(uid: string): WorkspaceSnapshot | null {
+  if (!uid) return null;
+  try {
+    const raw = localStorage.getItem(`${WORKSPACE_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredWorkspaceSnapshot;
+    return {
+      studentProfile: parsed.studentProfile,
+      lectures: (parsed.lectures || []).map(({ releaseTimestampMs, ...rest }) => ({
+        ...rest,
+        ...(typeof releaseTimestampMs === 'number'
+          ? { releaseTimestamp: Timestamp.fromMillis(releaseTimestampMs) }
+          : {}),
+      })),
+      quizzes: (parsed.quizzes || []).map(({ openTimestampMs, closeTimestampMs, ...rest }) => ({
+        ...rest,
+        ...(typeof openTimestampMs === 'number'
+          ? { openTimestamp: Timestamp.fromMillis(openTimestampMs) }
+          : {}),
+        ...(typeof closeTimestampMs === 'number'
+          ? { closeTimestamp: Timestamp.fromMillis(closeTimestampMs) }
+          : {}),
+      })),
+      submissions: (parsed.submissions || []).map(({ submittedAtMs, ...rest }) => ({
+        ...rest,
+        ...(typeof submittedAtMs === 'number'
+          ? { submittedAt: Timestamp.fromMillis(submittedAtMs) }
+          : {}),
+      })),
+      isAdmin: Boolean(parsed.isAdmin),
+      adminName: parsed.adminName ?? null,
+      cachedAt: parsed.cachedAt || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearWorkspaceSnapshot(uid: string): void {
+  if (!uid) return;
+  try {
+    localStorage.removeItem(`${WORKSPACE_CACHE_PREFIX}${uid}`);
+  } catch {
+    // Ignore
+  }
+}

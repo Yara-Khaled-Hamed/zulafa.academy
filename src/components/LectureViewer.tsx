@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   CalendarClock,
@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  CloudDownload,
   Download,
   ExternalLink,
   Eye,
@@ -15,8 +16,18 @@ import {
   Lock,
   Play,
   PlayCircle,
+  Trash2,
 } from 'lucide-react';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
+import {
+  formatBytesArabic,
+  getOfflineMediaBlobUrl,
+  getOfflineMediaRecord,
+  removeOfflineMedia,
+  saveMediaForOffline,
+  subscribeOfflineMediaChanges,
+  type OfflineMediaRecord,
+} from '../lib/offlineMedia';
 import {
   formatArabicDateTime,
   getEmbedVideoInfo,
@@ -40,6 +51,9 @@ interface LectureViewerProps {
   linkedQuiz?: Quiz;
   submission?: QuizSubmission;
   nowMs: number;
+  isCompleted: boolean;
+  completedLectureIds: Set<string>;
+  onToggleCompleted: (lectureId: string, completed: boolean) => void;
   onBack: () => void;
   onSelectLecture: (lectureId: string) => void;
   onOpenQuiz: (quiz: Quiz) => void;
@@ -51,6 +65,9 @@ export function LectureViewer({
   linkedQuiz,
   submission,
   nowMs,
+  isCompleted,
+  completedLectureIds,
+  onToggleCompleted,
   onBack,
   onSelectLecture,
   onOpenQuiz,
@@ -60,6 +77,7 @@ export function LectureViewer({
   const playlistMenuRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastVideoSaveRef = useRef(0);
+  const videoCompletedFiredRef = useRef(false);
   const videoPosKey = `zulfi_video_pos_${lecture.id}`;
 
   const video = getEmbedVideoInfo(lecture.videoUrl);
@@ -69,6 +87,83 @@ export function LectureViewer({
 
   const [resolvingTgVideo, setResolvingTgVideo] = useState(video.kind === 'telegram-embed');
   const [tgVideoMedia, setTgVideoMedia] = useState<TelegramResolvedMedia | null>(null);
+
+  const [offlineVideoBlobUrl, setOfflineVideoBlobUrl] = useState<string | null>(null);
+  const [offlineRecordsTick, setOfflineRecordsTick] = useState(0);
+  const [savingMaterialUrl, setSavingMaterialUrl] = useState<string | null>(null);
+  const [savingAllMaterials, setSavingAllMaterials] = useState(false);
+  const [materialError, setMaterialError] = useState('');
+
+  useEffect(() => {
+    videoCompletedFiredRef.current = false;
+    setMaterialError('');
+  }, [lecture.id]);
+
+  // Sync PDF modal with browser/PWA History API so mobile Back closes the PDF instead of leaving the lecture
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      if (!event.state?.zulfiPdf) {
+        setPdfPreview(null);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const openPdfPreview = useCallback((item: { title: string; url: string }) => {
+    const currentState = (window.history.state || {}) as Record<string, unknown>;
+    const currentDepth = typeof currentState.depth === 'number' ? currentState.depth : 0;
+    window.history.pushState(
+      { ...currentState, zulfiNav: true, zulfiPdf: true, depth: currentDepth + 1 },
+      ''
+    );
+    setPdfPreview(item);
+  }, []);
+
+  const closePdfPreview = useCallback(() => {
+    if (window.history.state?.zulfiPdf) {
+      window.history.back();
+    } else {
+      setPdfPreview(null);
+    }
+  }, []);
+
+  // Load offline video blob if cached & subscribe to offline cache changes
+  useEffect(() => {
+    let active = true;
+    let currentBlobUrl: string | null = null;
+
+    const refreshOffline = async () => {
+      if (active) setOfflineRecordsTick((t) => t + 1);
+      if (!lecture.videoUrl) {
+        if (active) setOfflineVideoBlobUrl(null);
+        return;
+      }
+      const cached = await getOfflineMediaBlobUrl(lecture.videoUrl);
+      if (!active) {
+        if (cached?.blobUrl) URL.revokeObjectURL(cached.blobUrl);
+        return;
+      }
+      if (currentBlobUrl && currentBlobUrl !== cached?.blobUrl) {
+        URL.revokeObjectURL(currentBlobUrl);
+      }
+      currentBlobUrl = cached?.blobUrl || null;
+      setOfflineVideoBlobUrl(currentBlobUrl);
+    };
+
+    void refreshOffline();
+    const unsub = subscribeOfflineMediaChanges(() => {
+      void refreshOffline();
+    });
+
+    return () => {
+      active = false;
+      unsub();
+      if (currentBlobUrl) {
+        URL.revokeObjectURL(currentBlobUrl);
+      }
+    };
+  }, [lecture.videoUrl]);
 
   useEffect(() => {
     setShowPlaylistMenu(false);
@@ -141,6 +236,75 @@ export function LectureViewer({
       ? getTelegramStreamProxyUrl(tgVideoMedia.audioUrl)
       : '';
 
+  const activeVideoSrc = offlineVideoBlobUrl || resolvedDirectTgVideoUrl || (video.kind === 'video' ? video.src : '');
+
+  const handleSaveSingleMaterial = async (
+    url: string,
+    title: string,
+    kindHint: 'audio' | 'video' | 'pdf' | 'file'
+  ) => {
+    setMaterialError('');
+    setSavingMaterialUrl(url);
+    try {
+      await saveMediaForOffline({ url, title, kindHint });
+    } catch (err: unknown) {
+      setMaterialError(
+        err instanceof Error ? err.message : `تعذر حفظ "${title}" للتشغيل بدون إنترنت.`
+      );
+    } finally {
+      setSavingMaterialUrl(null);
+    }
+  };
+
+  const handleSaveAllLectureMaterials = async () => {
+    setMaterialError('');
+    setSavingAllMaterials(true);
+    const items: Array<{ url: string; title: string; kindHint: 'audio' | 'video' | 'pdf' | 'file' }> = [];
+    if (lecture.audioUrl?.trim()) {
+      items.push({ url: lecture.audioUrl, title: `التسجيل الصوتي: ${lecture.title}`, kindHint: 'audio' });
+    }
+    lecture.materials.forEach((mat) => {
+      if (mat.url?.trim()) {
+        items.push({
+          url: mat.url,
+          title: mat.title,
+          kindHint: mat.type === 'audio' ? 'audio' : mat.type === 'pdf' ? 'pdf' : 'file',
+        });
+      }
+    });
+
+    let failedCount = 0;
+    for (const item of items) {
+      if (getOfflineMediaRecord(item.url)) continue;
+      try {
+        await saveMediaForOffline(item);
+      } catch {
+        failedCount += 1;
+      }
+    }
+    if (failedCount > 0) {
+      setMaterialError(
+        `تم حفظ المرفقات القابلة للتنزيل، وتعذر حفظ ${failedCount} عنصر قد يكون رابطاً خارجياً غير مباشر.`
+      );
+    }
+    setSavingAllMaterials(false);
+  };
+
+  // Used to trigger re-read of getOfflineMediaRecord when offlineRecordsTick changes
+  void offlineRecordsTick;
+  const hasUnsavedMaterials =
+    (Boolean(lecture.audioUrl?.trim()) && !getOfflineMediaRecord(lecture.audioUrl || '')) ||
+    lecture.materials.some((m) => Boolean(m.url?.trim()) && !getOfflineMediaRecord(m.url));
+
+  const handleVideoProgressCheck = (el: HTMLVideoElement) => {
+    const dur = el.duration || 0;
+    const t = el.currentTime || 0;
+    if (!videoCompletedFiredRef.current && dur >= 10 && (t >= dur - 3 || t / dur >= 0.97)) {
+      videoCompletedFiredRef.current = true;
+      onToggleCompleted(lecture.id, true);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -205,6 +369,7 @@ export function LectureViewer({
                     <div className="max-h-72 overflow-y-auto divide-y divide-[#EFE8D5]">
                       {subjectLectures.map((item, idx) => {
                         const isCurrent = item.id === lecture.id;
+                        const itemDone = completedLectureIds.has(item.id);
                         return (
                           <button
                             key={item.id}
@@ -236,7 +401,16 @@ export function LectureViewer({
                                 {item.durationMinutes} دقيقة
                               </p>
                             </div>
-                            {isCurrent && <Play className="w-3.5 h-3.5 text-[#F3D37A] shrink-0" />}
+                            {itemDone && (
+                              <CheckCircle2
+                                className={`w-4 h-4 shrink-0 ${
+                                  isCurrent ? 'text-[#F3D37A]' : 'text-[#0F5A45]'
+                                }`}
+                              />
+                            )}
+                            {isCurrent && !itemDone && (
+                              <Play className="w-3.5 h-3.5 text-[#F3D37A] shrink-0" />
+                            )}
                           </button>
                         );
                       })}
@@ -263,76 +437,138 @@ export function LectureViewer({
         <div className="grid grid-cols-1 lg:grid-cols-12">
           {/* Primary Video, Audio & Summary Column */}
           <div className="lg:col-span-8 p-6 sm:p-8 space-y-6 border-b lg:border-b-0 lg:border-l border-[#E8DFC8]">
-            <div className="space-y-2">
-              <h1 className="text-2xl sm:text-3xl font-bold text-[#082E23] text-balance">
-                {lecture.title}
-              </h1>
-              <p className="text-xs text-slate-500 tabular-nums">
-                تاريخ النزول: {formatArabicDateTime(lecture.releaseAt)}
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-2 min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  {isCompleted && (
+                    <CheckCircle2
+                      className="w-6 h-6 text-[#0F5A45] shrink-0"
+                      aria-label="تم الاستماع للمحاضرة كاملة"
+                    />
+                  )}
+                  <h1 className="text-2xl sm:text-3xl font-bold text-[#082E23] text-balance">
+                    {lecture.title}
+                  </h1>
+                </div>
+                <p className="text-xs text-slate-500 tabular-nums">
+                  تاريخ النزول: {formatArabicDateTime(lecture.releaseAt)}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onToggleCompleted(lecture.id, !isCompleted)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer shrink-0 ${
+                  isCompleted
+                    ? 'bg-[#0F5A45]/10 border-[#0F5A45]/30 text-[#0F5A45] hover:bg-[#0F5A45]/15'
+                    : 'bg-[#FBF9F4] border-[#DDD2B5] text-slate-700 hover:border-[#0F5A45] hover:text-[#0F5A45]'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{isCompleted ? 'مكتملة ✓' : 'تمييز كمكتملة'}</span>
+              </button>
             </div>
 
             {/* Video / Media Stage */}
             {(hasVideo || !hasAudio) && (
-              resolvingTgVideo ? (
+              resolvingTgVideo && !offlineVideoBlobUrl ? (
                 <div className="aspect-video w-full rounded-lg bg-[#082E23] border border-[#E8DFC8] flex items-center justify-center text-sm text-[#F5EFE0]">
                   جارٍ تجهيز تسجيل المحاضرة للعرض مباشرة داخل الموقع...
                 </div>
-              ) : resolvedDirectTgVideoUrl ? (
-                <div className="aspect-video w-full rounded-lg overflow-hidden bg-[#082E23] border border-[#E8DFC8]">
-                  <video
-                    ref={videoRef}
-                    src={resolvedDirectTgVideoUrl}
-                    poster={tgVideoMedia?.posterUrl}
-                    controls
-                    playsInline
-                    onLoadedMetadata={(e) => {
-                      try {
-                        const raw = localStorage.getItem(videoPosKey);
-                        const saved = raw ? Number(raw) : 0;
-                        const dur = e.currentTarget.duration || 0;
-                        if (saved >= 3 && (dur <= 0 || saved < dur - 3)) {
-                          e.currentTarget.currentTime = saved;
-                        }
-                      } catch {
-                        // Ignore
-                      }
-                    }}
-                    onTimeUpdate={(e) => {
-                      const now = Date.now();
-                      if (now - lastVideoSaveRef.current >= 2000 && e.currentTarget.currentTime >= 2) {
-                        lastVideoSaveRef.current = now;
+              ) : activeVideoSrc ? (
+                <div className="space-y-2">
+                  <div className="aspect-video w-full rounded-lg overflow-hidden bg-[#082E23] border border-[#E8DFC8]">
+                    <video
+                      ref={videoRef}
+                      src={activeVideoSrc}
+                      poster={tgVideoMedia?.posterUrl}
+                      controls
+                      playsInline
+                      onLoadedMetadata={(e) => {
                         try {
-                          localStorage.setItem(videoPosKey, String(Math.floor(e.currentTarget.currentTime)));
+                          const raw = localStorage.getItem(videoPosKey);
+                          const saved = raw ? Number(raw) : 0;
+                          const dur = e.currentTarget.duration || 0;
+                          if (saved >= 3 && (dur <= 0 || saved < dur - 3)) {
+                            e.currentTarget.currentTime = saved;
+                          }
                         } catch {
                           // Ignore
                         }
-                      }
-                    }}
-                    onPause={(e) => {
-                      if (e.currentTarget.currentTime >= 2) {
+                      }}
+                      onTimeUpdate={(e) => {
+                        handleVideoProgressCheck(e.currentTarget);
+                        const now = Date.now();
+                        if (now - lastVideoSaveRef.current >= 2000 && e.currentTarget.currentTime >= 2) {
+                          lastVideoSaveRef.current = now;
+                          try {
+                            localStorage.setItem(videoPosKey, String(Math.floor(e.currentTarget.currentTime)));
+                          } catch {
+                            // Ignore
+                          }
+                        }
+                      }}
+                      onPause={(e) => {
+                        if (e.currentTarget.currentTime >= 2) {
+                          try {
+                            localStorage.setItem(videoPosKey, String(Math.floor(e.currentTarget.currentTime)));
+                          } catch {
+                            // Ignore
+                          }
+                        }
+                      }}
+                      onEnded={() => {
                         try {
-                          localStorage.setItem(videoPosKey, String(Math.floor(e.currentTarget.currentTime)));
+                          localStorage.removeItem(videoPosKey);
                         } catch {
                           // Ignore
                         }
-                      }
-                    }}
-                    onEnded={() => {
-                      try {
-                        localStorage.removeItem(videoPosKey);
-                      } catch {
-                        // Ignore
-                      }
-                    }}
-                    className="w-full h-full"
-                  />
+                        if (!videoCompletedFiredRef.current) {
+                          videoCompletedFiredRef.current = true;
+                          onToggleCompleted(lecture.id, true);
+                        }
+                      }}
+                      className="w-full h-full"
+                    />
+                  </div>
+
+                  {lecture.videoUrl && (
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      {getOfflineMediaRecord(lecture.videoUrl) ? (
+                        <button
+                          type="button"
+                          onClick={() => void removeOfflineMedia(lecture.videoUrl)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#0F5A45]/30 bg-[#0F5A45]/5 text-[#0F5A45] text-xs font-medium rounded-lg hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>الفيديو متاح بدون نت (اضغط للحذف)</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={savingMaterialUrl === lecture.videoUrl}
+                          onClick={() =>
+                            void handleSaveSingleMaterial(lecture.videoUrl, lecture.title, 'video')
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#C89020]/60 bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] disabled:opacity-60 cursor-pointer"
+                        >
+                          <CloudDownload className="w-3.5 h-3.5 text-[#0F5A45]" />
+                          <span>
+                            {savingMaterialUrl === lecture.videoUrl
+                              ? 'جارٍ حفظ الفيديو...'
+                              : 'حفظ الفيديو بدون نت'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               ) : resolvedDirectTgAudioUrl ? (
                 <AudioRecordingPlayer
                   title={`التسجيل الصوتي: ${lecture.title}`}
                   url={lecture.videoUrl}
                   storageKey={`lec_vid_audio_${lecture.id}`}
+                  onCompleted={() => onToggleCompleted(lecture.id, true)}
                 />
               ) : video.kind === 'telegram-embed' && video.src ? (
                 <div className="border border-[#E8DFC8] rounded-lg p-4 bg-[#FBF9F4] space-y-2">
@@ -366,53 +602,6 @@ export function LectureViewer({
                       allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                       allowFullScreen
                     />
-                  ) : video.kind === 'video' && video.src ? (
-                    <video
-                      ref={videoRef}
-                      src={video.src}
-                      controls
-                      playsInline
-                      onLoadedMetadata={(e) => {
-                        try {
-                          const raw = localStorage.getItem(videoPosKey);
-                          const saved = raw ? Number(raw) : 0;
-                          const dur = e.currentTarget.duration || 0;
-                          if (saved >= 3 && (dur <= 0 || saved < dur - 3)) {
-                            e.currentTarget.currentTime = saved;
-                          }
-                        } catch {
-                          // Ignore
-                        }
-                      }}
-                      onTimeUpdate={(e) => {
-                        const now = Date.now();
-                        if (now - lastVideoSaveRef.current >= 2000 && e.currentTarget.currentTime >= 2) {
-                          lastVideoSaveRef.current = now;
-                          try {
-                            localStorage.setItem(videoPosKey, String(Math.floor(e.currentTarget.currentTime)));
-                          } catch {
-                            // Ignore
-                          }
-                        }
-                      }}
-                      onPause={(e) => {
-                        if (e.currentTarget.currentTime >= 2) {
-                          try {
-                            localStorage.setItem(videoPosKey, String(Math.floor(e.currentTarget.currentTime)));
-                          } catch {
-                            // Ignore
-                          }
-                        }
-                      }}
-                      onEnded={() => {
-                        try {
-                          localStorage.removeItem(videoPosKey);
-                        } catch {
-                          // Ignore
-                        }
-                      }}
-                      className="w-full h-full"
-                    />
                   ) : video.src ? (
                     <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-white space-y-4">
                       <PlayCircle className="w-12 h-12 text-[#F3D37A]" />
@@ -422,7 +611,7 @@ export function LectureViewer({
                       <div className="flex flex-wrap items-center justify-center gap-3">
                         <button
                           type="button"
-                          onClick={() => setPdfPreview({ title: lecture.title, url: video.openUrl })}
+                          onClick={() => openPdfPreview({ title: lecture.title, url: video.openUrl })}
                           className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#C89020] text-[#082E23] text-sm font-semibold rounded-lg hover:bg-[#D9A22E] cursor-pointer"
                         >
                           <Eye className="w-4 h-4" />
@@ -454,6 +643,7 @@ export function LectureViewer({
                 title="التسجيل الصوتي للمحاضرة"
                 url={lecture.audioUrl}
                 storageKey={`lec_audio_${lecture.id}`}
+                onCompleted={() => onToggleCompleted(lecture.id, true)}
               />
             )}
           </div>
@@ -462,12 +652,32 @@ export function LectureViewer({
           <aside className="lg:col-span-4 p-6 sm:p-8 space-y-8 bg-[#FBF9F4]/80">
             {/* Materials Section */}
             <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-[#E8DFC8] pb-3">
-                <h2 className="text-lg font-bold text-[#082E23]">المرفقات العلمية</h2>
-                <span className="text-xs text-slate-500 tabular-nums">
-                  {lecture.materials.length} ملفات
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8DFC8] pb-3">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-lg font-bold text-[#082E23]">المرفقات العلمية</h2>
+                  <span className="text-xs text-slate-500 tabular-nums">
+                    ({lecture.materials.length})
+                  </span>
+                </div>
+
+                {(lecture.materials.length > 0 || hasAudio) && hasUnsavedMaterials && (
+                  <button
+                    type="button"
+                    disabled={savingAllMaterials}
+                    onClick={() => void handleSaveAllLectureMaterials()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-[#C89020]/60 bg-white text-[#082E23] text-[11px] font-semibold rounded-lg hover:bg-[#F5EFE0] disabled:opacity-60 cursor-pointer"
+                  >
+                    <CloudDownload className="w-3.5 h-3.5 text-[#0F5A45]" />
+                    <span>{savingAllMaterials ? 'جارٍ الحفظ...' : 'حفظ الكل بدون نت'}</span>
+                  </button>
+                )}
               </div>
+
+              {materialError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                  {materialError}
+                </p>
+              )}
 
               {lecture.materials.length === 0 ? (
                 <p className="text-sm text-slate-500">لا توجد مرفقات لهذه المحاضرة.</p>
@@ -488,6 +698,9 @@ export function LectureViewer({
                     }
 
                     const pdfInfo = getPdfUrlInfo(mat.url);
+                    const offlineRec: OfflineMediaRecord | null = getOfflineMediaRecord(mat.url);
+                    const isSavingThis = savingMaterialUrl === mat.url;
+
                     return (
                       <li key={`${mat.title}-${idx}`} className="py-3.5 first:pt-0 last:pb-0 space-y-2.5">
                         <div className="space-y-1 min-w-0">
@@ -495,19 +708,57 @@ export function LectureViewer({
                             <FileText className="w-4 h-4 shrink-0 text-[#C89020]" />
                             <span className="truncate">{mat.title}</span>
                           </div>
-                          <p className="text-xs text-slate-500">
-                            {getMaterialTypeLabel(mat.type)}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            <span>{getMaterialTypeLabel(mat.type)}</span>
+                            {offlineRec && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0F5A45]/10 text-[#0F5A45] text-[11px] font-semibold">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>
+                                  متاح بدون نت{' '}
+                                  {offlineRec.sizeBytes ? `(${formatBytesArabic(offlineRec.sizeBytes)})` : ''}
+                                </span>
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => setPdfPreview({ title: mat.title, url: mat.url })}
+                            onClick={() => openPdfPreview({ title: mat.title, url: mat.url })}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" />
                             <span>عرض داخل الموقع</span>
                           </button>
+
+                          {offlineRec ? (
+                            <button
+                              type="button"
+                              onClick={() => void removeOfflineMedia(mat.url)}
+                              title="حذف النسخة المحفوظة بدون نت"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#DDD2B5] bg-white text-slate-600 text-xs font-medium rounded-lg hover:bg-red-50 hover:text-red-700 hover:border-red-200 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>حذف المحفوظ</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isSavingThis}
+                              onClick={() =>
+                                void handleSaveSingleMaterial(
+                                  mat.url,
+                                  mat.title,
+                                  mat.type === 'pdf' ? 'pdf' : 'file'
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-3 py-1.5 border border-[#C89020]/60 bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] disabled:opacity-60 cursor-pointer"
+                            >
+                              <CloudDownload className="w-3.5 h-3.5 text-[#0F5A45]" />
+                              <span>{isSavingThis ? 'جارٍ الحفظ...' : 'حفظ بدون نت'}</span>
+                            </button>
+                          )}
+
                           <a
                             href={pdfInfo.downloadUrl}
                             download
@@ -602,7 +853,7 @@ export function LectureViewer({
           <PdfViewerModal
             title={pdfPreview.title}
             url={pdfPreview.url}
-            onClose={() => setPdfPreview(null)}
+            onClose={closePdfPreview}
           />
         </Suspense>
       )}

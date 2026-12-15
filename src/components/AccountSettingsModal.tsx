@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   EmailAuthProvider,
   reauthenticateWithCredential,
@@ -36,6 +36,16 @@ export function AccountSettingsModal({
   onAdminNameUpdated,
   onClose,
 }: AccountSettingsModalProps) {
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   const [fullName, setFullName] = useState(studentProfile?.fullName || user.displayName || '');
   const [currentAuthPassword, setCurrentAuthPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');

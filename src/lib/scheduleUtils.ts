@@ -142,6 +142,71 @@ export interface TelegramResolvedMedia {
 }
 
 const telegramClientCache = new Map<string, Promise<TelegramResolvedMedia | null>>();
+const TG_LOCAL_CACHE_KEY = 'zulfi_tg_resolved_cache_v1';
+const TG_LOCAL_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function readTelegramLocalCache(key: string): TelegramResolvedMedia | null {
+  try {
+    const raw = localStorage.getItem(TG_LOCAL_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<
+      string,
+      { expiresAt: number; payload: TelegramResolvedMedia }
+    >;
+    const entry = parsed[key];
+    if (!entry) return null;
+    // When offline, still allow returning expired cached resolution so saved offline media works
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return entry.payload;
+    }
+    if (entry.expiresAt > Date.now()) {
+      return entry.payload;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeTelegramLocalCache(key: string, payload: TelegramResolvedMedia): void {
+  try {
+    const raw = localStorage.getItem(TG_LOCAL_CACHE_KEY);
+    const parsed = raw
+      ? (JSON.parse(raw) as Record<string, { expiresAt: number; payload: TelegramResolvedMedia }>)
+      : {};
+    const keys = Object.keys(parsed);
+    if (keys.length >= 150) {
+      delete parsed[keys[0]];
+    }
+    parsed[key] = {
+      expiresAt: Date.now() + TG_LOCAL_CACHE_TTL_MS,
+      payload,
+    };
+    localStorage.setItem(TG_LOCAL_CACHE_KEY, JSON.stringify(parsed));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function formatTwoPartName(fullName: string): string {
+  const cleaned = fullName.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+  const words = cleaned.split(' ');
+  const compoundPrefixes = new Set(['عبد', 'أبو', 'ابو', 'أبي', 'ابي', 'أم', 'ام', 'ذي', 'ذو']);
+  const parts: string[] = [];
+  let i = 0;
+  while (i < words.length && parts.length < 2) {
+    const current = words[i];
+    if (compoundPrefixes.has(current) && i + 1 < words.length) {
+      parts.push(`${current} ${words[i + 1]}`);
+      i += 2;
+    } else {
+      parts.push(current);
+      i += 1;
+    }
+  }
+  return parts.join(' ');
+}
 
 export function getTelegramStreamProxyUrl(cdnUrl: string): string {
   return `/api/telegram/stream?url=${encodeURIComponent(cdnUrl)}`;
@@ -162,6 +227,13 @@ export function resolveTelegramMediaClient(
   if (!forceRefresh) {
     const existing = telegramClientCache.get(key);
     if (existing) return existing;
+
+    const localCached = readTelegramLocalCache(key);
+    if (localCached?.resolved) {
+      const p = Promise.resolve(localCached);
+      telegramClientCache.set(key, p);
+      return p;
+    }
   }
 
   const req = fetch(`/api/telegram/resolve?url=${encodeURIComponent(key)}`)
@@ -174,12 +246,14 @@ export function resolveTelegramMediaClient(
     .then((parsed) => {
       if (!parsed || !parsed.resolved) {
         telegramClientCache.delete(key);
+        return readTelegramLocalCache(key) || parsed;
       }
+      writeTelegramLocalCache(key, parsed);
       return parsed;
     })
     .catch(() => {
       telegramClientCache.delete(key);
-      return null;
+      return readTelegramLocalCache(key);
     });
 
   telegramClientCache.set(key, req);

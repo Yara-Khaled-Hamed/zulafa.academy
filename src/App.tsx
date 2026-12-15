@@ -1,7 +1,15 @@
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { deleteUser, onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth } from './lib/firebase';
 import { lazyWithRetry } from './lib/lazyWithRetry';
+import {
+  clearWorkspaceSnapshot,
+  getCompletedLectureIds,
+  loadWorkspaceSnapshot,
+  markLectureCompleted,
+  saveWorkspaceSnapshot,
+  subscribeLectureCompletionChanges,
+} from './lib/offlineMedia';
 import {
   createOrUpdateStudentProfile,
   getPreEnrolledStudent,
@@ -30,6 +38,7 @@ const loadAccountSettingsModal = () =>
 const StudentDashboard = lazyWithRetry(loadStudentDashboard);
 const AdminConsole = lazyWithRetry(loadAdminConsole);
 const AccountSettingsModal = lazyWithRetry(loadAccountSettingsModal);
+
 import type {
   Cohort,
   Lecture,
@@ -38,6 +47,38 @@ import type {
   QuizSubmission,
   StudentProfile,
 } from './types/academy';
+
+interface ZulfiNavState {
+  zulfiNav: true;
+  depth: number;
+  loginViewOpen: boolean;
+  activeSection: ActiveSection;
+  subject: string | null;
+  lectureId: string | null;
+  quizId: string | null;
+  accountModalOpen: boolean;
+}
+
+const INITIAL_NAV_STATE: ZulfiNavState = {
+  zulfiNav: true,
+  depth: 0,
+  loginViewOpen: false,
+  activeSection: 'lectures',
+  subject: null,
+  lectureId: null,
+  quizId: null,
+  accountModalOpen: false,
+};
+
+function buildNavHash(state: ZulfiNavState): string {
+  if (state.accountModalOpen) return '#/account';
+  if (state.loginViewOpen) return '#/login';
+  if (state.quizId) return `#/quiz/${encodeURIComponent(state.quizId)}`;
+  if (state.lectureId) return `#/lecture/${encodeURIComponent(state.lectureId)}`;
+  if (state.subject) return `#/subject/${encodeURIComponent(state.subject)}`;
+  if (state.activeSection !== 'lectures') return `#/${state.activeSection}`;
+  return '#/';
+}
 
 function ZulfiAcademyApp() {
   const [authReady, setAuthReady] = useState(false);
@@ -52,16 +93,153 @@ function ZulfiAcademyApp() {
   const [studentProfile, setStudentProfile] = useState<StudentProfile | null>(null);
   const [preEnrolled, setPreEnrolled] = useState<PreEnrolledStudent | null>(null);
   const [pinUnlocked, setPinUnlocked] = useState(false);
-  const [accountModalOpen, setAccountModalOpen] = useState(false);
 
   const [lectures, setLectures] = useState<Lecture[]>([]);
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
   const [submissions, setSubmissions] = useState<QuizSubmission[]>([]);
+  const [completedLectureIds, setCompletedLectureIds] = useState<Set<string>>(() => new Set());
   const [dataLoading, setDataLoading] = useState(false);
-  const [activeSection, setActiveSection] = useState<ActiveSection>('lectures');
-  const [navTick, setNavTick] = useState(0);
-  const [loginViewOpen, setLoginViewOpen] = useState(false);
   const [externalAuthError, setExternalAuthError] = useState('');
+
+  const [navState, setNavState] = useState<ZulfiNavState>(INITIAL_NAV_STATE);
+  const navStateRef = useRef<ZulfiNavState>(INITIAL_NAV_STATE);
+  const hydratedUidRef = useRef<string | null>(null);
+  const submissionsRef = useRef<QuizSubmission[]>([]);
+  submissionsRef.current = submissions;
+
+  const replaceNavState = useCallback(
+    (updater: (prev: ZulfiNavState) => Partial<ZulfiNavState>) => {
+      const prev = navStateRef.current;
+      const next: ZulfiNavState = {
+        ...prev,
+        ...updater(prev),
+        zulfiNav: true,
+      };
+      navStateRef.current = next;
+      setNavState(next);
+      try {
+        window.history.replaceState(next, '', buildNavHash(next));
+      } catch {
+        // Ignore history restrictions
+      }
+    },
+    []
+  );
+
+  const pushNavState = useCallback(
+    (updater: (prev: ZulfiNavState) => Partial<ZulfiNavState>) => {
+      const prev = navStateRef.current;
+      const next: ZulfiNavState = {
+        ...prev,
+        ...updater(prev),
+        zulfiNav: true,
+      };
+      if (
+        next.loginViewOpen === prev.loginViewOpen &&
+        next.activeSection === prev.activeSection &&
+        next.subject === prev.subject &&
+        next.lectureId === prev.lectureId &&
+        next.quizId === prev.quizId &&
+        next.accountModalOpen === prev.accountModalOpen
+      ) {
+        return;
+      }
+      next.depth = prev.depth + 1;
+      navStateRef.current = next;
+      setNavState(next);
+      try {
+        window.history.pushState(next, '', buildNavHash(next));
+      } catch {
+        // Ignore history restrictions
+      }
+    },
+    []
+  );
+
+  const goBackNav = useCallback(
+    (fallbackUpdater?: (prev: ZulfiNavState) => Partial<ZulfiNavState>) => {
+      if (navStateRef.current.depth > 0) {
+        window.history.back();
+        return;
+      }
+      if (fallbackUpdater) {
+        replaceNavState(fallbackUpdater);
+      }
+    },
+    [replaceNavState]
+  );
+
+  useEffect(() => {
+    try {
+      const existing = window.history.state as Partial<ZulfiNavState> | null;
+      if (existing && existing.zulfiNav) {
+        const restored: ZulfiNavState = {
+          zulfiNav: true,
+          depth: typeof existing.depth === 'number' ? existing.depth : 0,
+          loginViewOpen: Boolean(existing.loginViewOpen),
+          activeSection: existing.activeSection || 'lectures',
+          subject: existing.subject ?? null,
+          lectureId: existing.lectureId ?? null,
+          quizId: existing.quizId ?? null,
+          accountModalOpen: Boolean(existing.accountModalOpen),
+        };
+        navStateRef.current = restored;
+        setNavState(restored);
+      } else {
+        window.history.replaceState(INITIAL_NAV_STATE, '', buildNavHash(INITIAL_NAV_STATE));
+      }
+    } catch {
+      // Ignore history errors
+    }
+
+    const handlePopState = (event: PopStateEvent) => {
+      const st = event.state as Partial<ZulfiNavState> | null;
+      if (st && st.zulfiNav) {
+        const restored: ZulfiNavState = {
+          zulfiNav: true,
+          depth: typeof st.depth === 'number' ? st.depth : 0,
+          loginViewOpen: Boolean(st.loginViewOpen),
+          activeSection: st.activeSection || 'lectures',
+          subject: st.subject ?? null,
+          lectureId: st.lectureId ?? null,
+          quizId: st.quizId ?? null,
+          accountModalOpen: Boolean(st.accountModalOpen),
+        };
+        navStateRef.current = restored;
+        setNavState(restored);
+      } else {
+        const rootState: ZulfiNavState = {
+          ...INITIAL_NAV_STATE,
+          activeSection: navStateRef.current.activeSection,
+        };
+        navStateRef.current = rootState;
+        setNavState(rootState);
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      setCompletedLectureIds(new Set());
+      return;
+    }
+    setCompletedLectureIds(getCompletedLectureIds(user.uid));
+    return subscribeLectureCompletionChanges(() => {
+      setCompletedLectureIds(getCompletedLectureIds(user.uid));
+    });
+  }, [user?.uid]);
+
+  const handleToggleLectureCompleted = useCallback(
+    (lectureId: string, completed: boolean) => {
+      if (!user?.uid) return;
+      markLectureCompleted(user.uid, lectureId, completed);
+      setCompletedLectureIds(getCompletedLectureIds(user.uid));
+    },
+    [user?.uid]
+  );
 
   const loadWorkspaceData = useCallback(
     async (
@@ -93,6 +271,7 @@ function ZulfiAcademyApp() {
         );
 
         let firestorePermissionError = false;
+        let profileOfflineError = false;
         const capturePermErr = (err: unknown) => {
           const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
           const code = ((err as { code?: string })?.code || '').toLowerCase();
@@ -103,6 +282,12 @@ function ZulfiAcademyApp() {
             msg.includes('permission_denied')
           ) {
             firestorePermissionError = true;
+          } else if (
+            code.includes('unavailable') ||
+            msg.includes('offline') ||
+            msg.includes('network')
+          ) {
+            profileOfflineError = true;
           }
         };
 
@@ -114,6 +299,16 @@ function ZulfiAcademyApp() {
             return null;
           }),
         ]);
+
+        // If client is offline and we already hydrated from local workspace snapshot, preserve cached data
+        if (
+          !initialProfile &&
+          !adminCtx.isAdmin &&
+          (profileOfflineError || !navigator.onLine) &&
+          hydratedUidRef.current === currentUser.uid
+        ) {
+          return;
+        }
 
         const adminFlag = adminCtx.isAdmin;
         const adminHash = adminCtx.passwordHash;
@@ -134,7 +329,9 @@ function ZulfiAcademyApp() {
 
         if (adminFlag || (!profile && currentUser.email)) {
           const [fetchedCohorts, fetchedPre] = await Promise.all([
-            adminFlag ? listCohorts(true).catch(() => [] as Cohort[]) : Promise.resolve([] as Cohort[]),
+            adminFlag
+              ? listCohorts(true).catch(() => [] as Cohort[])
+              : Promise.resolve([] as Cohort[]),
             !profile && currentUser.email
               ? getPreEnrolledStudent(currentUser.email).catch((err) => {
                   capturePermErr(err);
@@ -153,7 +350,7 @@ function ZulfiAcademyApp() {
           sessionStorage.removeItem('zulfi_verified_initial_pw');
           setExternalAuthError(permErrorMessage);
           if (isPendingFirstSignup) {
-            setLoginViewOpen(true);
+            replaceNavState(() => ({ loginViewOpen: true }));
             await deleteUser(currentUser).catch(() => signOut(auth));
             return;
           }
@@ -165,7 +362,7 @@ function ZulfiAcademyApp() {
             if (adminHash && pendingHash !== adminHash) {
               sessionStorage.removeItem('zulfi_verified_initial_pw');
               setExternalAuthError('كلمة المرور غير صحيحة لهذا البريد.');
-              setLoginViewOpen(true);
+              replaceNavState(() => ({ loginViewOpen: true }));
               await deleteUser(currentUser).catch(() => signOut(auth));
               return;
             }
@@ -177,14 +374,14 @@ function ZulfiAcademyApp() {
                   ? permErrorMessage
                   : 'هذا البريد غير مسجل في قوائم الأكاديمية. يُرجى مراجعة إدارة الأكاديمية أو مشرف الدفعة.'
               );
-              setLoginViewOpen(true);
+              replaceNavState(() => ({ loginViewOpen: true }));
               await deleteUser(currentUser).catch(() => signOut(auth));
               return;
             }
             if (pendingHash !== pre.defaultPinHash) {
               sessionStorage.removeItem('zulfi_verified_initial_pw');
               setExternalAuthError('كلمة المرور غير مطابقة لكلمة المرور المسجلة لهذا البريد.');
-              setLoginViewOpen(true);
+              replaceNavState(() => ({ loginViewOpen: true }));
               await deleteUser(currentUser).catch(() => signOut(auth));
               return;
             }
@@ -239,17 +436,40 @@ function ZulfiAcademyApp() {
           }
           setPinUnlocked(verifiedSession);
 
-          const [lecList, quizList, subList] = await Promise.all([
-            listLecturesForCohort(profile.cohortId, false).catch(() => [] as Lecture[]),
-            listQuizzesForCohort(profile.cohortId, false).catch(() => [] as Quiz[]),
-            listSubmissionsForStudent(currentUser.uid).catch(() => [] as QuizSubmission[]),
+          const [lecRes, quizRes, subRes] = await Promise.allSettled([
+            listLecturesForCohort(profile.cohortId, false),
+            listQuizzesForCohort(profile.cohortId, false),
+            listSubmissionsForStudent(currentUser.uid),
           ]);
-          setLectures(lecList);
-          setQuizzes(quizList);
-          setSubmissions(subList);
+
+          if (lecRes.status === 'fulfilled') setLectures(lecRes.value);
+          if (quizRes.status === 'fulfilled') setQuizzes(quizRes.value);
+          if (subRes.status === 'fulfilled') setSubmissions(subRes.value);
+
+          if (
+            lecRes.status === 'fulfilled' &&
+            quizRes.status === 'fulfilled' &&
+            verifiedSession &&
+            (!adminFlag || adminSession)
+          ) {
+            saveWorkspaceSnapshot(currentUser.uid, {
+              studentProfile: profile,
+              lectures: lecRes.value,
+              quizzes: quizRes.value,
+              submissions: subRes.status === 'fulfilled' ? subRes.value : submissionsRef.current,
+              isAdmin: adminFlag,
+              adminName: adminCtx.adminName,
+            });
+            hydratedUidRef.current = currentUser.uid;
+          }
 
           if (!silent && adminSession && !verifiedSession) {
-            setActiveSection('admin');
+            replaceNavState(() => ({
+              activeSection: 'admin',
+              subject: null,
+              lectureId: null,
+              quizId: null,
+            }));
           }
         } else {
           setPinUnlocked(false);
@@ -262,22 +482,44 @@ function ZulfiAcademyApp() {
                 preferredSupervisorCohortId) ||
               activeCohorts[0].id;
             setSupervisorCohortId(targetCohortId);
-            const [lecList, quizList] = await Promise.all([
-              listLecturesForCohort(targetCohortId, false).catch(() => [] as Lecture[]),
-              listQuizzesForCohort(targetCohortId, false).catch(() => [] as Quiz[]),
+            const [lecRes, quizRes] = await Promise.allSettled([
+              listLecturesForCohort(targetCohortId, false),
+              listQuizzesForCohort(targetCohortId, false),
             ]);
-            setLectures(lecList);
-            setQuizzes(quizList);
+            if (lecRes.status === 'fulfilled') setLectures(lecRes.value);
+            if (quizRes.status === 'fulfilled') setQuizzes(quizRes.value);
             setSubmissions([]);
+
+            if (lecRes.status === 'fulfilled' && quizRes.status === 'fulfilled') {
+              saveWorkspaceSnapshot(currentUser.uid, {
+                studentProfile: null,
+                lectures: lecRes.value,
+                quizzes: quizRes.value,
+                submissions: [],
+                isAdmin: true,
+                adminName: adminCtx.adminName,
+              });
+              hydratedUidRef.current = currentUser.uid;
+            }
+
             if (!silent) {
-              setActiveSection((prev) => (prev === 'lectures' ? 'admin' : prev));
+              replaceNavState((prev) => ({
+                activeSection: prev.activeSection === 'lectures' ? 'admin' : prev.activeSection,
+              }));
             }
           } else {
-            setLectures([]);
-            setQuizzes([]);
-            setSubmissions([]);
+            if (hydratedUidRef.current !== currentUser.uid) {
+              setLectures([]);
+              setQuizzes([]);
+              setSubmissions([]);
+            }
             if (!silent && adminSession) {
-              setActiveSection('admin');
+              replaceNavState(() => ({
+                activeSection: 'admin',
+                subject: null,
+                lectureId: null,
+                quizId: null,
+              }));
             }
           }
         }
@@ -287,17 +529,58 @@ function ZulfiAcademyApp() {
         }
       }
     },
-    []
+    [replaceNavState]
   );
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       if (nextUser) {
-        setDataLoading(true);
         setUser(nextUser);
-        setLoginViewOpen(false);
-        // Preload portal code in parallel with Firestore queries
+        replaceNavState((prev) => (prev.loginViewOpen ? { loginViewOpen: false } : {}));
+        // Preload portal code in parallel with Firestore / snapshot hydration
         void loadStudentDashboard();
+
+        const signedInWithPassword = nextUser.providerData.some(
+          (p) => p.providerId === 'password'
+        );
+        const snapshot = loadWorkspaceSnapshot(nextUser.uid);
+        const canHydrateStudent = Boolean(
+          snapshot?.studentProfile &&
+            !snapshot.studentProfile.mustChangePassword &&
+            (signedInWithPassword ||
+              sessionStorage.getItem(`zulfi_pin_verified_${nextUser.uid}`) === '1' ||
+              !navigator.onLine)
+        );
+        const canHydrateAdmin = Boolean(
+          snapshot?.isAdmin &&
+            (signedInWithPassword ||
+              sessionStorage.getItem(`zulfi_admin_unlocked_${nextUser.uid}`) === '1' ||
+              !navigator.onLine)
+        );
+
+        if (snapshot && (canHydrateStudent || canHydrateAdmin)) {
+          hydratedUidRef.current = nextUser.uid;
+          setIsAdmin(snapshot.isAdmin);
+          setAdminName(snapshot.adminName);
+          setAdminUnlocked(canHydrateAdmin);
+          setStudentProfile(snapshot.studentProfile);
+          setPinUnlocked(canHydrateStudent);
+          setLectures(snapshot.lectures);
+          setQuizzes(snapshot.quizzes);
+          setSubmissions(snapshot.submissions);
+          setDataLoading(false);
+          setAuthReady(true);
+
+          if (snapshot.isAdmin) {
+            void loadAdminConsole();
+          }
+
+          // Background refresh without blocking the UI
+          void loadWorkspaceData(nextUser, { silent: true });
+          return;
+        }
+
+        setDataLoading(true);
         try {
           await loadWorkspaceData(nextUser);
         } catch {
@@ -306,6 +589,7 @@ function ZulfiAcademyApp() {
           setAuthReady(true);
         }
       } else {
+        hydratedUidRef.current = null;
         setUser(null);
         setIsAdmin(false);
         setAdminUnlocked(false);
@@ -322,7 +606,7 @@ function ZulfiAcademyApp() {
       }
     });
     return unsubscribe;
-  }, [loadWorkspaceData]);
+  }, [loadWorkspaceData, replaceNavState]);
 
   const handleSupervisorSelectCohort = async (nextCohortId: string) => {
     setSupervisorCohortId(nextCohortId);
@@ -358,18 +642,18 @@ function ZulfiAcademyApp() {
       sessionStorage.removeItem(`zulfi_pin_verified_${user.uid}`);
       sessionStorage.removeItem(`zulfi_admin_unlocked_${user.uid}`);
       sessionStorage.removeItem('zulfi_verified_initial_pw');
+      clearWorkspaceSnapshot(user.uid);
+      hydratedUidRef.current = null;
       setAdminUnlocked(false);
       setAdminPasswordHash(null);
       setAdminName(null);
       setPreEnrolled(null);
-      setAccountModalOpen(false);
       setExternalAuthError('');
       await signOut(auth);
-      setActiveSection('lectures');
-      setLoginViewOpen(false);
+      replaceNavState(() => INITIAL_NAV_STATE);
     } else {
       setExternalAuthError('');
-      setLoginViewOpen(true);
+      pushNavState(() => ({ loginViewOpen: true }));
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
@@ -380,8 +664,7 @@ function ZulfiAcademyApp() {
   );
   // Supervisors who unlocked admin gate can access both AdminConsole and StudentDashboard seamlessly
   const canViewPortal =
-    isVerifiedUser &&
-    (isAdmin ? adminUnlocked : studentReady);
+    isVerifiedUser && (isAdmin ? adminUnlocked : studentReady);
 
   const selectedSupervisorCohort =
     cohorts.find((c) => c.id === supervisorCohortId) || cohorts[0] || null;
@@ -408,16 +691,22 @@ function ZulfiAcademyApp() {
         isAdmin={isAdmin}
         adminUnlocked={adminUnlocked}
         hasProfile={studentReady}
-        activeSection={activeSection}
+        activeSection={navState.activeSection}
         onNavigate={(section) => {
           if (user) {
-            setActiveSection(section);
-            setNavTick((t) => t + 1);
-          } else {
-            setLoginViewOpen(false);
+            pushNavState(() => ({
+              activeSection: section,
+              subject: null,
+              lectureId: null,
+              quizId: null,
+              accountModalOpen: false,
+            }));
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          } else if (navState.loginViewOpen) {
+            goBackNav(() => ({ loginViewOpen: false }));
           }
         }}
-        onOpenAccount={() => setAccountModalOpen(true)}
+        onOpenAccount={() => pushNavState(() => ({ accountModalOpen: true }))}
         onAuthAction={handleAuthAction}
       />
 
@@ -436,10 +725,17 @@ function ZulfiAcademyApp() {
             adminPasswordHash={adminPasswordHash}
             adminName={adminName}
             preEnrolled={preEnrolled}
-            loginViewOpen={loginViewOpen}
+            loginViewOpen={navState.loginViewOpen}
             externalError={externalAuthError}
             onClearExternalError={() => setExternalAuthError('')}
-            onSetLoginView={setLoginViewOpen}
+            onSetLoginView={(open) => {
+              if (open) {
+                pushNavState(() => ({ loginViewOpen: true }));
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              } else {
+                goBackNav(() => ({ loginViewOpen: false }));
+              }
+            }}
             onPinUnlocked={() => setPinUnlocked(true)}
             onProfileSaved={async (profile) => {
               setStudentProfile(profile);
@@ -450,14 +746,19 @@ function ZulfiAcademyApp() {
             onAdminUnlocked={async (newHash) => {
               if (newHash) setAdminPasswordHash(newHash);
               setAdminUnlocked(true);
-              setActiveSection('admin');
+              replaceNavState(() => ({
+                activeSection: 'admin',
+                subject: null,
+                lectureId: null,
+                quizId: null,
+              }));
               if (user) {
                 await loadWorkspaceData(user);
               }
             }}
             onSignOut={handleAuthAction}
           />
-        ) : activeSection === 'admin' && isAdmin && adminUnlocked ? (
+        ) : navState.activeSection === 'admin' && isAdmin && adminUnlocked ? (
           <Suspense
             fallback={
               <div className="max-w-7xl mx-auto px-4 sm:px-8 py-20 text-center text-sm text-slate-600">
@@ -489,14 +790,74 @@ function ZulfiAcademyApp() {
               lectures={lectures}
               quizzes={quizzes}
               submissions={submissions}
-              activeSection={activeSection === 'admin' ? 'lectures' : activeSection}
-              navTick={navTick}
+              activeSection={
+                navState.activeSection === 'admin' ? 'lectures' : navState.activeSection
+              }
+              selectedSubjectPage={navState.subject}
+              selectedLectureId={navState.lectureId}
+              selectedQuizId={navState.quizId}
+              completedLectureIds={completedLectureIds}
+              onToggleLectureCompleted={handleToggleLectureCompleted}
+              onSelectSubjectPage={(subj) => {
+                pushNavState(() => ({
+                  activeSection: 'lectures',
+                  subject: subj,
+                  lectureId: null,
+                  quizId: null,
+                }));
+                window.scrollTo({ top: 0, behavior: 'auto' });
+              }}
+              onSelectLectureId={(lecId) => {
+                pushNavState(() => ({
+                  lectureId: lecId,
+                  quizId: null,
+                }));
+                window.scrollTo({ top: 0, behavior: 'auto' });
+              }}
+              onSelectQuizId={(qId) => {
+                pushNavState(() => ({
+                  quizId: qId,
+                }));
+                window.scrollTo({ top: 0, behavior: 'auto' });
+              }}
+              onOpenQuizFromLecture={(qId) => {
+                pushNavState(() => ({
+                  quizId: qId,
+                }));
+                window.scrollTo({ top: 0, behavior: 'auto' });
+              }}
+              onBack={() =>
+                goBackNav((prev) => {
+                  if (prev.quizId) return { quizId: null };
+                  if (prev.lectureId) return { lectureId: null };
+                  if (prev.subject) return { subject: null };
+                  if (prev.activeSection !== 'lectures') return { activeSection: 'lectures' };
+                  return {};
+                })
+              }
               onNavigate={(sec) => {
-                setActiveSection(sec);
-                setNavTick((t) => t + 1);
+                pushNavState(() => ({
+                  activeSection: sec,
+                  subject: null,
+                  lectureId: null,
+                  quizId: null,
+                }));
               }}
               onSubmissionAdded={(sub) =>
-                setSubmissions((prev) => [...prev.filter((p) => p.id !== sub.id), sub])
+                setSubmissions((prev) => {
+                  const next = [...prev.filter((p) => p.id !== sub.id), sub];
+                  if (user?.uid && hydratedUidRef.current === user.uid) {
+                    saveWorkspaceSnapshot(user.uid, {
+                      studentProfile,
+                      lectures,
+                      quizzes,
+                      submissions: next,
+                      isAdmin,
+                      adminName,
+                    });
+                  }
+                  return next;
+                })
               }
               supervisorCohortMode={
                 isAdmin && adminUnlocked && !studentProfile
@@ -513,7 +874,7 @@ function ZulfiAcademyApp() {
         ) : null}
       </div>
 
-      {accountModalOpen && user && (
+      {navState.accountModalOpen && user && (
         <Suspense fallback={null}>
           <AccountSettingsModal
             user={user}
@@ -524,7 +885,7 @@ function ZulfiAcademyApp() {
             onProfileUpdated={(updated) => setStudentProfile(updated)}
             onAdminPasswordUpdated={(newHash) => setAdminPasswordHash(newHash)}
             onAdminNameUpdated={(nextName) => setAdminName(nextName)}
-            onClose={() => setAccountModalOpen(false)}
+            onClose={() => goBackNav(() => ({ accountModalOpen: false }))}
           />
         </Suspense>
       )}
