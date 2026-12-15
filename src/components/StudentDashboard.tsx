@@ -843,7 +843,7 @@ export function StudentDashboard({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDD2B5] bg-white hover:bg-[#F5EFE0] text-xs font-semibold text-[#0F5A45] transition-colors cursor-pointer shrink-0"
               >
                 <Clock className="w-3.5 h-3.5 text-[#C89020]" />
-                <span>الجدول الأسبوعي</span>
+                <span>جدول المحاضرات</span>
               </button>
             </div>
 
@@ -1172,13 +1172,17 @@ export function StudentDashboard({
         </section>
       )}
 
-      {/* Weekly Schedule Modal (keeps main screen clean and uncluttered) */}
+      {/* Weekly Schedule Modal (section-specific: lectures only or quizzes only) */}
       {showWeeklySchedule && (
         <div
           className="fixed inset-0 z-50 bg-[#082E23]/60 backdrop-blur-xs flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="الجدول الأسبوعي للمستوى التمهيدي"
+          aria-label={
+            activeSection === 'quizzes'
+              ? 'جدول اختبارات المستوى التمهيدي'
+              : 'جدول محاضرات المستوى التمهيدي'
+          }
           onClick={closeWeeklyScheduleModal}
         >
           <div
@@ -1190,7 +1194,9 @@ export function StudentDashboard({
                 <Clock className="w-5 h-5 text-[#C89020] shrink-0" />
                 <div>
                   <h2 className="text-lg font-bold text-[#082E23]">
-                    الجدول الأسبوعي للمستوى التمهيدي
+                    {activeSection === 'quizzes'
+                      ? 'جدول اختبارات المستوى التمهيدي'
+                      : 'جدول محاضرات المستوى التمهيدي'}
                   </h2>
                   <p className="text-xs text-slate-500">{ACADEMY_INFO.broadcastTime}</p>
                 </div>
@@ -1205,55 +1211,57 @@ export function StudentDashboard({
               </button>
             </div>
 
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-[#0F5A45]">جدول المحاضرات</h3>
-                <span className="text-xs font-medium text-[#9E6B0D]">
-                  {ACADEMY_INFO.lecturesBroadcastNote}
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {INTRO_LECTURES_SCHEDULE.map((item) => (
-                  <div
-                    key={item.day}
-                    className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-4 py-2.5 flex items-center justify-between gap-2"
-                  >
-                    <span className="text-xs font-bold text-[#082E23]">{item.day}</span>
-                    <span className="text-xs font-semibold text-[#0F5A45]">{item.subject}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-3 pt-2 border-t border-[#EFE8D5]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-[#9E6B0D]">جدول الاختبارات الدورية</h3>
-                <span className="text-xs font-medium text-[#9E6B0D]">
-                  {ACADEMY_INFO.quizzesBroadcastNote}
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                {INTRO_QUIZZES_SCHEDULE.map((item) => (
-                  <div
-                    key={item.day}
-                    className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-2"
-                  >
-                    <span className="text-xs font-bold text-[#082E23]">{item.day}</span>
-                    <span className="text-xs font-semibold text-[#9E6B0D]">{item.subject}</span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="bg-[#FFFDF8] border border-[#C89020]/50 rounded-lg p-3.5 space-y-1.5">
-                <div className="flex items-center gap-2 text-xs font-bold text-[#9E6B0D]">
-                  <Bell className="w-4 h-4 shrink-0" />
-                  <span>{ACADEMY_INFO.combinedExamTitle}:</span>
+            {activeSection === 'quizzes' ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-bold text-[#0F5A45]">{ACADEMY_INFO.openingPhrase}</p>
+                  <span className="text-xs font-medium text-[#9E6B0D]">
+                    {ACADEMY_INFO.quizzesBroadcastNote}
+                  </span>
                 </div>
-                <p className="text-xs text-[#082E23] leading-relaxed">
-                  {ACADEMY_INFO.combinedExamNote}
-                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {INTRO_QUIZZES_SCHEDULE.map((item) => (
+                    <div
+                      key={item.day}
+                      className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-2"
+                    >
+                      <span className="text-xs font-bold text-[#082E23]">{item.day}</span>
+                      <span className="text-xs font-semibold text-[#9E6B0D]">{item.subject}</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="bg-[#FFFDF8] border border-[#C89020]/50 rounded-lg p-3.5 space-y-1.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#9E6B0D]">
+                    <Bell className="w-4 h-4 shrink-0" />
+                    <span>{ACADEMY_INFO.combinedExamTitle}:</span>
+                  </div>
+                  <p className="text-xs text-[#082E23] leading-relaxed">
+                    {ACADEMY_INFO.combinedExamNote}
+                  </p>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-bold text-[#0F5A45]">{ACADEMY_INFO.openingPhrase}</p>
+                  <span className="text-xs font-medium text-[#9E6B0D]">
+                    {ACADEMY_INFO.lecturesBroadcastNote}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {INTRO_LECTURES_SCHEDULE.map((item) => (
+                    <div
+                      key={item.day}
+                      className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-4 py-2.5 flex items-center justify-between gap-2"
+                    >
+                      <span className="text-xs font-bold text-[#082E23]">{item.day}</span>
+                      <span className="text-xs font-semibold text-[#0F5A45]">{item.subject}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="pt-3 border-t border-[#EFE8D5] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 leading-relaxed">
               <p>
