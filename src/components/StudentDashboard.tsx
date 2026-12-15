@@ -796,16 +796,23 @@ export function StudentDashboard({
             <button
               type="button"
               onClick={() => setShowWeeklySchedule((prev) => !prev)}
-              className="w-full px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
+              className="w-full px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
             >
-              <div className="flex items-center gap-2.5">
-                <Clock className="w-4 h-4 text-[#C89020] shrink-0" />
-                <span className="text-xs sm:text-sm font-bold text-[#082E23]">
-                  جدوَل محاضرات المستوى التمهيدي ({ACADEMY_INFO.broadcastTime})
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-lg bg-[#F5EFE0] border border-[#E8DFC8] flex items-center justify-center shrink-0">
+                  <Clock className="w-4 h-4 text-[#9E6B0D]" />
                 </span>
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm font-bold text-[#082E23] truncate">
+                    جدول محاضرات المستوى التمهيدي
+                  </p>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    موعد النشر: {ACADEMY_INFO.broadcastTime}
+                  </p>
+                </div>
               </div>
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0F5A45]">
-                <span>{showWeeklySchedule ? 'إخفاء الجدول' : 'عرض جدول المحاضرات'}</span>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F5A45] shrink-0 whitespace-nowrap">
+                <span>{showWeeklySchedule ? 'إخفاء' : 'عرض الجدول'}</span>
                 {showWeeklySchedule ? (
                   <ChevronUp className="w-4 h-4" />
                 ) : (
@@ -815,7 +822,7 @@ export function StudentDashboard({
             </button>
 
             {showWeeklySchedule && (
-              <div className="border-t border-[#E8DFC8] p-5 sm:p-6 bg-[#FBF9F4] space-y-4">
+              <div className="border-t border-[#E8DFC8] p-4 sm:p-6 bg-[#FBF9F4] space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm font-bold text-[#0F5A45]">{ACADEMY_INFO.openingPhrase}</p>
                   <span className="text-xs font-medium text-[#9E6B0D]">
@@ -823,11 +830,11 @@ export function StudentDashboard({
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
                   {INTRO_LECTURES_SCHEDULE.map((item) => (
                     <div
                       key={item.day}
-                      className="bg-white border border-[#E8DFC8] rounded-lg px-4 py-3 flex items-center justify-between gap-2"
+                      className="bg-white border border-[#E8DFC8] rounded-lg px-3 py-2.5 sm:px-4 sm:py-3 flex items-center justify-between gap-2"
                     >
                       <span className="text-xs font-bold text-[#082E23]">{item.day}</span>
                       <span className="text-xs font-semibold text-[#0F5A45]">{item.subject}</span>
@@ -852,18 +859,16 @@ export function StudentDashboard({
             )}
           </div>
 
-          {/* Subjects Directory — Click any subject to open its dedicated detail page */}
+          {/* Subjects Directory — Compact 2x2 on mobile, 4-col on desktop */}
           <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-lg font-bold text-[#082E23]">
-                المواد الدراسية
-              </h2>
+            <div className="flex flex-wrap items-baseline justify-between gap-1.5">
+              <h2 className="text-lg font-bold text-[#082E23]">المواد الدراسية</h2>
               <p className="text-xs text-slate-500">
-                اختر أي مادة للانتقال إلى صفحتها الخاصة وعرض تفاصيلها وكافة محاضراتها
+                اختر المادة لعرض كافة محاضراتها وملخصاتها
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
               {quickJumpSubjects.map((subj) => {
                 const counts = subjectCountsMap.get(subj) || { released: 0, thisWeek: 0 };
                 const info = getSubjectDetailInfo(subj);
@@ -872,27 +877,29 @@ export function StudentDashboard({
                     key={subj}
                     type="button"
                     onClick={() => onSelectSubjectPage(subj)}
-                    className="group text-right rounded-xl border border-[#E8DFC8] bg-white hover:border-[#0F5A45] hover:bg-[#FFFDF8] p-4 transition-colors cursor-pointer flex flex-col justify-between gap-3"
+                    className="group text-right rounded-xl border border-[#E8DFC8] bg-white hover:border-[#0F5A45] hover:bg-[#FFFDF8] p-3.5 sm:p-4 transition-colors cursor-pointer flex flex-col justify-between gap-2.5 min-h-[108px]"
                   >
-                    <div className="space-y-1.5">
+                    <div className="space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-base font-bold text-[#082E23] group-hover:text-[#0F5A45]">
+                        <span className="text-sm sm:text-base font-bold text-[#082E23] group-hover:text-[#0F5A45] truncate">
                           {subj}
                         </span>
-                        <BookOpen className="w-4 h-4 text-[#C89020] shrink-0" />
+                        <span className="w-7 h-7 rounded-lg bg-[#FBF9F4] border border-[#EFE8D5] flex items-center justify-center text-[#0F5A45] group-hover:bg-[#0F5A45] group-hover:border-[#0F5A45] group-hover:text-white transition-colors shrink-0">
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                        </span>
                       </div>
                       <p className="text-[11px] text-slate-500 line-clamp-1">{info.subtitle}</p>
                     </div>
 
-                    <div className="pt-2.5 border-t border-[#EFE8D5] flex items-center justify-between gap-2 text-xs">
-                      <span className="text-slate-600 tabular-nums">
-                        هذا الأسبوع: <strong className="text-[#0F5A45]">{counts.thisWeek}</strong> · الكل:{' '}
-                        {counts.released}
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-[#0F5A45] font-semibold shrink-0">
-                        <span>عرض المادة</span>
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                      </span>
+                    <div className="pt-2 border-t border-[#EFE8D5] flex items-center justify-between gap-1.5 text-[11px] tabular-nums">
+                      <span className="text-slate-500">{counts.released} محاضرات</span>
+                      {counts.thisWeek > 0 ? (
+                        <span className="text-[#0F5A45] font-semibold">
+                          جديد: {counts.thisWeek}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">عرض الكل</span>
+                      )}
                     </div>
                   </button>
                 );
@@ -986,16 +993,23 @@ export function StudentDashboard({
             <button
               type="button"
               onClick={() => setShowWeeklySchedule((prev) => !prev)}
-              className="w-full px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
+              className="w-full px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
             >
-              <div className="flex items-center gap-2.5">
-                <Clock className="w-4 h-4 text-[#C89020] shrink-0" />
-                <span className="text-xs sm:text-sm font-bold text-[#082E23]">
-                  جدوَل اختبارات المستوى التمهيدي ({ACADEMY_INFO.broadcastTime})
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-lg bg-[#F5EFE0] border border-[#E8DFC8] flex items-center justify-center shrink-0">
+                  <Clock className="w-4 h-4 text-[#9E6B0D]" />
                 </span>
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm font-bold text-[#082E23] truncate">
+                    جدول اختبارات المستوى التمهيدي
+                  </p>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    موعد الفتح: {ACADEMY_INFO.broadcastTime}
+                  </p>
+                </div>
               </div>
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0F5A45]">
-                <span>{showWeeklySchedule ? 'إخفاء الجدول' : 'عرض جدول الاختبارات'}</span>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F5A45] shrink-0 whitespace-nowrap">
+                <span>{showWeeklySchedule ? 'إخفاء' : 'عرض الجدول'}</span>
                 {showWeeklySchedule ? (
                   <ChevronUp className="w-4 h-4" />
                 ) : (
