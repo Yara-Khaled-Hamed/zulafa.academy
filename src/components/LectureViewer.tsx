@@ -472,8 +472,18 @@ export function LectureViewer({
             {/* Video / Media Stage */}
             {(hasVideo || !hasAudio) && (
               resolvingTgVideo && !offlineVideoBlobUrl ? (
-                <div className="aspect-video w-full rounded-lg bg-[#082E23] border border-[#E8DFC8] flex items-center justify-center text-sm text-[#F5EFE0]">
-                  جارٍ تجهيز تسجيل المحاضرة للعرض مباشرة داخل الموقع...
+                <div className="aspect-video w-full rounded-lg bg-[#082E23] border border-[#E8DFC8] flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-[#F5EFE0]">
+                  <img
+                    src="/assets/zulfi-emblem.webp"
+                    alt=""
+                    width={48}
+                    height={48}
+                    className="w-12 h-12 rounded-xl object-cover border border-[#C89020]/60 bg-[#FBF9F4]"
+                  />
+                  <span>جارٍ تجهيز تسجيل المحاضرة للعرض مباشرة داخل الموقع...</span>
+                  <div className="w-40 h-1.5 rounded-full bg-white/15 overflow-hidden relative">
+                    <div className="zulfi-progress-sweep absolute inset-y-0 right-0 w-2/5 rounded-full bg-gradient-to-l from-[#C89020] to-[#F3D37A]" />
+                  </div>
                 </div>
               ) : activeVideoSrc ? (
                 <div className="space-y-2">

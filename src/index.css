@@ -62,3 +62,50 @@
   cursor: pointer;
 }
 
+@keyframes zulfi-sweep {
+  0% {
+    transform: translateX(100%);
+  }
+  100% {
+    transform: translateX(-160%);
+  }
+}
+
+@keyframes zulfi-shimmer {
+  0% {
+    transform: translateX(100%);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+.zulfi-progress-sweep {
+  animation: zulfi-sweep 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.zulfi-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: #efe8d5;
+}
+
+.zulfi-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 253, 248, 0.72) 50%,
+    transparent 100%
+  );
+  animation: zulfi-shimmer 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zulfi-progress-sweep,
+  .zulfi-skeleton::after {
+    animation: none;
+  }
+}

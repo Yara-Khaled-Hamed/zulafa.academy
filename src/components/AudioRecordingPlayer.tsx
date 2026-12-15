@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   CloudDownload,
-  Download,
   ExternalLink,
   Headphones,
   Pause,
@@ -224,12 +223,6 @@ export function AudioRecordingPlayer({
     ? `${baseStreamUrl}${baseStreamUrl.includes('?') ? '&' : '?'}retry=${retryNonce}`
     : baseStreamUrl;
 
-  const effectiveDownloadUrl = offlineBlobUrl
-    ? offlineBlobUrl
-    : directTelegramCdnUrl
-    ? getTelegramStreamProxyUrl(directTelegramCdnUrl)
-    : audioInfo.downloadUrl;
-
   useEffect(() => {
     setStreamError(false);
   }, [effectiveStreamUrl]);
@@ -361,17 +354,6 @@ export function AudioRecordingPlayer({
               </span>
             </button>
           )}
-
-          <a
-            href={effectiveDownloadUrl}
-            download={offlineBlobUrl ? `${title}.mp3` : true}
-            target={offlineBlobUrl ? undefined : '_blank'}
-            rel={offlineBlobUrl ? undefined : 'noopener noreferrer'}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{audioInfo.kind.startsWith('telegram') && !directTelegramCdnUrl && !offlineBlobUrl ? 'فتح' : 'تحميل الصوت'}</span>
-          </a>
         </div>
       </div>
 
@@ -382,8 +364,13 @@ export function AudioRecordingPlayer({
       )}
 
       {resolvingTg && !offlineBlobUrl ? (
-        <div className="bg-white border border-[#E8DFC8] rounded-lg px-4 py-3 text-xs text-slate-600">
-          جارٍ تجهيز التسجيل الصوتي للتشغيل داخل المنصة...
+        <div className="bg-white border border-[#E8DFC8] rounded-lg px-4 py-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
+            <span>جارٍ تجهيز التسجيل الصوتي...</span>
+          </div>
+          <div className="h-2 w-full rounded-full bg-[#EFE8D5] overflow-hidden relative">
+            <div className="zulfi-progress-sweep absolute inset-y-0 right-0 w-1/3 rounded-full bg-gradient-to-l from-[#0F5A45] to-[#C89020]" />
+          </div>
         </div>
       ) : useNativePlayer ? (
         <div className="bg-white border border-[#E8DFC8] rounded-lg px-3.5 py-3 space-y-3">

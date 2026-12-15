@@ -31,9 +31,11 @@ import {
   formatTwoPartName,
   getAcademicWeekBounds,
   getLectureAvailability,
+  getMaterialTypeLabel,
   getQuizWindowState,
   isLectureReleasedThisWeek,
 } from '../lib/scheduleUtils';
+import { LoadingPortalScreen } from './LoadingPortalScreen';
 import type { ActiveSection } from './Navbar';
 import {
   SUBJECT_OPTIONS,
@@ -99,6 +101,7 @@ export function StudentDashboard({
   supervisorCohortMode,
 }: StudentDashboardProps) {
   const [lectureSearch, setLectureSearch] = useState('');
+  const [subjectSearch, setSubjectSearch] = useState('');
   const [subjectVisibleCount, setSubjectVisibleCount] = useState(16);
   const [quizzesVisibleCount, setQuizzesVisibleCount] = useState(24);
   const [joiningCohort, setJoiningCohort] = useState(false);
@@ -109,6 +112,7 @@ export function StudentDashboard({
 
   useEffect(() => {
     setSubjectVisibleCount(16);
+    setSubjectSearch('');
   }, [selectedSubjectPage, activeSection]);
 
   useEffect(() => {
@@ -263,6 +267,22 @@ export function StudentDashboard({
     [student.fullName]
   );
 
+  const normalizedSubjectSearch = subjectSearch.trim().toLowerCase();
+
+  const subjectFilteredLectures = useMemo(() => {
+    if (!normalizedSubjectSearch) return subjectAllLectures;
+    return subjectAllLectures.filter(
+      (l) =>
+        l.title.toLowerCase().includes(normalizedSubjectSearch) ||
+        l.lecturerName.toLowerCase().includes(normalizedSubjectSearch) ||
+        l.materials.some(
+          (m) =>
+            m.title.toLowerCase().includes(normalizedSubjectSearch) ||
+            getMaterialTypeLabel(m.type).toLowerCase().includes(normalizedSubjectSearch)
+        )
+    );
+  }, [normalizedSubjectSearch, subjectAllLectures]);
+
   const normalizedSearch = lectureSearch.trim().toLowerCase();
 
   const filteredLectures = useMemo(() => {
@@ -272,7 +292,12 @@ export function StudentDashboard({
       (l) =>
         l.title.toLowerCase().includes(normalizedSearch) ||
         l.lecturerName.toLowerCase().includes(normalizedSearch) ||
-        l.subject.toLowerCase().includes(normalizedSearch)
+        l.subject.toLowerCase().includes(normalizedSearch) ||
+        l.materials.some(
+          (m) =>
+            m.title.toLowerCase().includes(normalizedSearch) ||
+            getMaterialTypeLabel(m.type).toLowerCase().includes(normalizedSearch)
+        )
     );
   }, [normalizedSearch, releasedLectures, thisWeekLectures]);
 
@@ -312,13 +337,7 @@ export function StudentDashboard({
   if (selectedQuiz) {
     return (
       <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8">
-        <Suspense
-          fallback={
-            <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center text-sm text-slate-600">
-              جارٍ تحميل الاختبار...
-            </div>
-          }
-        >
+        <Suspense fallback={<LoadingPortalScreen variant="quiz" />}>
           <QuizRunner
             quiz={selectedQuiz}
             student={student}
@@ -339,13 +358,7 @@ export function StudentDashboard({
     );
     return (
       <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8">
-        <Suspense
-          fallback={
-            <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center text-sm text-slate-600">
-              جارٍ فتح المحاضرة...
-            </div>
-          }
-        >
+        <Suspense fallback={<LoadingPortalScreen variant="lecture" />}>
           <LectureViewer
             lecture={selectedLecture}
             subjectLectures={sameSubjectLectures}
@@ -472,8 +485,8 @@ export function StudentDashboard({
   // DEDICATED SUBJECT DETAIL PAGE
   if (activeSection === 'lectures' && selectedSubjectPage) {
     const subjectInfo = getSubjectDetailInfo(selectedSubjectPage);
-    const visibleSubjectLectures = subjectAllLectures.slice(0, subjectVisibleCount);
-    const hasMoreSubjectLectures = subjectAllLectures.length > subjectVisibleCount;
+    const visibleSubjectLectures = subjectFilteredLectures.slice(0, subjectVisibleCount);
+    const hasMoreSubjectLectures = subjectFilteredLectures.length > subjectVisibleCount;
 
     return (
       <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8 space-y-8">
@@ -539,21 +552,57 @@ export function StudentDashboard({
 
         {/* All Lectures in This Subject */}
         <section className="space-y-4">
-          <div className="flex items-center justify-between border-b border-[#E8DFC8] pb-3">
-            <h2 className="text-xl font-bold text-[#082E23]">
-              جميع محاضرات مادة {subjectInfo.title}
-            </h2>
-            <span className="text-xs text-slate-500 tabular-nums">
-              {subjectAllLectures.length} محاضرات
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E8DFC8] pb-3">
+            <div className="flex items-center gap-3">
+              <h2 className="text-xl font-bold text-[#082E23]">
+                جميع محاضرات مادة {subjectInfo.title}
+              </h2>
+              <span className="text-xs text-slate-500 tabular-nums">
+                ({subjectFilteredLectures.length} محاضرات)
+              </span>
+            </div>
+
+            {subjectAllLectures.length > 0 && (
+              <div className="relative min-w-[240px] w-full sm:w-80">
+                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
+                <input
+                  type="text"
+                  value={subjectSearch}
+                  onChange={(e) => setSubjectSearch(e.target.value)}
+                  placeholder={`ابحث في محاضرات ومرفقات ${subjectInfo.title}...`}
+                  className="w-full pr-9 pl-8 py-2 border border-[#DDD2B5] rounded-lg text-xs text-[#082E23] bg-white focus:outline-none focus:border-[#0F5A45]"
+                />
+                {subjectSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setSubjectSearch('')}
+                    aria-label="مسح البحث"
+                    className="absolute left-2.5 top-2.5 text-slate-400 hover:text-[#082E23] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
-          {subjectAllLectures.length === 0 ? (
-            <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center space-y-2">
+          {subjectFilteredLectures.length === 0 ? (
+            <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center space-y-3">
               <BookOpen className="w-8 h-8 text-[#C89020] mx-auto" />
               <p className="text-slate-700 font-medium">
-                لم تُنشر محاضرات في مادة {subjectInfo.title} لهذه الدفعة بعد.
+                {normalizedSubjectSearch
+                  ? `لا توجد محاضرات أو مرفقات مطابقة لبحثك في مادة ${subjectInfo.title}.`
+                  : `لم تُنشر محاضرات في مادة ${subjectInfo.title} لهذه الدفعة بعد.`}
               </p>
+              {normalizedSubjectSearch && (
+                <button
+                  type="button"
+                  onClick={() => setSubjectSearch('')}
+                  className="px-4 py-2 border border-[#DDD2B5] bg-[#FBF9F4] text-xs font-medium text-[#082E23] rounded-lg hover:bg-[#F5EFE0] cursor-pointer"
+                >
+                  عرض جميع محاضرات المادة
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-6">
@@ -567,14 +616,14 @@ export function StudentDashboard({
                     onClick={() => setSubjectVisibleCount((prev) => prev + 16)}
                     className="px-5 py-2.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] transition-colors cursor-pointer"
                   >
-                    عرض المزيد ({Math.min(16, subjectAllLectures.length - subjectVisibleCount)} إضافية)
+                    عرض المزيد ({Math.min(16, subjectFilteredLectures.length - subjectVisibleCount)} إضافية)
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSubjectVisibleCount(subjectAllLectures.length)}
+                    onClick={() => setSubjectVisibleCount(subjectFilteredLectures.length)}
                     className="px-4 py-2.5 border border-[#DDD2B5] bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] transition-colors cursor-pointer tabular-nums"
                   >
-                    عرض الكل ({subjectAllLectures.length})
+                    عرض الكل ({subjectFilteredLectures.length})
                   </button>
                 </div>
               )}
@@ -851,68 +900,39 @@ export function StudentDashboard({
             </div>
           </div>
 
-          {/* Search & Quick Jump Bar */}
+          {/* Search Bar Across Subjects, Lectures, Lecturers & Materials */}
           <div className="bg-white border border-[#E8DFC8] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5">
               <h2 className="text-base sm:text-lg font-bold text-[#082E23]">
                 {normalizedSearch
-                  ? 'نتائج البحث في المحاضرات المتاحة'
+                  ? 'نتائج البحث في المواد والمحاضرات'
                   : 'المحاضرات التي نزلت خلال هذا الأسبوع'}
               </h2>
               {!normalizedSearch && (
                 <p className="text-xs text-slate-500 tabular-nums">
-                  الأسبوع الحالي ({weekRangeLabel}) · للوصول لجميع المحاضرات السابقة اختر المادة بالأعلى
+                  الأسبوع الحالي ({weekRangeLabel}) · للوصول لجميع المحاضرات السابقة اختر المادة بالأعلى أو ابحث هنا
                 </p>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 flex-1 sm:flex-initial justify-end">
-              <div className="relative min-w-[220px] flex-1 sm:flex-initial">
-                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
-                <input
-                  type="text"
-                  value={lectureSearch}
-                  onChange={(e) => setLectureSearch(e.target.value)}
-                  placeholder="ابحث باسم المحاضرة أو المحاضر..."
-                  className="w-full pr-9 pl-8 py-2 border border-[#DDD2B5] rounded-lg text-xs text-[#082E23] bg-[#FFFDF8] focus:outline-none focus:border-[#0F5A45]"
-                />
-                {lectureSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setLectureSearch('')}
-                    aria-label="مسح البحث"
-                    className="absolute left-2.5 top-2.5 text-slate-400 hover:text-[#082E23] cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              {releasedLectures.length > 0 && (
-                <select
-                  aria-label="انتقال سريع لمحاضرة"
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value) onSelectLectureId(e.target.value);
-                  }}
-                  className="px-3 py-2 border border-[#DDD2B5] rounded-lg bg-[#FFFDF8] text-xs text-[#082E23] max-w-[240px]"
+            <div className="relative min-w-[240px] w-full sm:w-80">
+              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
+              <input
+                type="text"
+                value={lectureSearch}
+                onChange={(e) => setLectureSearch(e.target.value)}
+                placeholder="ابحث باسم المادة أو المحاضرة أو المرفق أو المحاضر..."
+                className="w-full pr-9 pl-8 py-2 border border-[#DDD2B5] rounded-lg text-xs text-[#082E23] bg-[#FFFDF8] focus:outline-none focus:border-[#0F5A45]"
+              />
+              {lectureSearch && (
+                <button
+                  type="button"
+                  onClick={() => setLectureSearch('')}
+                  aria-label="مسح البحث"
+                  className="absolute left-2.5 top-2.5 text-slate-400 hover:text-[#082E23] cursor-pointer"
                 >
-                  <option value="">انتقال سريع إلى محاضرة...</option>
-                  {SUBJECT_OPTIONS.map((subj) => {
-                    const items = releasedLectures.filter((l) => l.subject === subj);
-                    if (items.length === 0) return null;
-                    return (
-                      <optgroup key={subj} label={subj}>
-                        {items.map((l, idx) => (
-                          <option key={l.id} value={l.id}>
-                            {completedLectureIds.has(l.id) ? '✓ ' : ''}
-                            {idx + 1}. {l.title}
-                          </option>
-                        ))}
-                      </optgroup>
-                    );
-                  })}
-                </select>
+                  <X className="w-3.5 h-3.5" />
+                </button>
               )}
             </div>
           </div>

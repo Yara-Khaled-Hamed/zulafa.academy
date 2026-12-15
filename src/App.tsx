@@ -22,6 +22,7 @@ import {
   resolveAdminContext,
 } from './lib/academyService';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { LoadingPortalScreen } from './components/LoadingPortalScreen';
 import { Navbar, type ActiveSection } from './components/Navbar';
 import { AuthPortal } from './components/AuthPortal';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -712,9 +713,7 @@ function ZulfiAcademyApp() {
 
       <div className="flex-1">
         {!authReady || dataLoading ? (
-          <div className="max-w-7xl mx-auto px-4 sm:px-8 py-20 text-center text-sm text-slate-600">
-            جارٍ تجهيز بوابة أكاديمية زلفى للعلم الشرعي...
-          </div>
+          <LoadingPortalScreen variant="portal" />
         ) : !canViewPortal ? (
           <AuthPortal
             user={user}
@@ -759,13 +758,7 @@ function ZulfiAcademyApp() {
             onSignOut={handleAuthAction}
           />
         ) : navState.activeSection === 'admin' && isAdmin && adminUnlocked ? (
-          <Suspense
-            fallback={
-              <div className="max-w-7xl mx-auto px-4 sm:px-8 py-20 text-center text-sm text-slate-600">
-                جارٍ تحميل لوحة الإدارة...
-              </div>
-            }
-          >
+          <Suspense fallback={<LoadingPortalScreen variant="admin" />}>
             <AdminConsole
               onDataChanged={() => {
                 if (user) {
@@ -778,13 +771,7 @@ function ZulfiAcademyApp() {
             />
           </Suspense>
         ) : effectiveStudentViewProfile ? (
-          <Suspense
-            fallback={
-              <div className="max-w-7xl mx-auto px-4 sm:px-8 py-20 text-center text-sm text-slate-600">
-                جارٍ تحميل البوابة العلمية...
-              </div>
-            }
-          >
+          <Suspense fallback={<LoadingPortalScreen variant="portal" />}>
             <StudentDashboard
               student={effectiveStudentViewProfile}
               lectures={lectures}
