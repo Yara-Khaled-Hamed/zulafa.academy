@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -6,8 +6,6 @@ import {
   BookOpen,
   CalendarClock,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   ClipboardCheck,
   Clock,
   HardDriveDownload,
@@ -29,7 +27,6 @@ import {
   formatArabicDateShort,
   formatRemainingTime,
   formatTwoPartName,
-  getAcademicWeekBounds,
   getLectureAvailability,
   getMaterialTypeLabel,
   getQuizWindowState,
@@ -138,6 +135,49 @@ export function StudentDashboard({
     return () => window.clearTimeout(timer);
   }, []);
 
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      if (!event.state?.zulfiSchedule) {
+        setShowWeeklySchedule(false);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const openWeeklyScheduleModal = useCallback(() => {
+    const currentState = (window.history.state || {}) as Record<string, unknown>;
+    const currentDepth = typeof currentState.depth === 'number' ? currentState.depth : 0;
+    try {
+      window.history.pushState(
+        { ...currentState, zulfiNav: true, zulfiSchedule: true, depth: currentDepth + 1 },
+        ''
+      );
+    } catch {
+      // Ignore history restrictions
+    }
+    setShowWeeklySchedule(true);
+  }, []);
+
+  const closeWeeklyScheduleModal = useCallback(() => {
+    if (window.history.state?.zulfiSchedule) {
+      window.history.back();
+    } else {
+      setShowWeeklySchedule(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!showWeeklySchedule) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        closeWeeklyScheduleModal();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [showWeeklySchedule, closeWeeklyScheduleModal]);
+
   const handleMainTouchStart = (e: TouchEvent<HTMLElement>) => {
     if (e.touches.length !== 1) {
       touchStartRef.current = null;
@@ -212,12 +252,6 @@ export function StudentDashboard({
     () => lectures.filter((l) => isLectureReleasedThisWeek(l, nowMs)),
     [lectures, nowMs]
   );
-
-  const weekRangeLabel = useMemo(() => {
-    const weekBounds = getAcademicWeekBounds(nowMs);
-    const fmt = new Intl.DateTimeFormat('ar-EG', { day: 'numeric', month: 'short' });
-    return `${fmt.format(new Date(weekBounds.startMs))} – ${fmt.format(new Date(weekBounds.endMs))}`;
-  }, [nowMs]);
 
   const quickJumpSubjects = useMemo(() => {
     const introCoreSubjects = SUBJECT_OPTIONS.slice(0, 4);
@@ -791,84 +825,29 @@ export function StudentDashboard({
       {/* SECTION 1: LECTURES */}
       {activeSection === 'lectures' && (
         <section className="space-y-6">
-          {/* Weekly Lectures Schedule (Lectures Portion Only) */}
-          <div className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowWeeklySchedule((prev) => !prev)}
-              className="w-full px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <span className="w-9 h-9 rounded-lg bg-[#F5EFE0] border border-[#E8DFC8] flex items-center justify-center shrink-0">
-                  <Clock className="w-4 h-4 text-[#9E6B0D]" />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-xs sm:text-sm font-bold text-[#082E23] truncate">
-                    جدول محاضرات المستوى التمهيدي
-                  </p>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    موعد النشر: {ACADEMY_INFO.broadcastTime}
-                  </p>
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F5A45] shrink-0 whitespace-nowrap">
-                <span>{showWeeklySchedule ? 'إخفاء' : 'عرض الجدول'}</span>
-                {showWeeklySchedule ? (
-                  <ChevronUp className="w-4 h-4" />
-                ) : (
-                  <ChevronDown className="w-4 h-4" />
-                )}
-              </span>
-            </button>
-
-            {showWeeklySchedule && (
-              <div className="border-t border-[#E8DFC8] p-4 sm:p-6 bg-[#FBF9F4] space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm font-bold text-[#0F5A45]">{ACADEMY_INFO.openingPhrase}</p>
-                  <span className="text-xs font-medium text-[#9E6B0D]">
-                    {ACADEMY_INFO.lecturesBroadcastNote}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-                  {INTRO_LECTURES_SCHEDULE.map((item) => (
-                    <div
-                      key={item.day}
-                      className="bg-white border border-[#E8DFC8] rounded-lg px-3 py-2.5 sm:px-4 sm:py-3 flex items-center justify-between gap-2"
-                    >
-                      <span className="text-xs font-bold text-[#082E23]">{item.day}</span>
-                      <span className="text-xs font-semibold text-[#0F5A45]">{item.subject}</span>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="pt-2 border-t border-[#EFE8D5] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 leading-relaxed">
-                  <p>
-                    {ACADEMY_INFO.stabilityNote} {ACADEMY_INFO.updatesNote}{' '}
-                    <span className="font-semibold text-[#082E23]">
-                      {ACADEMY_INFO.closingBlessing}
-                    </span>
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2 text-[#0F5A45] font-medium shrink-0">
-                    {ACADEMY_INFO.hashtags.map((tag) => (
-                      <span key={tag}>{tag}</span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Subjects Directory — Compact 2x2 on mobile, 4-col on desktop */}
+          {/* Subjects Directory — Click any subject to open its dedicated detail page */}
           <div className="space-y-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-1.5">
-              <h2 className="text-lg font-bold text-[#082E23]">المواد الدراسية</h2>
-              <p className="text-xs text-slate-500">
-                اختر المادة لعرض كافة محاضراتها وملخصاتها
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <h2 className="text-lg font-bold text-[#082E23]">
+                  المواد الدراسية
+                </h2>
+                <p className="text-xs text-slate-500">
+                  اختر أي مادة للانتقال إلى صفحتها الخاصة وعرض تفاصيلها وكافة محاضراتها
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={openWeeklyScheduleModal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDD2B5] bg-white hover:bg-[#F5EFE0] text-xs font-semibold text-[#0F5A45] transition-colors cursor-pointer shrink-0"
+              >
+                <Clock className="w-3.5 h-3.5 text-[#C89020]" />
+                <span>الجدول الأسبوعي</span>
+              </button>
             </div>
 
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
               {quickJumpSubjects.map((subj) => {
                 const counts = subjectCountsMap.get(subj) || { released: 0, thisWeek: 0 };
                 const info = getSubjectDetailInfo(subj);
@@ -877,29 +856,27 @@ export function StudentDashboard({
                     key={subj}
                     type="button"
                     onClick={() => onSelectSubjectPage(subj)}
-                    className="group text-right rounded-xl border border-[#E8DFC8] bg-white hover:border-[#0F5A45] hover:bg-[#FFFDF8] p-3.5 sm:p-4 transition-colors cursor-pointer flex flex-col justify-between gap-2.5 min-h-[108px]"
+                    className="group text-right rounded-xl border border-[#E8DFC8] bg-white hover:border-[#0F5A45] hover:bg-[#FFFDF8] p-4 transition-colors cursor-pointer flex flex-col justify-between gap-3"
                   >
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm sm:text-base font-bold text-[#082E23] group-hover:text-[#0F5A45] truncate">
+                        <span className="text-base font-bold text-[#082E23] group-hover:text-[#0F5A45]">
                           {subj}
                         </span>
-                        <span className="w-7 h-7 rounded-lg bg-[#FBF9F4] border border-[#EFE8D5] flex items-center justify-center text-[#0F5A45] group-hover:bg-[#0F5A45] group-hover:border-[#0F5A45] group-hover:text-white transition-colors shrink-0">
-                          <ArrowLeft className="w-3.5 h-3.5" />
-                        </span>
+                        <BookOpen className="w-4 h-4 text-[#C89020] shrink-0" />
                       </div>
                       <p className="text-[11px] text-slate-500 line-clamp-1">{info.subtitle}</p>
                     </div>
 
-                    <div className="pt-2 border-t border-[#EFE8D5] flex items-center justify-between gap-1.5 text-[11px] tabular-nums">
-                      <span className="text-slate-500">{counts.released} محاضرات</span>
-                      {counts.thisWeek > 0 ? (
-                        <span className="text-[#0F5A45] font-semibold">
-                          جديد: {counts.thisWeek}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">عرض الكل</span>
-                      )}
+                    <div className="pt-2.5 border-t border-[#EFE8D5] flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-600 tabular-nums">
+                        هذا الأسبوع: <strong className="text-[#0F5A45]">{counts.thisWeek}</strong> · الكل:{' '}
+                        {counts.released}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[#0F5A45] font-semibold shrink-0">
+                        <span>عرض المادة</span>
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                      </span>
                     </div>
                   </button>
                 );
@@ -909,18 +886,9 @@ export function StudentDashboard({
 
           {/* Search Bar Across Subjects, Lectures, Lecturers & Materials */}
           <div className="bg-white border border-[#E8DFC8] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-0.5">
-              <h2 className="text-base sm:text-lg font-bold text-[#082E23]">
-                {normalizedSearch
-                  ? 'نتائج البحث في المواد والمحاضرات'
-                  : 'المحاضرات التي نزلت خلال هذا الأسبوع'}
-              </h2>
-              {!normalizedSearch && (
-                <p className="text-xs text-slate-500 tabular-nums">
-                  الأسبوع الحالي ({weekRangeLabel}) · للوصول لجميع المحاضرات السابقة اختر المادة بالأعلى أو ابحث هنا
-                </p>
-              )}
-            </div>
+            <h2 className="text-base sm:text-lg font-bold text-[#082E23]">
+              {normalizedSearch ? 'نتائج البحث' : 'المحاضرات خلال الأسبوع الحالي'}
+            </h2>
 
             <div className="relative min-w-[240px] w-full sm:w-80">
               <Search className="w-4 h-4 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
@@ -928,7 +896,7 @@ export function StudentDashboard({
                 type="text"
                 value={lectureSearch}
                 onChange={(e) => setLectureSearch(e.target.value)}
-                placeholder="ابحث باسم المادة أو المحاضرة أو المرفق أو المحاضر..."
+                placeholder="ابحث في المواد أو المحاضرات أو المرفقات..."
                 className="w-full pr-9 pl-8 py-2 border border-[#DDD2B5] rounded-lg text-xs text-[#082E23] bg-[#FFFDF8] focus:outline-none focus:border-[#0F5A45]"
               />
               {lectureSearch && (
@@ -988,89 +956,21 @@ export function StudentDashboard({
       {/* SECTION 2: QUIZZES */}
       {activeSection === 'quizzes' && (
         <section className="space-y-6">
-          {/* Weekly Quizzes Schedule (Quizzes Portion + Important Alert) */}
-          <div className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <h2 className="text-2xl font-bold text-[#082E23]">الاختبارات الدورية والمواعيد</h2>
+              <p className="text-xs text-slate-500">
+                يُفتح كل اختبار في يومه المحدد ويُغلق تلقائياً عند انتهاء المهلة
+              </p>
+            </div>
             <button
               type="button"
-              onClick={() => setShowWeeklySchedule((prev) => !prev)}
-              className="w-full px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
+              onClick={openWeeklyScheduleModal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDD2B5] bg-white hover:bg-[#F5EFE0] text-xs font-semibold text-[#0F5A45] transition-colors cursor-pointer shrink-0"
             >
-              <div className="flex items-center gap-3 min-w-0">
-                <span className="w-9 h-9 rounded-lg bg-[#F5EFE0] border border-[#E8DFC8] flex items-center justify-center shrink-0">
-                  <Clock className="w-4 h-4 text-[#9E6B0D]" />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-xs sm:text-sm font-bold text-[#082E23] truncate">
-                    جدول اختبارات المستوى التمهيدي
-                  </p>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    موعد الفتح: {ACADEMY_INFO.broadcastTime}
-                  </p>
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F5A45] shrink-0 whitespace-nowrap">
-                <span>{showWeeklySchedule ? 'إخفاء' : 'عرض الجدول'}</span>
-                {showWeeklySchedule ? (
-                  <ChevronUp className="w-4 h-4" />
-                ) : (
-                  <ChevronDown className="w-4 h-4" />
-                )}
-              </span>
+              <Clock className="w-3.5 h-3.5 text-[#C89020]" />
+              <span>جدول الاختبارات</span>
             </button>
-
-            {showWeeklySchedule && (
-              <div className="border-t border-[#E8DFC8] p-5 sm:p-6 bg-[#FBF9F4] space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm font-bold text-[#0F5A45]">{ACADEMY_INFO.openingPhrase}</p>
-                  <span className="text-xs font-medium text-[#9E6B0D]">
-                    {ACADEMY_INFO.quizzesBroadcastNote}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  {INTRO_QUIZZES_SCHEDULE.map((item) => (
-                    <div
-                      key={item.day}
-                      className="bg-white border border-[#E8DFC8] rounded-lg px-4 py-3 flex items-center justify-between gap-2"
-                    >
-                      <span className="text-xs font-bold text-[#082E23]">{item.day}</span>
-                      <span className="text-xs font-semibold text-[#9E6B0D]">{item.subject}</span>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="bg-white border border-[#C89020]/50 rounded-lg p-4 space-y-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-[#9E6B0D]">
-                    <Bell className="w-4 h-4 shrink-0" />
-                    <span>{ACADEMY_INFO.combinedExamTitle}:</span>
-                  </div>
-                  <p className="text-xs text-[#082E23] leading-relaxed">
-                    {ACADEMY_INFO.combinedExamNote}
-                  </p>
-                </div>
-
-                <div className="pt-2 border-t border-[#EFE8D5] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 leading-relaxed">
-                  <p>
-                    {ACADEMY_INFO.stabilityNote} {ACADEMY_INFO.updatesNote}{' '}
-                    <span className="font-semibold text-[#082E23]">
-                      {ACADEMY_INFO.closingBlessing}
-                    </span>
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2 text-[#0F5A45] font-medium shrink-0">
-                    {ACADEMY_INFO.hashtags.map((tag) => (
-                      <span key={tag}>{tag}</span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <h2 className="text-2xl font-bold text-[#082E23]">الاختبارات الدورية والمواعيد</h2>
-            <p className="text-xs text-slate-500">
-              يُفتح كل اختبار في يومه المحدد ويُغلق تلقائياً عند انتهاء المهلة
-            </p>
           </div>
 
           {quizzes.length === 0 ? (
@@ -1270,6 +1170,106 @@ export function StudentDashboard({
             </div>
           )}
         </section>
+      )}
+
+      {/* Weekly Schedule Modal (keeps main screen clean and uncluttered) */}
+      {showWeeklySchedule && (
+        <div
+          className="fixed inset-0 z-50 bg-[#082E23]/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="الجدول الأسبوعي للمستوى التمهيدي"
+          onClick={closeWeeklyScheduleModal}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-5"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-[#E8DFC8] pb-3.5">
+              <div className="flex items-center gap-2.5">
+                <Clock className="w-5 h-5 text-[#C89020] shrink-0" />
+                <div>
+                  <h2 className="text-lg font-bold text-[#082E23]">
+                    الجدول الأسبوعي للمستوى التمهيدي
+                  </h2>
+                  <p className="text-xs text-slate-500">{ACADEMY_INFO.broadcastTime}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeWeeklyScheduleModal}
+                aria-label="إغلاق الجدول"
+                className="p-2 border border-[#E8DFC8] rounded-lg text-slate-500 hover:text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#0F5A45]">جدول المحاضرات</h3>
+                <span className="text-xs font-medium text-[#9E6B0D]">
+                  {ACADEMY_INFO.lecturesBroadcastNote}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {INTRO_LECTURES_SCHEDULE.map((item) => (
+                  <div
+                    key={item.day}
+                    className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-4 py-2.5 flex items-center justify-between gap-2"
+                  >
+                    <span className="text-xs font-bold text-[#082E23]">{item.day}</span>
+                    <span className="text-xs font-semibold text-[#0F5A45]">{item.subject}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-3 pt-2 border-t border-[#EFE8D5]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#9E6B0D]">جدول الاختبارات الدورية</h3>
+                <span className="text-xs font-medium text-[#9E6B0D]">
+                  {ACADEMY_INFO.quizzesBroadcastNote}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {INTRO_QUIZZES_SCHEDULE.map((item) => (
+                  <div
+                    key={item.day}
+                    className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-2"
+                  >
+                    <span className="text-xs font-bold text-[#082E23]">{item.day}</span>
+                    <span className="text-xs font-semibold text-[#9E6B0D]">{item.subject}</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="bg-[#FFFDF8] border border-[#C89020]/50 rounded-lg p-3.5 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#9E6B0D]">
+                  <Bell className="w-4 h-4 shrink-0" />
+                  <span>{ACADEMY_INFO.combinedExamTitle}:</span>
+                </div>
+                <p className="text-xs text-[#082E23] leading-relaxed">
+                  {ACADEMY_INFO.combinedExamNote}
+                </p>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-[#EFE8D5] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 leading-relaxed">
+              <p>
+                {ACADEMY_INFO.stabilityNote}{' '}
+                <span className="font-semibold text-[#082E23]">
+                  {ACADEMY_INFO.closingBlessing}
+                </span>
+              </p>
+              <div className="flex flex-wrap items-center gap-2 text-[#0F5A45] font-medium shrink-0">
+                {ACADEMY_INFO.hashtags.map((tag) => (
+                  <span key={tag}>{tag}</span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </main>
   );
