@@ -53,69 +53,110 @@ function isPermissionDeniedError(error: unknown): boolean {
   );
 }
 
+export function extractAdminDisplayInfo(
+  entry: Pick<AdminEmailEntry, 'name' | 'note'>,
+  matchingAdmin?: Pick<AdminRecord, 'name'> | null
+): { name: string; note: string } {
+  const explicitName = (entry.name || '').trim();
+  const explicitNote = (entry.note || '').trim();
+  if (explicitName) {
+    return { name: explicitName, note: explicitNote };
+  }
+  if (explicitNote.includes(' | ')) {
+    const [firstPart, ...restParts] = explicitNote.split(' | ');
+    const parsedName = firstPart.trim();
+    const parsedNote = restParts.join(' | ').trim();
+    if (parsedName) {
+      return { name: parsedName, note: parsedNote };
+    }
+  }
+  const fallbackAdminName = (matchingAdmin?.name || '').trim();
+  if (fallbackAdminName && fallbackAdminName !== 'مشرف الأكاديمية') {
+    return { name: fallbackAdminName, note: explicitNote };
+  }
+  return { name: '', note: explicitNote };
+}
+
+function packAdminNoteFallback(name: string, note: string): string {
+  const cleanName = clampString(name, 70);
+  const cleanNote = clampString(note, 60);
+  if (cleanName && cleanNote) {
+    return clampString(`${cleanName} | ${cleanNote}`, 120);
+  }
+  if (cleanName) {
+    return clampString(`${cleanName} | `, 120);
+  }
+  return clampString(cleanNote, 120);
+}
+
+export interface ResolvedAdminContext {
+  isAdmin: boolean;
+  permissionDenied: boolean;
+  passwordHash: string | null;
+  adminName: string | null;
+}
+
+export async function resolveAdminContext(
+  uid: string,
+  email?: string | null
+): Promise<ResolvedAdminContext> {
+  const normalizedEmail = email?.trim().toLowerCase() || '';
+  const isBootstrapped = normalizedEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+  let permissionDenied = false;
+
+  const [emailSnap, adminSnap] = await Promise.all([
+    normalizedEmail && !isBootstrapped
+      ? getDoc(doc(db, 'adminEmails', normalizedEmail)).catch((error) => {
+          if (isPermissionDeniedError(error)) {
+            permissionDenied = true;
+          }
+          return null;
+        })
+      : Promise.resolve(null),
+    getDoc(doc(db, 'admins', uid)).catch((error) => {
+      if (isPermissionDeniedError(error)) {
+        permissionDenied = true;
+      }
+      return null;
+    }),
+  ]);
+
+  const emailExists = Boolean(emailSnap && emailSnap.exists());
+  const adminExists = Boolean(adminSnap && adminSnap.exists());
+  const isAdmin = isBootstrapped || emailExists || adminExists;
+
+  const emailData = emailExists ? (emailSnap!.data() as Omit<AdminEmailEntry, 'id'>) : null;
+  const adminData = adminExists ? (adminSnap!.data() as Omit<AdminRecord, 'id'>) : null;
+
+  const passwordHash = emailData?.passwordHash || adminData?.passwordHash || null;
+  const displayInfo = emailData ? extractAdminDisplayInfo(emailData, adminData) : null;
+  const rawAdminName = (displayInfo?.name || adminData?.name || '').trim();
+  const adminName = rawAdminName && rawAdminName !== 'مشرف الأكاديمية' ? rawAdminName : null;
+
+  return {
+    isAdmin,
+    permissionDenied: isAdmin ? false : permissionDenied,
+    passwordHash,
+    adminName,
+  };
+}
+
 export async function checkAdminAccess(
   uid: string,
   email?: string | null
 ): Promise<{ isAdmin: boolean; permissionDenied: boolean }> {
-  const normalizedEmail = email?.trim().toLowerCase() || '';
-  if (normalizedEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
-    return { isAdmin: true, permissionDenied: false };
-  }
-  let permissionDenied = false;
-  if (normalizedEmail) {
-    try {
-      const emailSnap = await getDoc(doc(db, 'adminEmails', normalizedEmail));
-      if (emailSnap.exists()) return { isAdmin: true, permissionDenied: false };
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        permissionDenied = true;
-      } else {
-        handleFirestoreError(error, OperationType.GET, `adminEmails/${normalizedEmail}`);
-      }
-    }
-  }
-  try {
-    const snap = await getDoc(doc(db, 'admins', uid));
-    return { isAdmin: snap.exists(), permissionDenied };
-  } catch (error) {
-    if (isPermissionDeniedError(error)) {
-      return { isAdmin: false, permissionDenied: true };
-    }
-    handleFirestoreError(error, OperationType.GET, `admins/${uid}`);
-  }
+  const res = await resolveAdminContext(uid, email);
+  return { isAdmin: res.isAdmin, permissionDenied: res.permissionDenied };
 }
 
 export async function checkIsAdmin(uid: string, email?: string | null): Promise<boolean> {
-  const res = await checkAdminAccess(uid, email);
+  const res = await resolveAdminContext(uid, email);
   return res.isAdmin;
 }
 
 export async function getAdminPasswordHash(uid: string, email?: string | null): Promise<string | null> {
-  const normalizedEmail = email?.trim().toLowerCase() || '';
-  if (normalizedEmail) {
-    try {
-      const emailSnap = await getDoc(doc(db, 'adminEmails', normalizedEmail));
-      if (emailSnap.exists()) {
-        const data = emailSnap.data() as Omit<AdminEmailEntry, 'id'>;
-        if (data.passwordHash) return data.passwordHash;
-      }
-    } catch (error) {
-      if (!isPermissionDeniedError(error)) {
-        handleFirestoreError(error, OperationType.GET, `adminEmails/${normalizedEmail}`);
-      }
-    }
-  }
-  try {
-    const adminSnap = await getDoc(doc(db, 'admins', uid));
-    if (adminSnap.exists()) {
-      const data = adminSnap.data() as Omit<AdminRecord, 'id'>;
-      if (data.passwordHash) return data.passwordHash;
-    }
-    return null;
-  } catch (error) {
-    if (isPermissionDeniedError(error)) return null;
-    handleFirestoreError(error, OperationType.GET, `admins/${uid}`);
-  }
+  const res = await resolveAdminContext(uid, email);
+  return res.passwordHash;
 }
 
 export async function saveAdminOwnPassword(input: {
@@ -168,6 +209,64 @@ export async function saveAdminOwnPassword(input: {
   }
 }
 
+export async function saveAdminDisplayName(input: {
+  uid: string;
+  email: string;
+  name: string;
+}): Promise<string> {
+  const normalizedEmail = input.email.trim().toLowerCase();
+  const cleanName = clampString(input.name, FIELD_LIMITS.studentNameMax);
+  if (cleanName.length < 2) {
+    throw new Error('يجب أن يتكون اسم المشرف من حرفين على الأقل.');
+  }
+
+  const adminRef = doc(db, 'admins', input.uid);
+  try {
+    const existingAdmin = await getDoc(adminRef);
+    if (existingAdmin.exists()) {
+      await updateDoc(adminRef, {
+        email: clampString(normalizedEmail, FIELD_LIMITS.emailMax),
+        name: cleanName,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(adminRef, {
+        uid: input.uid,
+        email: clampString(normalizedEmail, FIELD_LIMITS.emailMax),
+        name: cleanName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (normalizedEmail !== BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+      const emailRef = doc(db, 'adminEmails', normalizedEmail);
+      const emailSnap = await getDoc(emailRef).catch(() => null);
+      if (emailSnap && emailSnap.exists()) {
+        await updateDoc(emailRef, {
+          name: cleanName,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    }
+    return cleanName;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `admins/${input.uid}`);
+  }
+}
+
+export async function listAdminRecords(): Promise<AdminRecord[]> {
+  const path = 'admins';
+  try {
+    const q = query(collection(db, path), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdminRecord, 'id'>) }));
+  } catch (error) {
+    if (isPermissionDeniedError(error)) return [];
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
 export async function listAdminEmails(): Promise<AdminEmailEntry[]> {
   const path = 'adminEmails';
   try {
@@ -181,25 +280,86 @@ export async function listAdminEmails(): Promise<AdminEmailEntry[]> {
 
 export async function addAdminEmail(
   email: string,
+  name: string,
   note: string,
   plainPassword: string
 ): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
   const normalizedEmail = sanitizeEmailInput(email).toLowerCase();
+  const cleanName = clampString(name, FIELD_LIMITS.studentNameMax);
+  const cleanNote = clampString(note, 120);
   const passwordHash = plainPassword.trim() ? await sha256Hex(plainPassword.trim()) : '';
   const path = `adminEmails/${normalizedEmail}`;
+  const docRef = doc(db, 'adminEmails', normalizedEmail);
   try {
-    await setDoc(doc(db, 'adminEmails', normalizedEmail), {
+    await setDoc(docRef, {
       email: clampString(normalizedEmail, FIELD_LIMITS.emailMax),
-      note: clampString(note, 120),
+      ...(cleanName ? { name: cleanName } : {}),
+      note: cleanNote,
       passwordHash,
       addedBy: uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    if (isPermissionDeniedError(error) && cleanName) {
+      try {
+        await setDoc(docRef, {
+          email: clampString(normalizedEmail, FIELD_LIMITS.emailMax),
+          note: packAdminNoteFallback(cleanName, cleanNote),
+          passwordHash,
+          addedBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.CREATE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAdminEmailInfo(input: {
+  email: string;
+  name: string;
+  note: string;
+  adminDocId?: string;
+}): Promise<void> {
+  const normalizedEmail = sanitizeEmailInput(input.email).toLowerCase();
+  const cleanName = clampString(input.name, FIELD_LIMITS.studentNameMax);
+  const cleanNote = clampString(input.note, 120);
+  const path = `adminEmails/${normalizedEmail}`;
+  const docRef = doc(db, 'adminEmails', normalizedEmail);
+
+  try {
+    await updateDoc(docRef, {
+      name: cleanName,
+      note: cleanNote,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      try {
+        await updateDoc(docRef, {
+          note: packAdminNoteFallback(cleanName, cleanNote),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.UPDATE, path);
+      }
+    } else {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  if (input.adminDocId && cleanName.length >= 2) {
+    await updateDoc(doc(db, 'admins', input.adminDocId), {
+      name: cleanName,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
   }
 }
 

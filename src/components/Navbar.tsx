@@ -37,8 +37,10 @@ export function Navbar({
           className="inline-flex items-center gap-2.5 sm:gap-3 whitespace-nowrap shrink-0 cursor-pointer hover:opacity-85 transition-opacity"
         >
           <img
-            src="/assets/aistudio/Emerald_and_Gold_Islamic_Academy_Emblem_8f65a89c.png"
+            src="/assets/zulfi-emblem.webp"
             alt="شعار أكاديمية زلفى للعلم الشرعي"
+            width={40}
+            height={40}
             className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg object-cover border border-[#E8DFC8] bg-[#FBF9F4] shrink-0"
           />
           <span className="font-scholarly text-xl sm:text-2xl font-bold text-[#0F5A45]">

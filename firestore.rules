@@ -125,8 +125,9 @@ service cloud.firestore {
 
     function isValidAdminEmail(data) {
       return data.keys().hasAll(['email', 'note', 'addedBy', 'createdAt'])
-        && data.keys().hasOnly(['email', 'note', 'passwordHash', 'addedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'name', 'note', 'passwordHash', 'addedBy', 'createdAt', 'updatedAt'])
         && isValidEmailId(data.email)
+        && (!('name' in data) || (data.name is string && data.name.size() <= 100))
         && data.note is string && data.note.size() <= 120
         && (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 128))
         && isValidId(data.addedBy)
@@ -270,8 +271,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isBootstrappedAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['note', 'passwordHash', 'updatedAt']))
-          || (request.auth.token.email.lower() == adminEmail && incoming().diff(existing()).affectedKeys().hasOnly(['passwordHash', 'updatedAt']))
+          (isBootstrappedAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'note', 'passwordHash', 'updatedAt']))
+          || (request.auth.token.email.lower() == adminEmail && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'passwordHash', 'updatedAt']))
         );
       allow delete: if isValidEmailId(adminEmail) && isBootstrappedAdmin();
     }

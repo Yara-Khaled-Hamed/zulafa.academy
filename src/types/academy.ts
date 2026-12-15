@@ -32,6 +32,7 @@ export interface AdminRecord {
 export interface AdminEmailEntry {
   id: string;
   email: string;
+  name?: string;
   note: string;
   passwordHash?: string;
   addedBy: string;

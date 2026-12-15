@@ -96,6 +96,59 @@ function extractFirstCdnMatch(html: string, patterns: RegExp[]): string | undefi
   return undefined;
 }
 
+function sliceTargetPostHtml(html: string, channel: string, messageId: string): string {
+  const markerRe = new RegExp(`data-post=["']${channel}/${messageId}["']`, 'i');
+  const startMatch = markerRe.exec(html);
+  if (!startMatch) return html;
+  const fromIdx = startMatch.index;
+  const nextPostIdx = html.indexOf('data-post=', fromIdx + startMatch[0].length);
+  return nextPostIdx > fromIdx ? html.slice(fromIdx, nextPostIdx) : html.slice(fromIdx);
+}
+
+function extractMediaFromHtml(html: string) {
+  const videoUrl = extractFirstCdnMatch(html, [
+    /<video[^>]+src=["'](https:\/\/[^"']+)["']/i,
+    /<source[^>]+src=["'](https:\/\/[^"']+)["'][^>]+type=["']video\//i,
+    /<source[^>]+type=["']video\/[^"']+["'][^>]+src=["'](https:\/\/[^"']+)["']/i,
+    /data-video=["'](https:\/\/[^"']+)["']/i,
+  ]);
+
+  const rawAudioUrl = extractFirstCdnMatch(html, [
+    /<audio[^>]+src=["'](https:\/\/[^"']+)["']/i,
+    /<source[^>]+src=["'](https:\/\/[^"']+)["'][^>]+type=["']audio\//i,
+    /<source[^>]+type=["']audio\/[^"']+["'][^>]+src=["'](https:\/\/[^"']+)["']/i,
+    /data-audio=["'](https:\/\/[^"']+)["']/i,
+    /class=["'][^"']*tgme_widget_message_voice[^"']*["'][^>]*src=["'](https:\/\/[^"']+)["']/i,
+    /src=["'](https:\/\/[^"']+)["'][^>]*class=["'][^"']*tgme_widget_message_voice[^"']*["']/i,
+  ]);
+
+  const documentUrl = extractFirstCdnMatch(html, [
+    /href=["'](https:\/\/(?:cdn\d*\.telegram-cdn\.org|[a-z0-9-]+\.cdn-telegram\.org|[a-z0-9-]+\.telesco\.pe)\/file\/[^"']+)["']/i,
+    /data-file=["'](https:\/\/[^"']+)["']/i,
+  ]);
+
+  const posterUrl = extractFirstCdnMatch(html, [
+    /<video[^>]+poster=["'](https:\/\/[^"']+)["']/i,
+  ]);
+
+  const docTitleMatch = html.match(
+    /class=["'][^"']*tgme_widget_message_document_title[^"']*["'][^>]*>([^<]+)</i
+  );
+  const documentTitle = docTitleMatch?.[1] ? decodeHtmlEntities(docTitleMatch[1].trim()) : undefined;
+
+  const isDocumentAudio =
+    Boolean(documentUrl) &&
+    /\.(mp3|m4a|ogg|oga|opus|wav|aac|flac|weba)(\?|$)/i.test(`${documentTitle || ''} ${documentUrl}`);
+  const audioUrl = rawAudioUrl || (isDocumentAudio ? documentUrl : undefined);
+
+  let mediaKind: ResolvedTelegramMedia['mediaKind'] = 'embed';
+  if (videoUrl) mediaKind = 'video';
+  else if (audioUrl) mediaKind = 'audio';
+  else if (documentUrl && /\.pdf(\?|$)/i.test(`${documentTitle || ''} ${documentUrl}`)) mediaKind = 'pdf';
+
+  return { videoUrl, audioUrl, documentUrl, documentTitle, posterUrl, mediaKind };
+}
+
 async function fetchTelegramHtml(targetUrl: string): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 7000);
@@ -138,59 +191,38 @@ export async function resolveTelegramPost(rawUrl: string): Promise<ResolvedTeleg
   }
 
   const embedHtml = await fetchTelegramHtml(`${post.cleanOpenUrl}?embed=1&single=1`);
-  const webHtml = embedHtml ? '' : await fetchTelegramHtml(`https://t.me/s/${post.channel}/${post.messageId}`);
-  const html = embedHtml || webHtml;
+  let extracted = embedHtml ? extractMediaFromHtml(embedHtml) : extractMediaFromHtml('');
 
-  const videoUrl = extractFirstCdnMatch(html, [
-    /<video[^>]+src=["'](https:\/\/[^"']+)["']/i,
-    /<source[^>]+src=["'](https:\/\/[^"']+)["'][^>]+type=["']video\//i,
-    /data-video=["'](https:\/\/[^"']+)["']/i,
-  ]);
+  if (!extracted.videoUrl && !extracted.audioUrl && !extracted.documentUrl) {
+    const webHtml = await fetchTelegramHtml(`https://t.me/s/${post.channel}/${post.messageId}`);
+    if (webHtml) {
+      const postChunk = sliceTargetPostHtml(webHtml, post.channel, post.messageId);
+      extracted = extractMediaFromHtml(postChunk);
+    }
+  }
 
-  const audioUrl = extractFirstCdnMatch(html, [
-    /<audio[^>]+src=["'](https:\/\/[^"']+)["']/i,
-    /<source[^>]+src=["'](https:\/\/[^"']+)["'][^>]+type=["']audio\//i,
-    /data-audio=["'](https:\/\/[^"']+)["']/i,
-    /class=["'][^"']*tgme_widget_message_voice[^"']*["'][^>]*src=["'](https:\/\/[^"']+)["']/i,
-  ]);
-
-  const documentUrl = extractFirstCdnMatch(html, [
-    /href=["'](https:\/\/cdn[^"']*\.telegram-cdn\.org\/file\/[^"']+)["']/i,
-  ]);
-
-  const posterUrl = extractFirstCdnMatch(html, [
-    /<video[^>]+poster=["'](https:\/\/[^"']+)["']/i,
-  ]);
-
-  const docTitleMatch = html.match(
-    /class=["'][^"']*tgme_widget_message_document_title[^"']*["'][^>]*>([^<]+)</i
-  );
-  const documentTitle = docTitleMatch?.[1] ? decodeHtmlEntities(docTitleMatch[1].trim()) : undefined;
-
-  let mediaKind: ResolvedTelegramMedia['mediaKind'] = 'embed';
-  if (videoUrl) mediaKind = 'video';
-  else if (audioUrl) mediaKind = 'audio';
-  else if (documentUrl && /\.pdf(\?|$)/i.test(`${documentTitle || ''} ${documentUrl}`)) mediaKind = 'pdf';
-
+  const resolved = Boolean(extracted.videoUrl || extracted.audioUrl || extracted.documentUrl);
   const payload: ResolvedTelegramMedia = {
-    resolved: Boolean(videoUrl || audioUrl || documentUrl),
+    resolved,
     isPublicPost: true,
     channel: post.channel,
     messageId: post.messageId,
-    mediaKind,
-    videoUrl,
-    audioUrl,
-    documentUrl,
-    documentTitle,
-    posterUrl,
+    mediaKind: extracted.mediaKind,
+    videoUrl: extracted.videoUrl,
+    audioUrl: extracted.audioUrl,
+    documentUrl: extracted.documentUrl,
+    documentTitle: extracted.documentTitle,
+    posterUrl: extracted.posterUrl,
     embedUrl: post.embedUrl,
     openUrl: post.cleanOpenUrl,
   };
 
-  resolveCache.set(post.cleanOpenUrl, {
-    expiresAt: Date.now() + CACHE_TTL_MS,
-    payload,
-  });
+  if (resolved) {
+    resolveCache.set(post.cleanOpenUrl, {
+      expiresAt: Date.now() + CACHE_TTL_MS,
+      payload,
+    });
+  }
 
   return payload;
 }

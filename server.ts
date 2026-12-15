@@ -131,6 +131,59 @@ async function fetchTelegramHtml(targetUrl: string): Promise<string> {
   }
 }
 
+function sliceTargetPostHtml(html: string, channel: string, messageId: string): string {
+  const markerRe = new RegExp(`data-post=["']${channel}/${messageId}["']`, 'i');
+  const startMatch = markerRe.exec(html);
+  if (!startMatch) return html;
+  const fromIdx = startMatch.index;
+  const nextPostIdx = html.indexOf('data-post=', fromIdx + startMatch[0].length);
+  return nextPostIdx > fromIdx ? html.slice(fromIdx, nextPostIdx) : html.slice(fromIdx);
+}
+
+function extractMediaFromHtml(html: string) {
+  const videoUrl = extractFirstCdnMatch(html, [
+    /<video[^>]+src=["'](https:\/\/[^"']+)["']/i,
+    /<source[^>]+src=["'](https:\/\/[^"']+)["'][^>]+type=["']video\//i,
+    /<source[^>]+type=["']video\/[^"']+["'][^>]+src=["'](https:\/\/[^"']+)["']/i,
+    /data-video=["'](https:\/\/[^"']+)["']/i,
+  ]);
+
+  const rawAudioUrl = extractFirstCdnMatch(html, [
+    /<audio[^>]+src=["'](https:\/\/[^"']+)["']/i,
+    /<source[^>]+src=["'](https:\/\/[^"']+)["'][^>]+type=["']audio\//i,
+    /<source[^>]+type=["']audio\/[^"']+["'][^>]+src=["'](https:\/\/[^"']+)["']/i,
+    /data-audio=["'](https:\/\/[^"']+)["']/i,
+    /class=["'][^"']*tgme_widget_message_voice[^"']*["'][^>]*src=["'](https:\/\/[^"']+)["']/i,
+    /src=["'](https:\/\/[^"']+)["'][^>]*class=["'][^"']*tgme_widget_message_voice[^"']*["']/i,
+  ]);
+
+  const documentUrl = extractFirstCdnMatch(html, [
+    /href=["'](https:\/\/(?:cdn\d*\.telegram-cdn\.org|[a-z0-9-]+\.cdn-telegram\.org|[a-z0-9-]+\.telesco\.pe)\/file\/[^"']+)["']/i,
+    /data-file=["'](https:\/\/[^"']+)["']/i,
+  ]);
+
+  const posterUrl = extractFirstCdnMatch(html, [
+    /<video[^>]+poster=["'](https:\/\/[^"']+)["']/i,
+  ]);
+
+  const docTitleMatch = html.match(
+    /class=["'][^"']*tgme_widget_message_document_title[^"']*["'][^>]*>([^<]+)</i
+  );
+  const documentTitle = docTitleMatch?.[1] ? decodeHtmlEntities(docTitleMatch[1].trim()) : undefined;
+
+  const isDocumentAudio =
+    Boolean(documentUrl) &&
+    /\.(mp3|m4a|ogg|oga|opus|wav|aac|flac|weba)(\?|$)/i.test(`${documentTitle || ''} ${documentUrl}`);
+  const audioUrl = rawAudioUrl || (isDocumentAudio ? documentUrl : undefined);
+
+  let mediaKind: ResolvedTelegramMedia['mediaKind'] = 'embed';
+  if (videoUrl) mediaKind = 'video';
+  else if (audioUrl) mediaKind = 'audio';
+  else if (documentUrl && /\.pdf(\?|$)/i.test(`${documentTitle || ''} ${documentUrl}`)) mediaKind = 'pdf';
+
+  return { videoUrl, audioUrl, documentUrl, documentTitle, posterUrl, mediaKind };
+}
+
 async function resolveTelegramPost(rawUrl: string): Promise<ResolvedTelegramMedia> {
   const post = parsePublicTelegramPost(rawUrl);
   if (!post) {
@@ -148,59 +201,38 @@ async function resolveTelegramPost(rawUrl: string): Promise<ResolvedTelegramMedi
   }
 
   const embedHtml = await fetchTelegramHtml(`${post.cleanOpenUrl}?embed=1&single=1`);
-  const webHtml = embedHtml ? '' : await fetchTelegramHtml(`https://t.me/s/${post.channel}/${post.messageId}`);
-  const html = embedHtml || webHtml;
+  let extracted = embedHtml ? extractMediaFromHtml(embedHtml) : extractMediaFromHtml('');
 
-  const videoUrl = extractFirstCdnMatch(html, [
-    /<video[^>]+src=["'](https:\/\/[^"']+)["']/i,
-    /<source[^>]+src=["'](https:\/\/[^"']+)["'][^>]+type=["']video\//i,
-    /data-video=["'](https:\/\/[^"']+)["']/i,
-  ]);
+  if (!extracted.videoUrl && !extracted.audioUrl && !extracted.documentUrl) {
+    const webHtml = await fetchTelegramHtml(`https://t.me/s/${post.channel}/${post.messageId}`);
+    if (webHtml) {
+      const postChunk = sliceTargetPostHtml(webHtml, post.channel, post.messageId);
+      extracted = extractMediaFromHtml(postChunk);
+    }
+  }
 
-  const audioUrl = extractFirstCdnMatch(html, [
-    /<audio[^>]+src=["'](https:\/\/[^"']+)["']/i,
-    /<source[^>]+src=["'](https:\/\/[^"']+)["'][^>]+type=["']audio\//i,
-    /data-audio=["'](https:\/\/[^"']+)["']/i,
-    /class=["'][^"']*tgme_widget_message_voice[^"']*["'][^>]*src=["'](https:\/\/[^"']+)["']/i,
-  ]);
-
-  const documentUrl = extractFirstCdnMatch(html, [
-    /href=["'](https:\/\/cdn[^"']*\.telegram-cdn\.org\/file\/[^"']+)["']/i,
-  ]);
-
-  const posterUrl = extractFirstCdnMatch(html, [
-    /<video[^>]+poster=["'](https:\/\/[^"']+)["']/i,
-  ]);
-
-  const docTitleMatch = html.match(
-    /class=["'][^"']*tgme_widget_message_document_title[^"']*["'][^>]*>([^<]+)</i
-  );
-  const documentTitle = docTitleMatch?.[1] ? decodeHtmlEntities(docTitleMatch[1].trim()) : undefined;
-
-  let mediaKind: ResolvedTelegramMedia['mediaKind'] = 'embed';
-  if (videoUrl) mediaKind = 'video';
-  else if (audioUrl) mediaKind = 'audio';
-  else if (documentUrl && /\.pdf(\?|$)/i.test(`${documentTitle || ''} ${documentUrl}`)) mediaKind = 'pdf';
-
+  const resolved = Boolean(extracted.videoUrl || extracted.audioUrl || extracted.documentUrl);
   const payload: ResolvedTelegramMedia = {
-    resolved: Boolean(videoUrl || audioUrl || documentUrl),
+    resolved,
     isPublicPost: true,
     channel: post.channel,
     messageId: post.messageId,
-    mediaKind,
-    videoUrl,
-    audioUrl,
-    documentUrl,
-    documentTitle,
-    posterUrl,
+    mediaKind: extracted.mediaKind,
+    videoUrl: extracted.videoUrl,
+    audioUrl: extracted.audioUrl,
+    documentUrl: extracted.documentUrl,
+    documentTitle: extracted.documentTitle,
+    posterUrl: extracted.posterUrl,
     embedUrl: post.embedUrl,
     openUrl: post.cleanOpenUrl,
   };
 
-  resolveCache.set(post.cleanOpenUrl, {
-    expiresAt: Date.now() + CACHE_TTL_MS,
-    payload,
-  });
+  if (resolved) {
+    resolveCache.set(post.cleanOpenUrl, {
+      expiresAt: Date.now() + CACHE_TTL_MS,
+      payload,
+    });
+  }
 
   return payload;
 }
@@ -450,21 +482,49 @@ async function startServer() {
     req.on('close', () => controller.abort());
 
     try {
-      const upstreamHeaders: Record<string, string> = {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-      };
       const rangeHeader = req.headers.range;
-      if (typeof rangeHeader === 'string' && /^bytes=\d*-\d*$/i.test(rangeHeader)) {
-        upstreamHeaders.Range = rangeHeader;
+      let currentUrl = allowedUrl.toString();
+      let upstream: globalThis.Response | null = null;
+
+      for (let hop = 0; hop < 6; hop++) {
+        const parsedHop = isAllowedTelegramCdnUrl(currentUrl);
+        if (!parsedHop) {
+          upstream = null;
+          break;
+        }
+        const upstreamHeaders: Record<string, string> = {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        };
+        if (typeof rangeHeader === 'string' && /^bytes=\d*-\d*$/i.test(rangeHeader)) {
+          upstreamHeaders.Range = rangeHeader;
+        }
+
+        const resp = await fetch(parsedHop.toString(), {
+          method: 'GET',
+          headers: upstreamHeaders,
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+
+        if (resp.status >= 300 && resp.status < 400) {
+          const location = resp.headers.get('location');
+          if (!location) {
+            upstream = null;
+            break;
+          }
+          currentUrl = new URL(location, parsedHop.toString()).toString();
+          continue;
+        }
+
+        upstream = resp;
+        break;
       }
 
-      const upstream = await fetch(allowedUrl.toString(), {
-        method: 'GET',
-        headers: upstreamHeaders,
-        redirect: 'manual',
-        signal: controller.signal,
-      });
+      if (!upstream) {
+        res.status(502).send('Invalid Telegram media redirect');
+        return;
+      }
 
       if (!upstream.ok && upstream.status !== 206) {
         res.status(upstream.status).send('Media unavailable');
@@ -472,7 +532,7 @@ async function startServer() {
       }
 
       const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
-      const safeType = /^(video|audio|image|application\/pdf|application\/octet-stream)/i.test(
+      const safeType = /^(video|audio|image|application\/pdf|application\/octet-stream|application\/ogg)/i.test(
         contentType
       )
         ? contentType
@@ -481,9 +541,7 @@ async function startServer() {
       res.status(upstream.status);
       res.setHeader('Content-Type', safeType);
       res.setHeader('Cache-Control', 'private, max-age=3600');
-
-      const acceptRanges = upstream.headers.get('accept-ranges');
-      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
 
       const contentLength = upstream.headers.get('content-length');
       if (contentLength) res.setHeader('Content-Length', contentLength);
@@ -491,7 +549,7 @@ async function startServer() {
       const contentRange = upstream.headers.get('content-range');
       if (contentRange) res.setHeader('Content-Range', contentRange);
 
-      if (!upstream.body) {
+      if (req.method === 'HEAD' || !upstream.body) {
         res.end();
         return;
       }
@@ -526,47 +584,97 @@ async function startServer() {
       );
     };
 
-    const controller = new AbortController();
-    req.on('close', () => controller.abort());
-
-    try {
-      const rangeHeader = req.headers.range;
-      let currentUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveId)}&confirm=t`;
-      let upstream: globalThis.Response | null = null;
-
-      for (let hop = 0; hop < 6; hop++) {
+    const fetchDriveHops = async (
+      startUrl: string,
+      rangeVal: string | string[] | undefined,
+      signal: AbortSignal
+    ) => {
+      let currentUrl = startUrl;
+      for (let hop = 0; hop < 8; hop++) {
         const parsed = new URL(currentUrl);
         if (parsed.protocol !== 'https:' || !isAllowedDriveHost(parsed.hostname)) {
-          upstream = null;
-          break;
+          return null;
         }
         const upstreamHeaders: Record<string, string> = {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
         };
-        if (typeof rangeHeader === 'string' && /^bytes=\d*-\d*$/i.test(rangeHeader)) {
-          upstreamHeaders.Range = rangeHeader;
+        if (typeof rangeVal === 'string' && /^bytes=\d*-\d*$/i.test(rangeVal)) {
+          upstreamHeaders.Range = rangeVal;
         }
 
         const resp = await fetch(currentUrl, {
           method: 'GET',
           headers: upstreamHeaders,
           redirect: 'manual',
-          signal: controller.signal,
+          signal,
         });
 
         if (resp.status >= 300 && resp.status < 400) {
           const location = resp.headers.get('location');
-          if (!location) {
-            upstream = null;
-            break;
-          }
+          if (!location) return null;
           currentUrl = new URL(location, currentUrl).toString();
           continue;
         }
 
-        upstream = resp;
-        break;
+        return resp;
+      }
+      return null;
+    };
+
+    const controller = new AbortController();
+    req.on('close', () => controller.abort());
+
+    try {
+      const rangeHeader = req.headers.range;
+      const candidates = [
+        `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download&confirm=t`,
+        `https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveId)}&confirm=t`,
+      ];
+
+      let upstream: globalThis.Response | null = null;
+      for (const candidate of candidates) {
+        const resp = await fetchDriveHops(candidate, rangeHeader, controller.signal);
+        if (!resp) continue;
+
+        const ct = resp.headers.get('content-type') || '';
+        if (resp.ok && /text\/html/i.test(ct)) {
+          const html = await resp.text().catch(() => '');
+          const actionMatch = html.match(
+            /action=["'](https:\/\/drive\.usercontent\.google\.com\/download[^"']*)["']/i
+          );
+          const confirmMatch = html.match(/name=["']confirm["']\s+value=["']([^"']+)["']/i);
+          const uuidMatch = html.match(/name=["']uuid["']\s+value=["']([^"']+)["']/i);
+          let nextUrl: string | null = null;
+          if (actionMatch?.[1]) {
+            const parsedAction = new URL(actionMatch[1].replace(/&amp;/g, '&'));
+            parsedAction.searchParams.set('id', driveId);
+            parsedAction.searchParams.set('export', 'download');
+            parsedAction.searchParams.set('confirm', confirmMatch?.[1] || 't');
+            if (uuidMatch?.[1]) parsedAction.searchParams.set('uuid', uuidMatch[1]);
+            nextUrl = parsedAction.toString();
+          } else {
+            const hrefMatch = html.match(/href=["'](https:\/\/[^"']*confirm=[^"']+)["']/i);
+            if (hrefMatch?.[1]) nextUrl = hrefMatch[1].replace(/&amp;/g, '&');
+          }
+          if (nextUrl) {
+            const confirmed = await fetchDriveHops(nextUrl, rangeHeader, controller.signal);
+            if (confirmed) {
+              upstream = confirmed;
+              break;
+            }
+          }
+          continue;
+        }
+
+        if (resp.ok || resp.status === 206) {
+          upstream = resp;
+          break;
+        }
+      }
+
+      if (!upstream) {
+        upstream = await fetchDriveHops(candidates[0], rangeHeader, controller.signal);
       }
 
       if (!upstream) {
@@ -600,7 +708,7 @@ async function startServer() {
       const contentRange = upstream.headers.get('content-range');
       if (contentRange) res.setHeader('Content-Range', contentRange);
 
-      if (!upstream.body) {
+      if (req.method === 'HEAD' || !upstream.body) {
         res.end();
         return;
       }

@@ -54,8 +54,12 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/assets/aistudio/image_*.png'],
+          globPatterns: ['**/*.{js,css,html,ico,png,webp,svg,woff,woff2}'],
+          globIgnores: [
+            '**/assets/aistudio/image_*.png',
+            '**/assets/aistudio/Emerald_and_Gold_*.png',
+            '**/assets/hero-zulfi.webp',
+          ],
           navigateFallbackDenylist: [/^\/api\//, /^\/src\//, /^\/@/, /^\/node_modules\//],
           maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           runtimeCaching: [

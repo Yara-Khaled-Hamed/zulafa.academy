@@ -3,9 +3,7 @@ import { deleteUser, onAuthStateChanged, signOut, type User } from 'firebase/aut
 import { auth } from './lib/firebase';
 import { lazyWithRetry } from './lib/lazyWithRetry';
 import {
-  checkAdminAccess,
   createOrUpdateStudentProfile,
-  getAdminPasswordHash,
   getPreEnrolledStudent,
   getStudentProfile,
   listCohorts,
@@ -13,23 +11,25 @@ import {
   listQuizzesForCohort,
   listSubmissionsForStudent,
   markPreEnrolledClaimed,
+  resolveAdminContext,
 } from './lib/academyService';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar, type ActiveSection } from './components/Navbar';
 import { AuthPortal } from './components/AuthPortal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
-const StudentDashboard = lazyWithRetry(() =>
-  import('./components/StudentDashboard').then((m) => ({ default: m.StudentDashboard }))
-);
-const AdminConsole = lazyWithRetry(() =>
-  import('./components/AdminConsole').then((m) => ({ default: m.AdminConsole }))
-);
-const AccountSettingsModal = lazyWithRetry(() =>
+const loadStudentDashboard = () =>
+  import('./components/StudentDashboard').then((m) => ({ default: m.StudentDashboard }));
+const loadAdminConsole = () =>
+  import('./components/AdminConsole').then((m) => ({ default: m.AdminConsole }));
+const loadAccountSettingsModal = () =>
   import('./components/AccountSettingsModal').then((m) => ({
     default: m.AccountSettingsModal,
-  }))
-);
+  }));
+
+const StudentDashboard = lazyWithRetry(loadStudentDashboard);
+const AdminConsole = lazyWithRetry(loadAdminConsole);
+const AccountSettingsModal = lazyWithRetry(loadAccountSettingsModal);
 import type {
   Cohort,
   Lecture,
@@ -45,6 +45,7 @@ function ZulfiAcademyApp() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminUnlocked, setAdminUnlocked] = useState(false);
   const [adminPasswordHash, setAdminPasswordHash] = useState<string | null>(null);
+  const [adminName, setAdminName] = useState<string | null>(null);
 
   const [cohorts, setCohorts] = useState<Cohort[]>([]);
   const [supervisorCohortId, setSupervisorCohortId] = useState('');
@@ -65,11 +66,17 @@ function ZulfiAcademyApp() {
   const loadWorkspaceData = useCallback(
     async (
       currentUser: User,
-      adminFlag: boolean,
-      preferredSupervisorCohortId?: string,
-      adminCheckDenied = false
+      options?: {
+        preferredSupervisorCohortId?: string;
+        silent?: boolean;
+      }
     ) => {
-      setDataLoading(true);
+      const silent = Boolean(options?.silent);
+      const preferredSupervisorCohortId = options?.preferredSupervisorCohortId;
+      if (!silent) {
+        setDataLoading(true);
+      }
+
       try {
         const pendingEmail = sessionStorage.getItem('zulfi_pending_signup_email') || '';
         const pendingHash = sessionStorage.getItem('zulfi_pending_signup_hash') || '';
@@ -85,7 +92,7 @@ function ZulfiAcademyApp() {
           (p) => p.providerId === 'password'
         );
 
-        let firestorePermissionError = adminCheckDenied;
+        let firestorePermissionError = false;
         const capturePermErr = (err: unknown) => {
           const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
           const code = ((err as { code?: string })?.code || '').toLowerCase();
@@ -99,29 +106,44 @@ function ZulfiAcademyApp() {
           }
         };
 
-        const [activeCohorts, initialProfile, adminHash] = await Promise.all([
-          adminFlag ? listCohorts(true).catch(() => [] as Cohort[]) : Promise.resolve([] as Cohort[]),
+        // Hop 1: Resolve admin privileges + student profile in parallel
+        const [adminCtx, initialProfile] = await Promise.all([
+          resolveAdminContext(currentUser.uid, currentUser.email),
           getStudentProfile(currentUser.uid).catch((err) => {
             capturePermErr(err);
             return null;
           }),
-          adminFlag
-            ? getAdminPasswordHash(currentUser.uid, currentUser.email).catch((err) => {
-                capturePermErr(err);
-                return null;
-              })
-            : Promise.resolve(null),
         ]);
+
+        const adminFlag = adminCtx.isAdmin;
+        const adminHash = adminCtx.passwordHash;
+        if (adminCtx.permissionDenied) {
+          firestorePermissionError = true;
+        }
+
+        setIsAdmin(adminFlag);
+        setAdminName(adminCtx.adminName);
+
+        if (adminFlag) {
+          void loadAdminConsole();
+        }
 
         let profile = initialProfile;
         let pre: PreEnrolledStudent | null = null;
-        if (!profile && currentUser.email) {
-          try {
-            pre = await getPreEnrolledStudent(currentUser.email);
-          } catch (err) {
-            capturePermErr(err);
-            pre = null;
-          }
+        let activeCohorts: Cohort[] = [];
+
+        if (adminFlag || (!profile && currentUser.email)) {
+          const [fetchedCohorts, fetchedPre] = await Promise.all([
+            adminFlag ? listCohorts(true).catch(() => [] as Cohort[]) : Promise.resolve([] as Cohort[]),
+            !profile && currentUser.email
+              ? getPreEnrolledStudent(currentUser.email).catch((err) => {
+                  capturePermErr(err);
+                  return null;
+                })
+              : Promise.resolve(null),
+          ]);
+          activeCohorts = fetchedCohorts;
+          pre = fetchedPre;
         }
 
         const permErrorMessage =
@@ -226,7 +248,7 @@ function ZulfiAcademyApp() {
           setQuizzes(quizList);
           setSubmissions(subList);
 
-          if (adminSession && !verifiedSession) {
+          if (!silent && adminSession && !verifiedSession) {
             setActiveSection('admin');
           }
         } else {
@@ -247,18 +269,22 @@ function ZulfiAcademyApp() {
             setLectures(lecList);
             setQuizzes(quizList);
             setSubmissions([]);
-            setActiveSection((prev) => (prev === 'lectures' ? 'admin' : prev));
+            if (!silent) {
+              setActiveSection((prev) => (prev === 'lectures' ? 'admin' : prev));
+            }
           } else {
             setLectures([]);
             setQuizzes([]);
             setSubmissions([]);
-            if (adminSession) {
+            if (!silent && adminSession) {
               setActiveSection('admin');
             }
           }
         }
       } finally {
-        setDataLoading(false);
+        if (!silent) {
+          setDataLoading(false);
+        }
       }
     },
     []
@@ -270,13 +296,10 @@ function ZulfiAcademyApp() {
         setDataLoading(true);
         setUser(nextUser);
         setLoginViewOpen(false);
+        // Preload portal code in parallel with Firestore queries
+        void loadStudentDashboard();
         try {
-          const { isAdmin: adminFlag, permissionDenied } = await checkAdminAccess(
-            nextUser.uid,
-            nextUser.email
-          );
-          setIsAdmin(adminFlag);
-          await loadWorkspaceData(nextUser, adminFlag, undefined, permissionDenied);
+          await loadWorkspaceData(nextUser);
         } catch {
           setDataLoading(false);
         } finally {
@@ -287,6 +310,7 @@ function ZulfiAcademyApp() {
         setIsAdmin(false);
         setAdminUnlocked(false);
         setAdminPasswordHash(null);
+        setAdminName(null);
         setStudentProfile(null);
         setPreEnrolled(null);
         setPinUnlocked(false);
@@ -316,7 +340,7 @@ function ZulfiAcademyApp() {
     if (!cohort) return;
     const saved = await createOrUpdateStudentProfile({
       uid: user.uid,
-      fullName: user.displayName || 'مشرف الأكاديمية',
+      fullName: adminName || user.displayName || 'مشرف الأكاديمية',
       email: user.email,
       cohortId: cohort.id,
       cohortName: cohort.name,
@@ -326,7 +350,7 @@ function ZulfiAcademyApp() {
     sessionStorage.setItem(`zulfi_pin_verified_${user.uid}`, '1');
     setStudentProfile(saved);
     setPinUnlocked(true);
-    await loadWorkspaceData(user, isAdmin);
+    await loadWorkspaceData(user, { silent: true });
   };
 
   const handleAuthAction = async () => {
@@ -336,6 +360,7 @@ function ZulfiAcademyApp() {
       sessionStorage.removeItem('zulfi_verified_initial_pw');
       setAdminUnlocked(false);
       setAdminPasswordHash(null);
+      setAdminName(null);
       setPreEnrolled(null);
       setAccountModalOpen(false);
       setExternalAuthError('');
@@ -367,7 +392,7 @@ function ZulfiAcademyApp() {
       ? {
           id: user.uid,
           uid: user.uid,
-          fullName: user.displayName || 'مشرف الأكاديمية',
+          fullName: adminName || user.displayName || 'مشرف الأكاديمية',
           email: user.email || '',
           cohortId: selectedSupervisorCohort?.id || '',
           cohortName: selectedSupervisorCohort?.name || 'معاينة الدفعات',
@@ -409,6 +434,7 @@ function ZulfiAcademyApp() {
             isAdmin={isAdmin}
             adminUnlocked={adminUnlocked}
             adminPasswordHash={adminPasswordHash}
+            adminName={adminName}
             preEnrolled={preEnrolled}
             loginViewOpen={loginViewOpen}
             externalError={externalAuthError}
@@ -418,7 +444,7 @@ function ZulfiAcademyApp() {
             onProfileSaved={async (profile) => {
               setStudentProfile(profile);
               if (user) {
-                await loadWorkspaceData(user, isAdmin);
+                await loadWorkspaceData(user, { silent: true });
               }
             }}
             onAdminUnlocked={async (newHash) => {
@@ -426,7 +452,7 @@ function ZulfiAcademyApp() {
               setAdminUnlocked(true);
               setActiveSection('admin');
               if (user) {
-                await loadWorkspaceData(user, isAdmin);
+                await loadWorkspaceData(user);
               }
             }}
             onSignOut={handleAuthAction}
@@ -441,7 +467,12 @@ function ZulfiAcademyApp() {
           >
             <AdminConsole
               onDataChanged={() => {
-                if (user) void loadWorkspaceData(user, isAdmin, supervisorCohortId);
+                if (user) {
+                  void loadWorkspaceData(user, {
+                    preferredSupervisorCohortId: supervisorCohortId,
+                    silent: true,
+                  });
+                }
               }}
             />
           </Suspense>
@@ -489,8 +520,10 @@ function ZulfiAcademyApp() {
             studentProfile={studentProfile}
             isAdmin={isAdmin}
             adminUnlocked={adminUnlocked}
+            adminName={adminName}
             onProfileUpdated={(updated) => setStudentProfile(updated)}
             onAdminPasswordUpdated={(newHash) => setAdminPasswordHash(newHash)}
+            onAdminNameUpdated={(nextName) => setAdminName(nextName)}
             onClose={() => setAccountModalOpen(false)}
           />
         </Suspense>

@@ -41,12 +41,13 @@ import {
   type StudentProfile,
 } from '../types/academy';
 
-const LectureViewer = lazyWithRetry(() =>
-  import('./LectureViewer').then((m) => ({ default: m.LectureViewer }))
-);
-const QuizRunner = lazyWithRetry(() =>
-  import('./QuizRunner').then((m) => ({ default: m.QuizRunner }))
-);
+const loadLectureViewer = () =>
+  import('./LectureViewer').then((m) => ({ default: m.LectureViewer }));
+const loadQuizRunner = () =>
+  import('./QuizRunner').then((m) => ({ default: m.QuizRunner }));
+
+const LectureViewer = lazyWithRetry(loadLectureViewer);
+const QuizRunner = lazyWithRetry(loadQuizRunner);
 
 interface StudentDashboardProps {
   student: StudentProfile;
@@ -99,6 +100,14 @@ export function StudentDashboard({
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadLectureViewer();
+      void loadQuizRunner();
+    }, 300);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const handleMainTouchStart = (e: TouchEvent<HTMLElement>) => {

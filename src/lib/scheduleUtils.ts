@@ -151,13 +151,18 @@ export function getDriveStreamProxyUrl(driveId: string): string {
   return `/api/drive/stream?id=${encodeURIComponent(driveId)}`;
 }
 
-export function resolveTelegramMediaClient(rawUrl: string): Promise<TelegramResolvedMedia | null> {
+export function resolveTelegramMediaClient(
+  rawUrl: string,
+  forceRefresh = false
+): Promise<TelegramResolvedMedia | null> {
   const tg = parseTelegramUrl(rawUrl);
   if (!tg.isTelegram || !tg.canEmbed) return Promise.resolve(null);
 
   const key = tg.openUrl;
-  const existing = telegramClientCache.get(key);
-  if (existing) return existing;
+  if (!forceRefresh) {
+    const existing = telegramClientCache.get(key);
+    if (existing) return existing;
+  }
 
   const req = fetch(`/api/telegram/resolve?url=${encodeURIComponent(key)}`)
     .then(async (res) => {
@@ -166,7 +171,16 @@ export function resolveTelegramMediaClient(rawUrl: string): Promise<TelegramReso
       if (!contentType.includes('application/json')) return null;
       return (await res.json()) as TelegramResolvedMedia;
     })
-    .catch(() => null);
+    .then((parsed) => {
+      if (!parsed || !parsed.resolved) {
+        telegramClientCache.delete(key);
+      }
+      return parsed;
+    })
+    .catch(() => {
+      telegramClientCache.delete(key);
+      return null;
+    });
 
   telegramClientCache.set(key, req);
   return req;

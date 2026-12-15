@@ -14,13 +14,33 @@ function isAllowedDriveHost(hostname: string): boolean {
   );
 }
 
+function extractDriveConfirmUrl(html: string, fallbackDriveId: string): string | null {
+  const actionMatch = html.match(/action=["'](https:\/\/drive\.usercontent\.google\.com\/download[^"']*)["']/i);
+  const confirmMatch = html.match(/name=["']confirm["']\s+value=["']([^"']+)["']/i);
+  const uuidMatch = html.match(/name=["']uuid["']\s+value=["']([^"']+)["']/i);
+  if (actionMatch?.[1]) {
+    const base = actionMatch[1].replace(/&amp;/g, '&');
+    const url = new URL(base);
+    url.searchParams.set('id', fallbackDriveId);
+    url.searchParams.set('export', 'download');
+    url.searchParams.set('confirm', confirmMatch?.[1] || 't');
+    if (uuidMatch?.[1]) url.searchParams.set('uuid', uuidMatch[1]);
+    return url.toString();
+  }
+  const directMatch = html.match(/href=["'](https:\/\/[^"']*confirm=[^"']+)["']/i);
+  if (directMatch?.[1]) {
+    return directMatch[1].replace(/&amp;/g, '&');
+  }
+  return null;
+}
+
 async function fetchDriveWithRedirects(
   initialUrl: string,
   rangeHeader: string | undefined,
   signal: AbortSignal
 ): Promise<Response | null> {
   let currentUrl = initialUrl;
-  for (let hop = 0; hop < 6; hop++) {
+  for (let hop = 0; hop < 8; hop++) {
     const parsed = new URL(currentUrl);
     if (parsed.protocol !== 'https:' || !isAllowedDriveHost(parsed.hostname)) {
       return null;
@@ -54,6 +74,39 @@ async function fetchDriveWithRedirects(
   return null;
 }
 
+async function resolveDriveMediaResponse(
+  driveId: string,
+  rangeHeader: string | undefined,
+  signal: AbortSignal
+): Promise<Response | null> {
+  const candidates = [
+    `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download&confirm=t`,
+    `https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveId)}&confirm=t`,
+  ];
+
+  for (const candidate of candidates) {
+    const resp = await fetchDriveWithRedirects(candidate, rangeHeader, signal);
+    if (!resp) continue;
+
+    const ct = resp.headers.get('content-type') || '';
+    if (resp.ok && /text\/html/i.test(ct)) {
+      const html = await resp.text().catch(() => '');
+      const confirmUrl = extractDriveConfirmUrl(html, driveId);
+      if (confirmUrl) {
+        const confirmed = await fetchDriveWithRedirects(confirmUrl, rangeHeader, signal);
+        if (confirmed) return confirmed;
+      }
+      continue;
+    }
+
+    if (resp.ok || resp.status === 206) {
+      return resp;
+    }
+  }
+
+  return fetchDriveWithRedirects(candidates[0], rangeHeader, signal);
+}
+
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.statusCode = 405;
@@ -74,8 +127,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   try {
     const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
-    const initialUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveId)}&confirm=t`;
-    const upstream = await fetchDriveWithRedirects(initialUrl, rangeHeader, controller.signal);
+    const upstream = await resolveDriveMediaResponse(driveId, rangeHeader, controller.signal);
 
     if (!upstream) {
       res.statusCode = 502;

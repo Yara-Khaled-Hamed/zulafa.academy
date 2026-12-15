@@ -26,8 +26,10 @@ import {
   deleteLecture,
   deleteQuiz,
   deleteStudentRecord,
+  extractAdminDisplayInfo,
   flagStudentMustChangePassword,
   listAdminEmails,
+  listAdminRecords,
   listAllLectures,
   listAllQuizzes,
   listAllStudents,
@@ -36,9 +38,11 @@ import {
   listPreEnrolledStudents,
   removeAdminEmail,
   resetPreEnrolledStudentPassword,
+  saveAdminDisplayName,
   saveCohort,
   saveLecture,
   saveQuiz,
+  updateAdminEmailInfo,
   updateAdminEmailPassword,
   updateStudentProfileAdmin,
   updateStudentStatus,
@@ -54,6 +58,7 @@ import {
   FIELD_LIMITS,
   SUBJECT_OPTIONS,
   type AdminEmailEntry,
+  type AdminRecord,
   type Cohort,
   type Lecture,
   type LectureMaterial,
@@ -78,6 +83,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
   const [tab, setTab] = useState<AdminTab>('cohorts');
   const [loading, setLoading] = useState(true);
+  const [studentsLoading, setStudentsLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -88,14 +94,21 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [preEnrolledList, setPreEnrolledList] = useState<PreEnrolledStudent[]>([]);
   const [submissions, setSubmissions] = useState<QuizSubmission[]>([]);
   const [adminEmails, setAdminEmails] = useState<AdminEmailEntry[]>([]);
+  const [adminRecords, setAdminRecords] = useState<AdminRecord[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Admin Email Form State
+  // Admin Email & Display Name Form State
+  const [newAdminName, setNewAdminName] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminNote, setNewAdminNote] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [editingAdminEmail, setEditingAdminEmail] = useState<string | null>(null);
   const [editingAdminPass, setEditingAdminPass] = useState('');
+  const [editingAdminInfoEmail, setEditingAdminInfoEmail] = useState<string | null>(null);
+  const [editAdminNameInput, setEditAdminNameInput] = useState('');
+  const [editAdminNoteInput, setEditAdminNoteInput] = useState('');
+  const [editingPrimaryAdminName, setEditingPrimaryAdminName] = useState(false);
+  const [primaryAdminNameInput, setPrimaryAdminNameInput] = useState('');
 
   // Excel & Single Student Registration State
   const [importCohortId, setImportCohortId] = useState('');
@@ -175,25 +188,71 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     { prompt: '', options: ['', '', '', ''], correctIndex: 0 },
   ]);
 
+  const refreshCohorts = async () => {
+    const cList = await listCohorts(false);
+    setCohorts(cList);
+  };
+
+  const refreshLectures = async () => {
+    const lList = await listAllLectures();
+    setLectures(lList);
+  };
+
+  const refreshQuizzes = async () => {
+    const qList = await listAllQuizzes();
+    setQuizzes(qList);
+  };
+
+  const refreshStudents = async () => {
+    const [sList, preList] = await Promise.all([
+      listAllStudents(),
+      listPreEnrolledStudents(),
+    ]);
+    setStudents(sList);
+    setPreEnrolledList(preList);
+  };
+
+  const refreshAdmins = async () => {
+    if (!isPrimaryAdmin) return;
+    const [emailList, recList] = await Promise.all([
+      listAdminEmails(),
+      listAdminRecords(),
+    ]);
+    setAdminEmails(emailList);
+    setAdminRecords(recList);
+  };
+
   const loadAllAdminData = async () => {
     setLoading(true);
+    setStudentsLoading(true);
+
+    const heavyPromise = Promise.all([
+      listAllStudents(),
+      listPreEnrolledStudents(),
+      listAllSubmissions(),
+    ])
+      .then(([sList, preList, subList]) => {
+        setStudents(sList);
+        setPreEnrolledList(preList);
+        setSubmissions(subList);
+      })
+      .finally(() => {
+        setStudentsLoading(false);
+      });
+
     try {
-      const [cList, lList, qList, sList, preList, subList, adminList] = await Promise.all([
+      const [cList, lList, qList, adminList, adminRecs] = await Promise.all([
         listCohorts(false),
         listAllLectures(),
         listAllQuizzes(),
-        listAllStudents(),
-        listPreEnrolledStudents(),
-        listAllSubmissions(),
         isPrimaryAdmin ? listAdminEmails() : Promise.resolve([]),
+        isPrimaryAdmin ? listAdminRecords() : Promise.resolve([]),
       ]);
       setCohorts(cList);
       setLectures(lList);
       setQuizzes(qList);
-      setStudents(sList);
-      setPreEnrolledList(preList);
-      setSubmissions(subList);
       setAdminEmails(adminList);
+      setAdminRecords(adminRecs);
       if (!lecCohortId && cList[0]) setLecCohortId(cList[0].id);
       if (!quizCohortId && cList[0]) setQuizCohortId(cList[0].id);
       if (!importCohortId && cList[0]) setImportCohortId(cList[0].id);
@@ -201,6 +260,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     } finally {
       setLoading(false);
     }
+
+    await heavyPromise;
   };
 
   useEffect(() => {
@@ -237,7 +298,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       });
       setFeedback({ type: 'ok', text: editingCohortId ? 'تم تحديث بيانات الدفعة.' : 'تمت إضافة الدفعة بنجاح.' });
       resetCohortForm();
-      await loadAllAdminData();
+      await refreshCohorts();
       onDataChanged();
     } catch {
       setFeedback({ type: 'err', text: 'تعذر حفظ الدفعة. تحقق من صحة الحقول.' });
@@ -291,7 +352,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       });
       setFeedback({ type: 'ok', text: editingLectureId ? 'تم تحديث المحاضرة.' : 'تمت إضافة المحاضرة والمرفقات العلمية.' });
       resetLectureForm();
-      await loadAllAdminData();
+      await refreshLectures();
       onDataChanged();
     } catch {
       setFeedback({ type: 'err', text: 'تعذر حفظ المحاضرة. تأكد من جميع الحقول.' });
@@ -441,7 +502,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       setParsedExcelRows([]);
       setExcelInvalidCount(0);
       setExcelFileName('');
-      await loadAllAdminData();
+      await refreshStudents();
     } catch {
       setFeedback({ type: 'err', text: 'تعذر استيراد بيانات الطلبة. يرجى المحاولة مرة أخرى.' });
     } finally {
@@ -495,7 +556,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         type: 'ok',
         text: `تم إدراج الطالب "${cleanName}" في "${targetCohort.name}" بكلمة المرور المحددة في قاعدة البيانات.`,
       });
-      await loadAllAdminData();
+      await refreshStudents();
     } catch {
       setFeedback({ type: 'err', text: 'تعذر تسجيل بيانات الطالب. يرجى المحاولة مرة أخرى.' });
     } finally {
@@ -561,7 +622,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       });
       setFeedback({ type: 'ok', text: editingQuizId ? 'تم تحديث الاختبار.' : 'تم إنشاء الاختبار المجدول.' });
       resetQuizForm();
-      await loadAllAdminData();
+      await refreshQuizzes();
       onDataChanged();
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : '';
@@ -576,6 +637,30 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   };
 
   const cohortMap = new Map(cohorts.map((c) => [c.id, c.name]));
+
+  const adminRecordByEmail = useMemo(() => {
+    const map = new Map<string, AdminRecord>();
+    adminRecords.forEach((rec) => {
+      if (rec.email) {
+        map.set(rec.email.trim().toLowerCase(), rec);
+      }
+    });
+    return map;
+  }, [adminRecords]);
+
+  const primaryAdminRecord = useMemo(() => {
+    const uid = auth.currentUser?.uid;
+    return (
+      adminRecords.find((r) => r.uid === uid || r.id === uid) ||
+      adminRecordByEmail.get(BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) ||
+      null
+    );
+  }, [adminRecords, adminRecordByEmail]);
+
+  const primaryAdminDisplayName = useMemo(() => {
+    const raw = (primaryAdminRecord?.name || '').trim();
+    return raw && raw !== 'مشرف الأكاديمية' ? raw : '';
+  }, [primaryAdminRecord]);
 
   const lectureById = useMemo(() => {
     const map = new Map<string, Lecture>();
@@ -919,7 +1004,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                             onClick={async () => {
                               await deleteCohort(cohort.id);
                               setConfirmDeleteId(null);
-                              await loadAllAdminData();
+                              await refreshCohorts();
                               onDataChanged();
                             }}
                             className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
@@ -952,7 +1037,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                 existingLecturesCount={lectures.length}
                 onImported={async (msg) => {
                   setFeedback({ type: 'ok', text: msg });
-                  await loadAllAdminData();
+                  await refreshLectures();
                   onDataChanged();
                 }}
                 onError={(msg) => setFeedback({ type: 'err', text: msg })}
@@ -1331,7 +1416,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                               onClick={async () => {
                                 await deleteLecture(lec.id);
                                 setConfirmDeleteId(null);
-                                await loadAllAdminData();
+                                await refreshLectures();
                                 onDataChanged();
                               }}
                               className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
@@ -1735,7 +1820,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                 onClick={async () => {
                                   await deleteQuiz(q.id);
                                   setConfirmDeleteId(null);
-                                  await loadAllAdminData();
+                                  await refreshQuizzes();
                                   onDataChanged();
                                 }}
                                 className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
@@ -2033,7 +2118,11 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   </div>
                 </div>
 
-                {filteredUnifiedStudents.length === 0 ? (
+                {studentsLoading && unifiedStudents.length === 0 ? (
+                  <p className="p-8 text-center text-sm text-slate-500">
+                    جارٍ تحميل قائمة الطلبة والنتائج...
+                  </p>
+                ) : filteredUnifiedStudents.length === 0 ? (
                   <p className="p-8 text-center text-sm text-slate-500">
                     {unifiedStudents.length === 0
                       ? 'لا يوجد طلبة مسجلون بعد.'
@@ -2126,7 +2215,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                             st.studentDocId!,
                                             st.status === 'active' ? 'suspended' : 'active'
                                           );
-                                          await loadAllAdminData();
+                                          await refreshStudents();
                                         }}
                                         className="text-xs font-medium text-slate-700 hover:text-[#0F5A45] underline cursor-pointer"
                                       >
@@ -2153,7 +2242,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                                   type: 'ok',
                                                   text: `تم حذف الطالب "${st.fullName}" من قوائم الأكاديمية.`,
                                                 });
-                                                await loadAllAdminData();
+                                                await refreshStudents();
                                               } catch {
                                                 setFeedback({
                                                   type: 'err',
@@ -2222,7 +2311,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                             type: 'ok',
                                             text: `تم تحديث بيانات الطالب "${cleanName}" بنجاح.`,
                                           });
-                                          await loadAllAdminData();
+                                          await refreshStudents();
                                         } catch {
                                           setFeedback({
                                             type: 'err',
@@ -2312,7 +2401,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                               type: 'ok',
                                               text: `تم إعادة تعيين كلمة المرور للطالب "${st.fullName}" إلى (${resetStudentPassInput.trim()}) بنجاح.`,
                                             });
-                                            await loadAllAdminData();
+                                            await refreshStudents();
                                           } catch {
                                             setFeedback({
                                               type: 'err',
@@ -2419,7 +2508,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                                     type: 'ok',
                                                     text: `سيُطلب من الطالب "${st.fullName}" تعيين كلمة مرور جديدة عند دخوله القادم.`,
                                                   });
-                                                  await loadAllAdminData();
+                                                  await refreshStudents();
                                                 } catch {
                                                   setFeedback({
                                                     type: 'err',
@@ -2474,7 +2563,15 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  const cleanName = newAdminName.trim();
                   const emailVal = sanitizeEmailInput(newAdminEmail).toLowerCase();
+                  if (cleanName.length < 2) {
+                    setFeedback({
+                      type: 'err',
+                      text: 'يرجى كتابة اسم المشرف (حرفان على الأقل).',
+                    });
+                    return;
+                  }
                   if (!emailVal || !emailVal.includes('@')) return;
                   if (newAdminPassword.trim().length < 6) {
                     setFeedback({
@@ -2486,17 +2583,18 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   setBusy(true);
                   setFeedback(null);
                   try {
-                    await addAdminEmail(emailVal, newAdminNote, newAdminPassword);
+                    await addAdminEmail(emailVal, cleanName, newAdminNote, newAdminPassword);
+                    setNewAdminName('');
                     setNewAdminEmail('');
                     setNewAdminNote('');
                     setNewAdminPassword('');
                     setFeedback({
                       type: 'ok',
-                      text: `تم السماح للبريد ${emailVal} بالدخول كمشرف وتعيين كلمة المرور الخاصة به.`,
+                      text: `تمت إضافة المشرف "${cleanName}" (${emailVal}) وتعيين كلمة المرور الخاصة به.`,
                     });
-                    await loadAllAdminData();
+                    await refreshAdmins();
                   } catch {
-                    setFeedback({ type: 'err', text: 'تعذر إضافة البريد. تأكد من صحة البيانات.' });
+                    setFeedback({ type: 'err', text: 'تعذر إضافة المشرف. تأكد من صحة البيانات.' });
                   } finally {
                     setBusy(false);
                   }
@@ -2505,8 +2603,20 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
               >
                 <h2 className="text-xl font-bold text-[#082E23]">إضافة مشرف جديد بالبريد</h2>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  فقط المشرف الأساسي والبريد المضاف في هذه القائمة يُسمح لهم بالدخول إلى لوحة الإدارة بكلمة المرور المحددة لكل بريد.
+                  فقط المشرف الأساسي والمشرفون المدرجون في هذه القائمة يُسمح لهم بالدخول إلى لوحة الإدارة بكلمة المرور المحددة لكل مشرف.
                 </p>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-700">اسم المشرف</label>
+                  <input
+                    type="text"
+                    value={newAdminName}
+                    onChange={(e) => setNewAdminName(e.target.value)}
+                    placeholder="مثال: أ. سارة المنصور"
+                    className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
+                    required
+                  />
+                </div>
 
                 <div className="space-y-1">
                   <label className="block text-xs font-medium text-slate-700">البريد الإلكتروني</label>
@@ -2560,14 +2670,80 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
               </form>
 
               <div className="lg:col-span-7 bg-white border border-[#E8DFC8] rounded-xl divide-y divide-[#E8DFC8]">
-                <div className="p-5 flex items-center justify-between gap-4">
-                  <div className="space-y-0.5">
-                    <p className="text-xs font-medium text-[#9E6B0D]">المشرف الأساسي (دائم)</p>
-                    <p className="text-sm font-mono text-[#082E23]" dir="ltr">
-                      {BOOTSTRAPPED_ADMIN_EMAIL}
-                    </p>
+                <div className="p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-bold text-[#082E23]">
+                          {primaryAdminDisplayName || 'المشرف الأساسي'}
+                        </p>
+                        <span className="text-xs font-medium text-[#9E6B0D]">المشرف الأساسي (دائم)</span>
+                      </div>
+                      <p className="text-xs font-mono text-slate-600" dir="ltr">
+                        {BOOTSTRAPPED_ADMIN_EMAIL}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingPrimaryAdminName(!editingPrimaryAdminName);
+                        setPrimaryAdminNameInput(primaryAdminDisplayName);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#E8DFC8] rounded-lg text-xs font-medium text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5 text-[#0F5A45]" />
+                      <span>تعديل الاسم</span>
+                    </button>
                   </div>
-                  <span className="text-xs text-slate-500">صلاحية كاملة · من زر حسابي لتغيير كلمة المرور</span>
+
+                  {editingPrimaryAdminName && auth.currentUser && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EFE8D5]">
+                      <input
+                        type="text"
+                        value={primaryAdminNameInput}
+                        onChange={(e) => setPrimaryAdminNameInput(e.target.value)}
+                        placeholder="اكتب اسم المشرف الأساسي"
+                        className="flex-1 min-w-[200px] px-3 py-1.5 border border-[#DDD2B5] rounded-lg text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          if (!auth.currentUser) return;
+                          if (primaryAdminNameInput.trim().length < 2) {
+                            setFeedback({
+                              type: 'err',
+                              text: 'يجب أن يتكون اسم المشرف من حرفين على الأقل.',
+                            });
+                            return;
+                          }
+                          setBusy(true);
+                          try {
+                            const saved = await saveAdminDisplayName({
+                              uid: auth.currentUser.uid,
+                              email: BOOTSTRAPPED_ADMIN_EMAIL,
+                              name: primaryAdminNameInput,
+                            });
+                            setEditingPrimaryAdminName(false);
+                            setFeedback({
+                              type: 'ok',
+                              text: `تم حفظ اسم المشرف الأساسي "${saved}".`,
+                            });
+                            await refreshAdmins();
+                            onDataChanged();
+                          } catch {
+                            setFeedback({ type: 'err', text: 'تعذر حفظ اسم المشرف.' });
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className="px-3.5 py-1.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] cursor-pointer"
+                      >
+                        حفظ
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {adminEmails.length === 0 ? (
@@ -2575,95 +2751,191 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     لا توجد إيميلات إضافية مضافة حالياً غير البريد الأساسي.
                   </p>
                 ) : (
-                  adminEmails.map((entry) => (
-                    <div key={entry.id} className="p-5 space-y-3">
-                      <div className="flex items-center justify-between gap-4">
-                        <div className="space-y-0.5">
-                          <p className="text-sm font-mono text-[#082E23]" dir="ltr">
-                            {entry.email}
-                          </p>
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                            {entry.note && <span>{entry.note}</span>}
-                            {entry.note && <span aria-hidden="true">·</span>}
-                            <span className={entry.passwordHash ? 'text-[#0F5A45]' : 'text-[#9E6B0D]'}>
-                              {entry.passwordHash ? 'كلمة مرور معيّنة' : 'بدون كلمة مرور (سيُنشئها عند الدخول)'}
-                            </span>
+                  adminEmails.map((entry) => {
+                    const matchingAdmin = adminRecordByEmail.get(entry.email.trim().toLowerCase());
+                    const { name: displayName, note: displayNote } = extractAdminDisplayInfo(
+                      entry,
+                      matchingAdmin
+                    );
+                    const isEditingInfo = editingAdminInfoEmail === entry.email;
+                    const isEditingPass = editingAdminEmail === entry.email;
+
+                    return (
+                      <div key={entry.id} className="p-5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-4">
+                          <div className="space-y-0.5">
+                            <p className="text-sm font-bold text-[#082E23]">
+                              {displayName || 'مشرف بدون اسم محدد'}
+                            </p>
+                            <p className="text-xs font-mono text-slate-600" dir="ltr">
+                              {entry.email}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                              {displayNote && <span>{displayNote}</span>}
+                              {displayNote && <span aria-hidden="true">·</span>}
+                              <span className={entry.passwordHash ? 'text-[#0F5A45]' : 'text-[#9E6B0D]'}>
+                                {entry.passwordHash ? 'كلمة مرور معيّنة' : 'بدون كلمة مرور (سيُنشئها عند الدخول)'}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isEditingInfo) {
+                                  setEditingAdminInfoEmail(null);
+                                } else {
+                                  setEditingAdminInfoEmail(entry.email);
+                                  setEditAdminNameInput(displayName);
+                                  setEditAdminNoteInput(displayNote);
+                                  setEditingAdminEmail(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#E8DFC8] rounded-lg text-xs font-medium text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
+                              title="تعديل اسم المشرف وصفته"
+                            >
+                              <Edit3 className="w-3.5 h-3.5 text-[#0F5A45]" />
+                              <span>الاسم والصفة</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingAdminEmail(isEditingPass ? null : entry.email);
+                                setEditingAdminPass('');
+                                setEditingAdminInfoEmail(null);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#E8DFC8] rounded-lg text-xs font-medium text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
+                              title="تعيين أو تغيير كلمة المرور"
+                            >
+                              <KeyRound className="w-3.5 h-3.5 text-[#C89020]" />
+                              <span>كلمة المرور</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await removeAdminEmail(entry.email);
+                                await refreshAdmins();
+                              }}
+                              className="p-2 border border-[#E8DFC8] rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                              title="إزالة الصلاحية"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingAdminEmail(
-                                editingAdminEmail === entry.email ? null : entry.email
-                              );
-                              setEditingAdminPass('');
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#E8DFC8] rounded-lg text-xs font-medium text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
-                            title="تعيين أو تغيير كلمة المرور"
-                          >
-                            <KeyRound className="w-3.5 h-3.5 text-[#C89020]" />
-                            <span>كلمة المرور</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await removeAdminEmail(entry.email);
-                              await loadAllAdminData();
-                            }}
-                            className="p-2 border border-[#E8DFC8] rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
-                            title="إزالة الصلاحية"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
+                        {isEditingInfo && (
+                          <div className="flex flex-wrap items-end gap-2 pt-2 border-t border-[#EFE8D5]">
+                            <div className="flex-1 min-w-[160px] space-y-1">
+                              <label className="block text-[11px] font-medium text-slate-600">
+                                اسم المشرف
+                              </label>
+                              <input
+                                type="text"
+                                value={editAdminNameInput}
+                                onChange={(e) => setEditAdminNameInput(e.target.value)}
+                                placeholder="مثال: أ. سارة المنصور"
+                                className="w-full px-3 py-1.5 border border-[#DDD2B5] rounded-lg text-xs"
+                              />
+                            </div>
+                            <div className="flex-1 min-w-[160px] space-y-1">
+                              <label className="block text-[11px] font-medium text-slate-600">
+                                الصفة / الملاحظة (اختياري)
+                              </label>
+                              <input
+                                type="text"
+                                value={editAdminNoteInput}
+                                onChange={(e) => setEditAdminNoteInput(e.target.value)}
+                                placeholder="مثال: مشرف الدفعة الثانية"
+                                className="w-full px-3 py-1.5 border border-[#DDD2B5] rounded-lg text-xs"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                const cleanName = editAdminNameInput.trim();
+                                if (cleanName.length < 2) {
+                                  setFeedback({
+                                    type: 'err',
+                                    text: 'يجب أن يتكون اسم المشرف من حرفين على الأقل.',
+                                  });
+                                  return;
+                                }
+                                setBusy(true);
+                                try {
+                                  await updateAdminEmailInfo({
+                                    email: entry.email,
+                                    name: cleanName,
+                                    note: editAdminNoteInput,
+                                    adminDocId: matchingAdmin?.id,
+                                  });
+                                  setEditingAdminInfoEmail(null);
+                                  setFeedback({
+                                    type: 'ok',
+                                    text: `تم تحديث بيانات المشرف "${cleanName}" بنجاح.`,
+                                  });
+                                  await refreshAdmins();
+                                  onDataChanged();
+                                } catch {
+                                  setFeedback({ type: 'err', text: 'تعذر تحديث اسم المشرف.' });
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                              className="px-3.5 py-1.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] cursor-pointer"
+                            >
+                              حفظ
+                            </button>
+                          </div>
+                        )}
 
-                      {editingAdminEmail === entry.email && (
-                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EFE8D5]">
-                          <input
-                            type="password"
-                            value={editingAdminPass}
-                            onChange={(e) => setEditingAdminPass(e.target.value)}
-                            placeholder="كلمة مرور جديدة (٦ خانات فأكثر)"
-                            className="flex-1 min-w-[200px] px-3 py-1.5 border border-[#DDD2B5] rounded-lg text-xs"
-                          />
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={async () => {
-                              if (editingAdminPass.trim().length < 6) {
-                                setFeedback({
-                                  type: 'err',
-                                  text: 'يجب أن تتكون كلمة مرور المشرف من ٦ خانات على الأقل.',
-                                });
-                                return;
-                              }
-                              setBusy(true);
-                              try {
-                                await updateAdminEmailPassword(entry.email, editingAdminPass);
-                                setEditingAdminEmail(null);
-                                setEditingAdminPass('');
-                                setFeedback({
-                                  type: 'ok',
-                                  text: `تم تحديث كلمة مرور المشرف ${entry.email}.`,
-                                });
-                                await loadAllAdminData();
-                              } catch {
-                                setFeedback({ type: 'err', text: 'تعذر تحديث كلمة مرور المشرف.' });
-                              } finally {
-                                setBusy(false);
-                              }
-                            }}
-                            className="px-3.5 py-1.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] cursor-pointer"
-                          >
-                            حفظ
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))
+                        {isEditingPass && (
+                          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EFE8D5]">
+                            <input
+                              type="password"
+                              value={editingAdminPass}
+                              onChange={(e) => setEditingAdminPass(e.target.value)}
+                              placeholder="كلمة مرور جديدة (٦ خانات فأكثر)"
+                              className="flex-1 min-w-[200px] px-3 py-1.5 border border-[#DDD2B5] rounded-lg text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                if (editingAdminPass.trim().length < 6) {
+                                  setFeedback({
+                                    type: 'err',
+                                    text: 'يجب أن تتكون كلمة مرور المشرف من ٦ خانات على الأقل.',
+                                  });
+                                  return;
+                                }
+                                setBusy(true);
+                                try {
+                                  await updateAdminEmailPassword(entry.email, editingAdminPass);
+                                  setEditingAdminEmail(null);
+                                  setEditingAdminPass('');
+                                  setFeedback({
+                                    type: 'ok',
+                                    text: `تم تحديث كلمة مرور المشرف ${displayName || entry.email}.`,
+                                  });
+                                  await refreshAdmins();
+                                } catch {
+                                  setFeedback({ type: 'err', text: 'تعذر تحديث كلمة مرور المشرف.' });
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                              className="px-3.5 py-1.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] cursor-pointer"
+                            >
+                              حفظ
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </div>

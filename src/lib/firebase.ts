@@ -48,7 +48,6 @@ function createFirestoreClient(): Firestore {
     resolvedDatabaseId && resolvedDatabaseId !== '(default)' ? resolvedDatabaseId : undefined;
   const settings = {
     localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
-    experimentalAutoDetectLongPolling: true,
   };
   try {
     return customDbId

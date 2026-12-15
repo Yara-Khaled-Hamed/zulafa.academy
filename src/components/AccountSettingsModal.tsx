@@ -6,7 +6,11 @@ import {
   type User,
 } from 'firebase/auth';
 import { KeyRound, ShieldCheck, UserCog, X } from 'lucide-react';
-import { saveAdminOwnPassword, updateStudentOwnAccount } from '../lib/academyService';
+import {
+  saveAdminDisplayName,
+  saveAdminOwnPassword,
+  updateStudentOwnAccount,
+} from '../lib/academyService';
 import type { StudentProfile } from '../types/academy';
 
 interface AccountSettingsModalProps {
@@ -14,8 +18,10 @@ interface AccountSettingsModalProps {
   studentProfile: StudentProfile | null;
   isAdmin: boolean;
   adminUnlocked: boolean;
+  adminName?: string | null;
   onProfileUpdated: (profile: StudentProfile) => void;
   onAdminPasswordUpdated: (newHash: string) => void;
+  onAdminNameUpdated?: (name: string) => void;
   onClose: () => void;
 }
 
@@ -24,8 +30,10 @@ export function AccountSettingsModal({
   studentProfile,
   isAdmin,
   adminUnlocked,
+  adminName,
   onProfileUpdated,
   onAdminPasswordUpdated,
+  onAdminNameUpdated,
   onClose,
 }: AccountSettingsModalProps) {
   const [fullName, setFullName] = useState(studentProfile?.fullName || user.displayName || '');
@@ -34,6 +42,9 @@ export function AccountSettingsModal({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [needsReauth, setNeedsReauth] = useState(false);
 
+  const [supervisorDisplayName, setSupervisorDisplayName] = useState(
+    adminName || user.displayName || ''
+  );
   const [newAdminPass, setNewAdminPass] = useState('');
   const [confirmAdminPass, setConfirmAdminPass] = useState('');
 
@@ -116,43 +127,81 @@ export function AccountSettingsModal({
     }
   };
 
-  const handleSaveAdminPass = async (e: FormEvent) => {
+  const handleSaveAdminSettings = async (e: FormEvent) => {
     e.preventDefault();
     if (!user.email) return;
     setErrorMsg('');
     setSuccessMsg('');
 
-    if (newAdminPass.trim().length < 4) {
-      setErrorMsg('يجب أن تتكون كلمة مرور المشرف من 4 خانات على الأقل.');
+    const cleanAdminName = supervisorDisplayName.trim();
+    const wantsPassChange = newAdminPass.trim().length > 0;
+    const wantsNameChange = cleanAdminName.length > 0 && cleanAdminName !== (adminName || '');
+
+    if (!wantsPassChange && !wantsNameChange) {
+      if (cleanAdminName.length > 0 && cleanAdminName.length < 2) {
+        setErrorMsg('يجب أن يتكون اسم المشرف من حرفين على الأقل.');
+      } else {
+        setErrorMsg('أدخل اسم المشرف أو كلمة المرور الجديدة للحفظ.');
+      }
       return;
     }
-    if (newAdminPass.trim() !== confirmAdminPass.trim()) {
-      setErrorMsg('كلمتا مرور المشرف غير متطابقتين.');
+
+    if (cleanAdminName.length > 0 && cleanAdminName.length < 2) {
+      setErrorMsg('يجب أن يتكون اسم المشرف من حرفين على الأقل.');
       return;
+    }
+
+    if (wantsPassChange) {
+      if (newAdminPass.trim().length < 4) {
+        setErrorMsg('يجب أن تتكون كلمة مرور المشرف من 4 خانات على الأقل.');
+        return;
+      }
+      if (newAdminPass.trim() !== confirmAdminPass.trim()) {
+        setErrorMsg('كلمتا مرور المشرف غير متطابقتين.');
+        return;
+      }
     }
 
     setBusy(true);
     try {
-      const cleanAdminPass = newAdminPass.trim();
-      if (hasPasswordProvider && cleanAdminPass.length >= 6) {
-        try {
-          await updatePassword(user, cleanAdminPass);
-        } catch {
-          // Proceed updating admin hash even if recent-login reauth is required
+      const effectiveName = cleanAdminName || adminName || user.displayName || studentProfile?.fullName || 'مشرف الأكاديمية';
+      if (wantsPassChange) {
+        const cleanAdminPass = newAdminPass.trim();
+        if (hasPasswordProvider && cleanAdminPass.length >= 6) {
+          try {
+            await updatePassword(user, cleanAdminPass);
+          } catch {
+            // Proceed updating admin hash even if recent-login reauth is required
+          }
         }
+        const nextHash = await saveAdminOwnPassword({
+          uid: user.uid,
+          email: user.email,
+          name: effectiveName,
+          plainPassword: cleanAdminPass,
+        });
+        onAdminPasswordUpdated(nextHash);
+        setNewAdminPass('');
+        setConfirmAdminPass('');
+      } else if (wantsNameChange) {
+        await saveAdminDisplayName({
+          uid: user.uid,
+          email: user.email,
+          name: cleanAdminName,
+        });
       }
-      const nextHash = await saveAdminOwnPassword({
-        uid: user.uid,
-        email: user.email,
-        name: user.displayName || studentProfile?.fullName || 'مشرف الأكاديمية',
-        plainPassword: cleanAdminPass,
-      });
-      onAdminPasswordUpdated(nextHash);
-      setNewAdminPass('');
-      setConfirmAdminPass('');
-      setSuccessMsg('تم تحديث كلمة مرور المشرف الخاصة بهذا البريد بنجاح.');
+
+      if (cleanAdminName.length >= 2) {
+        onAdminNameUpdated?.(cleanAdminName);
+      }
+
+      setSuccessMsg(
+        wantsPassChange
+          ? 'تم تحديث بيانات المشرف وكلمة المرور بنجاح.'
+          : 'تم تحديث اسم المشرف بنجاح.'
+      );
     } catch {
-      setErrorMsg('تعذر تحديث كلمة مرور المشرف.');
+      setErrorMsg('تعذر تحديث بيانات المشرف.');
     } finally {
       setBusy(false);
     }
@@ -273,24 +322,36 @@ export function AccountSettingsModal({
 
         {isAdmin && adminUnlocked && (
           <form
-            onSubmit={handleSaveAdminPass}
+            onSubmit={handleSaveAdminSettings}
             className={`space-y-4 ${studentProfile ? 'pt-5 border-t border-[#E8DFC8]' : ''}`}
           >
             <div className="flex items-center gap-2 text-sm font-bold text-[#082E23]">
               <ShieldCheck className="w-4 h-4 text-[#C89020]" />
-              <span>تغيير كلمة مرور المشرف الخاصة بهذا البريد</span>
+              <span>بيانات المشرف وكلمة المرور الإدارية</span>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-700">اسم المشرف</label>
+              <input
+                type="text"
+                value={supervisorDisplayName}
+                onChange={(e) => setSupervisorDisplayName(e.target.value)}
+                placeholder="مثال: أ. يارا خالد"
+                className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
+              />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-700">كلمة مرور المشرف الجديدة</label>
+                <label className="block text-xs font-medium text-slate-700">
+                  كلمة مرور المشرف الجديدة (اختياري)
+                </label>
                 <input
                   type="password"
                   value={newAdminPass}
                   onChange={(e) => setNewAdminPass(e.target.value)}
                   placeholder="٤ خانات فأكثر"
                   className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
-                  required
                 />
               </div>
               <div className="space-y-1">
@@ -301,7 +362,6 @@ export function AccountSettingsModal({
                   onChange={(e) => setConfirmAdminPass(e.target.value)}
                   placeholder="أعد كتابة الكلمة"
                   className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
-                  required
                 />
               </div>
             </div>
@@ -311,7 +371,7 @@ export function AccountSettingsModal({
               disabled={busy}
               className="w-full py-2.5 px-5 border border-[#0F5A45] text-[#0F5A45] text-sm font-medium rounded-lg hover:bg-[#0F5A45]/5 disabled:opacity-60 cursor-pointer"
             >
-              تحديث كلمة مرور المشرف
+              {busy ? 'جارٍ الحفظ...' : 'حفظ بيانات المشرف'}
             </button>
           </form>
         )}

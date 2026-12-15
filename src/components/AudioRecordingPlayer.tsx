@@ -5,8 +5,7 @@ import {
   Headphones,
   Pause,
   Play,
-  RotateCcw,
-  RotateCw,
+  RefreshCw,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -69,6 +68,7 @@ export function AudioRecordingPlayer({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [streamError, setStreamError] = useState(false);
   const [resumedFrom, setResumedFrom] = useState<number | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   const [resolvingTg, setResolvingTg] = useState(audioInfo.kind === 'telegram-embed');
   const [tgMedia, setTgMedia] = useState<TelegramResolvedMedia | null>(null);
@@ -104,7 +104,7 @@ export function AudioRecordingPlayer({
 
     if (audioInfo.kind === 'telegram-embed') {
       setResolvingTg(true);
-      resolveTelegramMediaClient(url)
+      resolveTelegramMediaClient(url, retryNonce > 0)
         .then((res) => {
           if (active) setTgMedia(res);
         })
@@ -119,7 +119,7 @@ export function AudioRecordingPlayer({
     return () => {
       active = false;
     };
-  }, [url, audioInfo.kind]);
+  }, [url, audioInfo.kind, retryNonce]);
 
   useEffect(() => {
     const handlePageHide = () => {
@@ -135,25 +135,53 @@ export function AudioRecordingPlayer({
     };
   }, [persistPosition]);
 
-  const directTelegramCdnUrl = tgMedia?.audioUrl || tgMedia?.videoUrl || '';
-  const effectiveStreamUrl = directTelegramCdnUrl
+  const isAudioDocument =
+    Boolean(tgMedia?.documentUrl) &&
+    (tgMedia?.mediaKind === 'audio' ||
+      /\.(mp3|m4a|ogg|oga|opus|wav|aac|flac|weba)(\?|$)/i.test(
+        `${tgMedia?.documentTitle || ''} ${tgMedia?.documentUrl || ''}`
+      ));
+
+  const directTelegramCdnUrl =
+    tgMedia?.audioUrl ||
+    tgMedia?.videoUrl ||
+    (isAudioDocument ? tgMedia?.documentUrl : '') ||
+    '';
+
+  const baseStreamUrl = directTelegramCdnUrl
     ? getTelegramStreamProxyUrl(directTelegramCdnUrl)
     : audioInfo.kind === 'drive' && audioInfo.driveId
     ? getDriveStreamProxyUrl(audioInfo.driveId)
     : audioInfo.kind === 'audio'
     ? audioInfo.streamUrl
     : '';
+
+  const effectiveStreamUrl =
+    baseStreamUrl && retryNonce > 0
+      ? `${baseStreamUrl}${baseStreamUrl.includes('?') ? '&' : '?'}retry=${retryNonce}`
+      : baseStreamUrl;
+
   const effectiveDownloadUrl = directTelegramCdnUrl
     ? getTelegramStreamProxyUrl(directTelegramCdnUrl)
     : audioInfo.downloadUrl;
 
+  useEffect(() => {
+    setStreamError(false);
+  }, [effectiveStreamUrl]);
+
   const useNativePlayer = Boolean(effectiveStreamUrl);
+
+  const handleRetry = () => {
+    setStreamError(false);
+    setRetryNonce((n) => n + 1);
+  };
 
   const togglePlay = async () => {
     const el = audioRef.current;
     if (!el) return;
     if (el.paused) {
       try {
+        setStreamError(false);
         await el.play();
         setIsPlaying(true);
       } catch {
@@ -174,12 +202,6 @@ export function AudioRecordingPlayer({
     }
     setCurrentTime(clamped);
     persistPosition(clamped);
-  };
-
-  const skipBy = (deltaSeconds: number) => {
-    const el = audioRef.current;
-    const base = el ? el.currentTime : currentTime;
-    handleSeek(base + deltaSeconds);
   };
 
   const cycleRate = () => {
@@ -236,14 +258,15 @@ export function AudioRecordingPlayer({
             ref={audioRef}
             src={effectiveStreamUrl}
             preload="metadata"
+            onCanPlay={() => setStreamError(false)}
             onLoadedMetadata={(e) => {
               const el = e.currentTarget;
               const metaDuration = el.duration || 0;
               setDuration(metaDuration);
               setStreamError(false);
 
-              if (restoredForUrlRef.current !== effectiveStreamUrl) {
-                restoredForUrlRef.current = effectiveStreamUrl;
+              if (restoredForUrlRef.current !== baseStreamUrl) {
+                restoredForUrlRef.current = baseStreamUrl;
                 try {
                   const rawSaved = localStorage.getItem(persistenceKey);
                   const savedSec = rawSaved ? Number(rawSaved) : 0;
@@ -280,7 +303,10 @@ export function AudioRecordingPlayer({
               setIsPlaying(false);
               persistPosition(e.currentTarget.currentTime || 0);
             }}
-            onPlay={() => setIsPlaying(true)}
+            onPlay={() => {
+              setIsPlaying(true);
+              setStreamError(false);
+            }}
             onError={() => setStreamError(true)}
             className="hidden"
           />
@@ -319,40 +345,14 @@ export function AudioRecordingPlayer({
 
           {/* Spacious mobile & desktop playback controls */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5" dir="ltr">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={togglePlay}
-                aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل التسجيل'}
-                className="w-11 h-11 rounded-full bg-[#0F5A45] text-white flex items-center justify-center hover:bg-[#0B4635] transition-colors shrink-0 cursor-pointer"
-              >
-                {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => skipBy(-15)}
-                disabled={!duration}
-                aria-label="ترجيع ١٥ ثانية"
-                title="ترجيع ١٥ ثانية"
-                className="min-h-[42px] px-2.5 inline-flex items-center gap-1 border border-[#DDD2B5] bg-[#FBF9F4] rounded-lg text-xs font-semibold text-[#082E23] hover:bg-[#F5EFE0] disabled:opacity-40 cursor-pointer tabular-nums"
-              >
-                <RotateCcw className="w-3.5 h-3.5 text-[#0F5A45]" />
-                <span>-15ث</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => skipBy(15)}
-                disabled={!duration}
-                aria-label="تقديم ١٥ ثانية"
-                title="تقديم ١٥ ثانية"
-                className="min-h-[42px] px-2.5 inline-flex items-center gap-1 border border-[#DDD2B5] bg-[#FBF9F4] rounded-lg text-xs font-semibold text-[#082E23] hover:bg-[#F5EFE0] disabled:opacity-40 cursor-pointer tabular-nums"
-              >
-                <span>+15ث</span>
-                <RotateCw className="w-3.5 h-3.5 text-[#0F5A45]" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل التسجيل'}
+              className="w-11 h-11 rounded-full bg-[#0F5A45] text-white flex items-center justify-center hover:bg-[#0B4635] transition-colors shrink-0 cursor-pointer"
+            >
+              {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
+            </button>
 
             <div className="flex items-center gap-1.5">
               <button
@@ -378,40 +378,116 @@ export function AudioRecordingPlayer({
           {streamError && (
             <div className="space-y-2.5 pt-2 border-t border-[#EFE8D5]">
               {audioInfo.kind === 'telegram-embed' && audioInfo.embedUrl ? (
-                <iframe
-                  src={audioInfo.embedUrl}
-                  title={title}
-                  className="w-full h-44 rounded-md border border-[#E8DFC8] bg-white"
-                />
+                <div className="space-y-2">
+                  <iframe
+                    src={audioInfo.embedUrl}
+                    title={title}
+                    className="w-full h-44 rounded-md border border-[#E8DFC8] bg-white"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                    <button
+                      type="button"
+                      onClick={handleRetry}
+                      className="inline-flex items-center gap-1.5 font-semibold text-[#0F5A45] hover:underline cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>إعادة تحميل المشغّل</span>
+                    </button>
+                    <a
+                      href={audioInfo.downloadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-[#0F5A45] underline shrink-0"
+                    >
+                      <span>فتح في نافذة جديدة</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                </div>
+              ) : audioInfo.kind === 'drive' && audioInfo.drivePreviewUrl ? (
+                <div className="space-y-2">
+                  <iframe
+                    src={audioInfo.drivePreviewUrl}
+                    title={title}
+                    allow="autoplay"
+                    className="w-full h-36 rounded-md border border-[#E8DFC8] bg-white"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                    <button
+                      type="button"
+                      onClick={handleRetry}
+                      className="inline-flex items-center gap-1.5 font-semibold text-[#0F5A45] hover:underline cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>إعادة المحاولة في المشغّل</span>
+                    </button>
+                    <a
+                      href={url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-[#0F5A45] underline shrink-0"
+                    >
+                      <span>فتح الملف في نافذة جديدة</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                </div>
               ) : (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-[#FBF9F4] border border-[#E8DFC8] rounded-md p-3">
-                  <span>الملف الصوتي غير متاح للتشغيل المباشر حالياً.</span>
-                  <a
-                    href={audioInfo.kind === 'drive' ? url : audioInfo.downloadUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-semibold text-[#0F5A45] underline shrink-0"
-                  >
-                    <span>فتح الملف في نافذة جديدة</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
+                  <span>تعذر تشغيل الملف الصوتي مباشرة الآن.</span>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleRetry}
+                      className="inline-flex items-center gap-1 font-semibold text-[#0F5A45] hover:underline cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>إعادة المحاولة</span>
+                    </button>
+                    <a
+                      href={audioInfo.downloadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-[#0F5A45] underline shrink-0"
+                    >
+                      <span>فتح في نافذة جديدة</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
                 </div>
               )}
             </div>
           )}
         </div>
       ) : audioInfo.kind === 'drive' ? (
-        <div className="bg-white border border-[#E8DFC8] rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-slate-600">الملف الصوتي غير متاح للتشغيل المباشر حالياً.</p>
-          <a
-            href={url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] shrink-0"
-          >
-            <span>فتح التسجيل</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+        <div className="space-y-2">
+          {audioInfo.drivePreviewUrl ? (
+            <iframe
+              src={audioInfo.drivePreviewUrl}
+              title={title}
+              allow="autoplay"
+              className="w-full h-36 rounded-md border border-[#E8DFC8] bg-white"
+            />
+          ) : null}
+          <div className="bg-white border border-[#E8DFC8] rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F5A45] hover:underline cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>إعادة تحميل التسجيل</span>
+            </button>
+            <a
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] shrink-0"
+            >
+              <span>فتح التسجيل</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
         </div>
       ) : audioInfo.kind === 'telegram-embed' ? (
         <div className="space-y-2">
@@ -420,9 +496,17 @@ export function AudioRecordingPlayer({
             title={title}
             className="w-full h-44 rounded-md border border-[#E8DFC8] bg-white"
           />
-          <p className="text-[11px] text-slate-500">
-            اضغط زر التشغيل داخل المشغل أعلاه للاستماع مباشرة دون مغادرة الموقع.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span>اضغط زر التشغيل داخل المشغل أعلاه للاستماع مباشرة دون مغادرة الموقع.</span>
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="inline-flex items-center gap-1 font-semibold text-[#0F5A45] hover:underline cursor-pointer shrink-0"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>تحديث المشغّل</span>
+            </button>
+          </div>
         </div>
       ) : (
         <div className="bg-white border border-[#E8DFC8] rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">

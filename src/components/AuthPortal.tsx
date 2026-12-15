@@ -38,6 +38,7 @@ interface AuthPortalProps {
   isAdmin: boolean;
   adminUnlocked: boolean;
   adminPasswordHash: string | null;
+  adminName?: string | null;
   preEnrolled: PreEnrolledStudent | null;
   loginViewOpen?: boolean;
   externalError?: string;
@@ -56,6 +57,7 @@ export function AuthPortal({
   isAdmin,
   adminUnlocked,
   adminPasswordHash,
+  adminName,
   preEnrolled,
   loginViewOpen = false,
   externalError = '',
@@ -271,7 +273,7 @@ export function AuthPortal({
         const savedHash = await saveAdminOwnPassword({
           uid: user.uid,
           email: user.email,
-          name: user.displayName || 'مشرف الأكاديمية',
+          name: adminName || user.displayName || 'مشرف الأكاديمية',
           plainPassword: entered,
         });
         sessionStorage.setItem(`zulfi_admin_unlocked_${user.uid}`, '1');
@@ -437,7 +439,7 @@ export function AuthPortal({
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-xs font-medium text-[#0F5A45]">
               <ShieldCheck className="w-4 h-4 text-[#C89020]" />
-              <span>حساب إداري مصرح له</span>
+              <span>{adminName ? `مرحباً يا ${adminName}` : 'حساب إداري مصرح له'}</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono" dir="ltr">{user.email}</span>
             </div>
@@ -742,8 +744,10 @@ export function AuthPortal({
       <section className="max-w-lg mx-auto px-4 py-16">
         <div className="bg-white border border-[#E8DFC8] rounded-xl p-8 space-y-6 text-center">
           <img
-            src="/assets/aistudio/Emerald_and_Gold_Islamic_Academy_Emblem_8f65a89c.png"
+            src="/assets/zulfi-emblem.webp"
             alt="شعار أكاديمية زلفى للعلم الشرعي"
+            width={80}
+            height={80}
             decoding="async"
             className="w-20 h-20 rounded-xl object-cover border border-[#E8DFC8] mx-auto"
           />
@@ -783,8 +787,10 @@ export function AuthPortal({
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <img
-                src="/assets/aistudio/Emerald_and_Gold_Islamic_Academy_Emblem_8f65a89c.png"
+                src="/assets/zulfi-emblem.webp"
                 alt="شعار أكاديمية زلفى للعلم الشرعي"
+                width={48}
+                height={48}
                 decoding="async"
                 className="w-12 h-12 rounded-xl object-cover border border-[#E8DFC8]"
               />
@@ -904,7 +910,7 @@ export function AuthPortal({
       {/* Full-Width Hero Banner with lighter green gradient */}
       <section className="relative rounded-xl overflow-hidden border border-[#C89020]/50 min-h-[380px] flex flex-col justify-end bg-[#0F5A45]">
         <img
-          src="/src/assets/images/hero_zulfi_academy_1797191165439.jpg"
+          src="/assets/hero-zulfi.webp"
           alt="مكتبة أكاديمية زلفى للعلم الشرعي"
           referrerPolicy="no-referrer"
           fetchPriority="high"
@@ -915,8 +921,10 @@ export function AuthPortal({
         <div className="relative z-10 p-8 sm:p-10 space-y-4 text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.55)]">
           <div className="flex items-center gap-3.5">
             <img
-              src="/assets/aistudio/Emerald_and_Gold_Islamic_Academy_Emblem_8f65a89c.png"
+              src="/assets/zulfi-emblem.webp"
               alt="شعار أكاديمية زلفى للعلم الشرعي"
+              width={56}
+              height={56}
               decoding="async"
               className="w-14 h-14 rounded-xl object-cover border border-[#F3D37A]/70 bg-[#FBF9F4] shrink-0"
             />
