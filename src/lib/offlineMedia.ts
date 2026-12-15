@@ -14,6 +14,8 @@ const OFFLINE_INDEX_KEY = 'zulfi_offline_media_index_v1';
 const OFFLINE_MEDIA_EVENT = 'zulfi:offline-media-changed';
 const COMPLETION_EVENT = 'zulfi:lecture-completion-changed';
 const WORKSPACE_CACHE_PREFIX = 'zulfi_workspace_snapshot_v1_';
+const COHORT_CATALOG_PREFIX = 'zulfi_cohort_catalog_v1_';
+const QUIZ_DRAFT_PREFIX = 'zulfi_quiz_draft_v1_';
 
 export interface OfflineMediaRecord {
   key: string;
@@ -326,7 +328,7 @@ export function subscribeLectureCompletionChanges(callback: () => void): () => v
   return () => window.removeEventListener(COMPLETION_EVENT, handler);
 }
 
-// --- Fast Workspace Snapshot Cache (Instant Startup & Offline Support) ---
+// --- Fast Cohort Catalog & Workspace Snapshot Cache (Zero-Waste Startup & Offline Support) ---
 
 interface SerializedLecture extends Omit<Lecture, 'releaseTimestamp' | 'createdAt' | 'updatedAt'> {
   releaseTimestampMs?: number;
@@ -344,6 +346,20 @@ interface SerializedSubmission extends Omit<QuizSubmission, 'submittedAt'> {
 
 interface SerializedStudentProfile extends Omit<StudentProfile, 'createdAt' | 'updatedAt'> {}
 
+export interface CohortCatalogSnapshot {
+  cohortId: string;
+  lectures: Lecture[];
+  quizzes: Quiz[];
+  cachedAt: number;
+}
+
+interface StoredCohortCatalog {
+  cohortId: string;
+  lectures: SerializedLecture[];
+  quizzes: SerializedQuiz[];
+  cachedAt: number;
+}
+
 export interface WorkspaceSnapshot {
   studentProfile: StudentProfile | null;
   lectures: Lecture[];
@@ -351,22 +367,139 @@ export interface WorkspaceSnapshot {
   submissions: QuizSubmission[];
   isAdmin: boolean;
   adminName: string | null;
+  adminCheckedAt?: number;
+  supervisorCohortId?: string;
+  catalogCachedAt?: number;
   cachedAt: number;
 }
 
 interface StoredWorkspaceSnapshot {
   studentProfile: SerializedStudentProfile | null;
-  lectures: SerializedLecture[];
-  quizzes: SerializedQuiz[];
+  lectures?: SerializedLecture[];
+  quizzes?: SerializedQuiz[];
   submissions: SerializedSubmission[];
   isAdmin: boolean;
   adminName: string | null;
+  adminCheckedAt?: number;
+  supervisorCohortId?: string;
   cachedAt: number;
 }
 
-export function saveWorkspaceSnapshot(uid: string, snapshot: Omit<WorkspaceSnapshot, 'cachedAt'>): void {
+function serializeLectures(lectures: Lecture[]): SerializedLecture[] {
+  return lectures.map((l) => {
+    const { releaseTimestamp, createdAt: _c, updatedAt: _u, ...rest } = l;
+    return {
+      ...rest,
+      releaseTimestampMs: releaseTimestamp ? releaseTimestamp.toMillis() : undefined,
+    };
+  });
+}
+
+function deserializeLectures(lectures: SerializedLecture[] | undefined): Lecture[] {
+  return (lectures || []).map(({ releaseTimestampMs, ...rest }) => ({
+    ...rest,
+    ...(typeof releaseTimestampMs === 'number'
+      ? { releaseTimestamp: Timestamp.fromMillis(releaseTimestampMs) }
+      : {}),
+  }));
+}
+
+function serializeQuizzes(quizzes: Quiz[]): SerializedQuiz[] {
+  return quizzes.map((q) => {
+    const { openTimestamp, closeTimestamp, createdAt: _c, updatedAt: _u, ...rest } = q;
+    return {
+      ...rest,
+      openTimestampMs: openTimestamp ? openTimestamp.toMillis() : undefined,
+      closeTimestampMs: closeTimestamp ? closeTimestamp.toMillis() : undefined,
+    };
+  });
+}
+
+function deserializeQuizzes(quizzes: SerializedQuiz[] | undefined): Quiz[] {
+  return (quizzes || []).map(({ openTimestampMs, closeTimestampMs, ...rest }) => ({
+    ...rest,
+    ...(typeof openTimestampMs === 'number'
+      ? { openTimestamp: Timestamp.fromMillis(openTimestampMs) }
+      : {}),
+    ...(typeof closeTimestampMs === 'number'
+      ? { closeTimestamp: Timestamp.fromMillis(closeTimestampMs) }
+      : {}),
+  }));
+}
+
+export function saveCohortCatalog(
+  cohortId: string,
+  catalog: { lectures: Lecture[]; quizzes: Quiz[] }
+): void {
+  if (!cohortId) return;
+  try {
+    const payload: StoredCohortCatalog = {
+      cohortId,
+      lectures: serializeLectures(catalog.lectures),
+      quizzes: serializeQuizzes(catalog.quizzes),
+      cachedAt: Date.now(),
+    };
+    localStorage.setItem(`${COHORT_CATALOG_PREFIX}${cohortId}`, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadCohortCatalog(cohortId: string): CohortCatalogSnapshot | null {
+  if (!cohortId) return null;
+  try {
+    const raw = localStorage.getItem(`${COHORT_CATALOG_PREFIX}${cohortId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredCohortCatalog;
+    return {
+      cohortId: parsed.cohortId || cohortId,
+      lectures: deserializeLectures(parsed.lectures),
+      quizzes: deserializeQuizzes(parsed.quizzes),
+      cachedAt: parsed.cachedAt || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function invalidateCohortCatalog(cohortId?: string): void {
+  try {
+    if (cohortId) {
+      localStorage.removeItem(`${COHORT_CATALOG_PREFIX}${cohortId}`);
+      return;
+    }
+    const keysToDelete: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(COHORT_CATALOG_PREFIX)) {
+        keysToDelete.push(k);
+      }
+    }
+    keysToDelete.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function saveWorkspaceSnapshot(
+  uid: string,
+  snapshot: Omit<WorkspaceSnapshot, 'cachedAt' | 'catalogCachedAt'> & {
+    cohortId?: string;
+    skipCatalogSave?: boolean;
+  }
+): void {
   if (!uid) return;
   try {
+    const targetCohortId =
+      snapshot.cohortId || snapshot.studentProfile?.cohortId || snapshot.supervisorCohortId || '';
+
+    if (targetCohortId && !snapshot.skipCatalogSave) {
+      saveCohortCatalog(targetCohortId, {
+        lectures: snapshot.lectures,
+        quizzes: snapshot.quizzes,
+      });
+    }
+
     const serializedProfile: SerializedStudentProfile | null = snapshot.studentProfile
       ? {
           id: snapshot.studentProfile.id,
@@ -381,23 +514,16 @@ export function saveWorkspaceSnapshot(uid: string, snapshot: Omit<WorkspaceSnaps
         }
       : null;
 
+    const now = Date.now();
     const payload: StoredWorkspaceSnapshot = {
       studentProfile: serializedProfile,
-      lectures: snapshot.lectures.map((l) => {
-        const { releaseTimestamp, createdAt: _c, updatedAt: _u, ...rest } = l;
-        return {
-          ...rest,
-          releaseTimestampMs: releaseTimestamp ? releaseTimestamp.toMillis() : undefined,
-        };
-      }),
-      quizzes: snapshot.quizzes.map((q) => {
-        const { openTimestamp, closeTimestamp, createdAt: _c, updatedAt: _u, ...rest } = q;
-        return {
-          ...rest,
-          openTimestampMs: openTimestamp ? openTimestamp.toMillis() : undefined,
-          closeTimestampMs: closeTimestamp ? closeTimestamp.toMillis() : undefined,
-        };
-      }),
+      // Store lectures/quizzes inline only if no cohortId exists; otherwise cohort catalog holds them cleanly
+      ...(targetCohortId
+        ? {}
+        : {
+            lectures: serializeLectures(snapshot.lectures),
+            quizzes: serializeQuizzes(snapshot.quizzes),
+          }),
       submissions: snapshot.submissions.map((s) => {
         const { submittedAt, ...rest } = s;
         return {
@@ -407,7 +533,9 @@ export function saveWorkspaceSnapshot(uid: string, snapshot: Omit<WorkspaceSnaps
       }),
       isAdmin: snapshot.isAdmin,
       adminName: snapshot.adminName,
-      cachedAt: Date.now(),
+      adminCheckedAt: snapshot.adminCheckedAt ?? now,
+      supervisorCohortId: snapshot.supervisorCohortId,
+      cachedAt: now,
     };
 
     localStorage.setItem(`${WORKSPACE_CACHE_PREFIX}${uid}`, JSON.stringify(payload));
@@ -422,23 +550,21 @@ export function loadWorkspaceSnapshot(uid: string): WorkspaceSnapshot | null {
     const raw = localStorage.getItem(`${WORKSPACE_CACHE_PREFIX}${uid}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredWorkspaceSnapshot;
+    const targetCohortId =
+      parsed.studentProfile?.cohortId || parsed.supervisorCohortId || '';
+    const cohortCatalog = targetCohortId ? loadCohortCatalog(targetCohortId) : null;
+
+    const lectures = cohortCatalog
+      ? cohortCatalog.lectures
+      : deserializeLectures(parsed.lectures);
+    const quizzes = cohortCatalog
+      ? cohortCatalog.quizzes
+      : deserializeQuizzes(parsed.quizzes);
+
     return {
       studentProfile: parsed.studentProfile,
-      lectures: (parsed.lectures || []).map(({ releaseTimestampMs, ...rest }) => ({
-        ...rest,
-        ...(typeof releaseTimestampMs === 'number'
-          ? { releaseTimestamp: Timestamp.fromMillis(releaseTimestampMs) }
-          : {}),
-      })),
-      quizzes: (parsed.quizzes || []).map(({ openTimestampMs, closeTimestampMs, ...rest }) => ({
-        ...rest,
-        ...(typeof openTimestampMs === 'number'
-          ? { openTimestamp: Timestamp.fromMillis(openTimestampMs) }
-          : {}),
-        ...(typeof closeTimestampMs === 'number'
-          ? { closeTimestamp: Timestamp.fromMillis(closeTimestampMs) }
-          : {}),
-      })),
+      lectures,
+      quizzes,
       submissions: (parsed.submissions || []).map(({ submittedAtMs, ...rest }) => ({
         ...rest,
         ...(typeof submittedAtMs === 'number'
@@ -447,6 +573,9 @@ export function loadWorkspaceSnapshot(uid: string): WorkspaceSnapshot | null {
       })),
       isAdmin: Boolean(parsed.isAdmin),
       adminName: parsed.adminName ?? null,
+      adminCheckedAt: parsed.adminCheckedAt ?? parsed.cachedAt ?? 0,
+      supervisorCohortId: parsed.supervisorCohortId,
+      catalogCachedAt: cohortCatalog?.cachedAt ?? parsed.cachedAt ?? 0,
       cachedAt: parsed.cachedAt || 0,
     };
   } catch {
@@ -458,6 +587,70 @@ export function clearWorkspaceSnapshot(uid: string): void {
   if (!uid) return;
   try {
     localStorage.removeItem(`${WORKSPACE_CACHE_PREFIX}${uid}`);
+  } catch {
+    // Ignore
+  }
+}
+
+// --- Local Quiz Draft Auto-Save (Zero Firestore Writes Until Final Submit) ---
+
+export interface QuizDraft {
+  quizId: string;
+  uid: string;
+  answers: number[];
+  startedAtMs: number;
+  updatedAtMs: number;
+}
+
+function getQuizDraftKey(quizId: string, uid: string): string {
+  return `${QUIZ_DRAFT_PREFIX}${quizId}_${uid}`;
+}
+
+export function saveQuizDraft(
+  quizId: string,
+  uid: string,
+  answers: number[],
+  startedAtMs: number
+): void {
+  if (!quizId || !uid) return;
+  try {
+    const payload: QuizDraft = {
+      quizId,
+      uid,
+      answers,
+      startedAtMs,
+      updatedAtMs: Date.now(),
+    };
+    localStorage.setItem(getQuizDraftKey(quizId, uid), JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadQuizDraft(quizId: string, uid: string): QuizDraft | null {
+  if (!quizId || !uid) return null;
+  try {
+    const raw = localStorage.getItem(getQuizDraftKey(quizId, uid));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as QuizDraft;
+    if (!Array.isArray(parsed.answers) || typeof parsed.startedAtMs !== 'number') {
+      return null;
+    }
+    // Discard drafts older than 14 days
+    if (Date.now() - (parsed.updatedAtMs || parsed.startedAtMs) > 14 * 86_400_000) {
+      localStorage.removeItem(getQuizDraftKey(quizId, uid));
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function clearQuizDraft(quizId: string, uid: string): void {
+  if (!quizId || !uid) return;
+  try {
+    localStorage.removeItem(getQuizDraftKey(quizId, uid));
   } catch {
     // Ignore
   }

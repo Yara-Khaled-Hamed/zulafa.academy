@@ -77,6 +77,13 @@ export function AuthPortal({
   const classifyOperationFailure = (err: unknown, fallbackMsg: string) => {
     const rawMsg = (err instanceof Error ? err.message : String(err)).toLowerCase();
     if (
+      rawMsg.includes('resource-exhausted') ||
+      rawMsg.includes('resource_exhausted') ||
+      rawMsg.includes('quota')
+    ) {
+      return 'تشهد المنصة ضغطاً كبيراً حالياً وتم بلوغ الحد اليومي المؤقت للطلبات. يرجى المحاولة لاحقاً.';
+    }
+    if (
       rawMsg.includes('missing or insufficient permissions') ||
       rawMsg.includes('permission-denied') ||
       rawMsg.includes('permission_denied')
@@ -327,6 +334,7 @@ export function AuthPortal({
         fullName: existingProfile.fullName,
         newPinPlain: cleanNew,
         clearMustChangePassword: true,
+        currentProfile: existingProfile,
       });
       sessionStorage.removeItem('zulfi_verified_initial_pw');
       sessionStorage.setItem(`zulfi_pin_verified_${user.uid}`, '1');

@@ -118,6 +118,7 @@ export function AccountSettingsModal({
         fullName: cleanName,
         newPinPlain: wantsPasswordChange ? newPassword.trim() : undefined,
         clearMustChangePassword: Boolean(studentProfile.mustChangePassword),
+        currentProfile: studentProfile,
       });
       onProfileUpdated(updated);
       setNewPassword('');

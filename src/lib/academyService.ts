@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
@@ -9,10 +10,15 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import {
   auth,
@@ -22,6 +28,7 @@ import {
   OperationType,
   sha256Hex,
 } from './firebase';
+import { invalidateCohortCatalog } from './offlineMedia';
 import { sanitizeEmailInput } from './scheduleUtils';
 import {
   FIELD_LIMITS,
@@ -42,7 +49,7 @@ function clampString(val: string, max: number): string {
   return val.trim().slice(0, max);
 }
 
-function isPermissionDeniedError(error: unknown): boolean {
+export function isPermissionDeniedError(error: unknown): boolean {
   const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
   const code = ((error as { code?: string })?.code || '').toLowerCase();
   return (
@@ -51,6 +58,153 @@ function isPermissionDeniedError(error: unknown): boolean {
     msg.includes('permission-denied') ||
     msg.includes('permission_denied')
   );
+}
+
+export function isQuotaExceededError(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  const code = ((error as { code?: string })?.code || '').toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('quota_exceeded')
+  );
+}
+
+export function isTransientFirestoreError(error: unknown): boolean {
+  if (isPermissionDeniedError(error) || isQuotaExceededError(error)) {
+    return false;
+  }
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  const code = ((error as { code?: string })?.code || '').toLowerCase();
+  return (
+    code.includes('unavailable') ||
+    code.includes('deadline-exceeded') ||
+    code.includes('aborted') ||
+    code.includes('internal') ||
+    msg.includes('unavailable') ||
+    msg.includes('deadline-exceeded') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('network') ||
+    msg.includes('timeout')
+  );
+}
+
+export function getFriendlyFirestoreErrorMessage(error: unknown, fallback: string): string {
+  if (isQuotaExceededError(error)) {
+    return 'تشهد المنصة ضغطاً كبيراً حالياً وتم بلوغ الحد اليومي المؤقت للطلبات. يرجى المحاولة لاحقاً.';
+  }
+  if (isPermissionDeniedError(error)) {
+    return 'تعذر إتمام الطلب: قد تكون صلاحية الإجراء منتهية أو تم التنفيذ مسبقاً.';
+  }
+  if (isTransientFirestoreError(error)) {
+    return 'تعذر الاتصال بالخادم حالياً بسبب ضغط الشبكة أو ضعف الإنترنت. يرجى المحاولة مرة أخرى.';
+  }
+  return fallback;
+}
+
+async function withFirestoreRetry<T>(operation: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (attempt >= maxRetries || !isTransientFirestoreError(error)) {
+        throw error;
+      }
+      const backoffMs = 250 * 2 ** attempt + Math.floor(Math.random() * 350);
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+    }
+  }
+  throw lastError;
+}
+
+// --- In-Memory Request Deduplication & Short TTL Cache ---
+const memoryCache = new Map<string, { value: unknown; expiresAt: number }>();
+const inFlightReads = new Map<string, Promise<unknown>>();
+
+const MEMORY_CACHE_SHORT_MS = 60_000;
+const MEMORY_CACHE_CATALOG_MS = 3 * 60_000;
+
+async function cachedRead<T>(
+  key: string,
+  ttlMs: number,
+  fetcher: () => Promise<T>,
+  forceRefresh = false
+): Promise<T> {
+  if (!forceRefresh) {
+    const cached = memoryCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value as T;
+    }
+  }
+
+  const inflight = inFlightReads.get(key);
+  if (inflight) {
+    return inflight as Promise<T>;
+  }
+
+  const promise = (async () => {
+    const result = await fetcher();
+    memoryCache.set(key, { value: result, expiresAt: Date.now() + ttlMs });
+    return result;
+  })();
+
+  inFlightReads.set(key, promise);
+  try {
+    return await promise;
+  } finally {
+    inFlightReads.delete(key);
+  }
+}
+
+function invalidateMemoryPrefix(prefix: string): void {
+  for (const key of Array.from(memoryCache.keys())) {
+    if (key.startsWith(prefix)) {
+      memoryCache.delete(key);
+    }
+  }
+}
+
+export function clearAcademyMemoryCache(): void {
+  memoryCache.clear();
+  inFlightReads.clear();
+}
+
+async function fetchAllCollectionDocsPaginated<T>(
+  collectionName: string,
+  pageSize = 1500,
+  maxDocs = 25000
+): Promise<Array<T & { id: string }>> {
+  const results: Array<T & { id: string }> = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+
+  while (results.length < maxDocs) {
+    const remaining = maxDocs - results.length;
+    const batchLimit = Math.min(pageSize, remaining);
+    const q: Query<DocumentData> = cursor
+      ? query(
+          collection(db, collectionName),
+          orderBy(documentId()),
+          startAfter(cursor),
+          limit(batchLimit)
+        )
+      : query(collection(db, collectionName), orderBy(documentId()), limit(batchLimit));
+
+    const snap: QuerySnapshot<DocumentData> = await withFirestoreRetry(() => getDocs(q));
+    if (snap.empty) break;
+
+    for (const d of snap.docs) {
+      results.push({ id: d.id, ...(d.data() as T) });
+    }
+
+    if (snap.docs.length < batchLimit) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+
+  return results;
 }
 
 export function extractAdminDisplayInfo(
@@ -98,47 +252,55 @@ export interface ResolvedAdminContext {
 
 export async function resolveAdminContext(
   uid: string,
-  email?: string | null
+  email?: string | null,
+  forceRefresh = false
 ): Promise<ResolvedAdminContext> {
   const normalizedEmail = email?.trim().toLowerCase() || '';
-  const isBootstrapped = normalizedEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-  let permissionDenied = false;
+  return cachedRead(
+    `adminCtx:${uid}:${normalizedEmail}`,
+    MEMORY_CACHE_CATALOG_MS,
+    async () => {
+      const isBootstrapped = normalizedEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+      let permissionDenied = false;
 
-  const [emailSnap, adminSnap] = await Promise.all([
-    normalizedEmail && !isBootstrapped
-      ? getDoc(doc(db, 'adminEmails', normalizedEmail)).catch((error) => {
+      const [emailSnap, adminSnap] = await Promise.all([
+        normalizedEmail && !isBootstrapped
+          ? withFirestoreRetry(() => getDoc(doc(db, 'adminEmails', normalizedEmail))).catch((error) => {
+              if (isPermissionDeniedError(error)) {
+                permissionDenied = true;
+              }
+              return null;
+            })
+          : Promise.resolve(null),
+        withFirestoreRetry(() => getDoc(doc(db, 'admins', uid))).catch((error) => {
           if (isPermissionDeniedError(error)) {
             permissionDenied = true;
           }
           return null;
-        })
-      : Promise.resolve(null),
-    getDoc(doc(db, 'admins', uid)).catch((error) => {
-      if (isPermissionDeniedError(error)) {
-        permissionDenied = true;
-      }
-      return null;
-    }),
-  ]);
+        }),
+      ]);
 
-  const emailExists = Boolean(emailSnap && emailSnap.exists());
-  const adminExists = Boolean(adminSnap && adminSnap.exists());
-  const isAdmin = isBootstrapped || emailExists || adminExists;
+      const emailExists = Boolean(emailSnap && emailSnap.exists());
+      const adminExists = Boolean(adminSnap && adminSnap.exists());
+      const isAdmin = isBootstrapped || emailExists || adminExists;
 
-  const emailData = emailExists ? (emailSnap!.data() as Omit<AdminEmailEntry, 'id'>) : null;
-  const adminData = adminExists ? (adminSnap!.data() as Omit<AdminRecord, 'id'>) : null;
+      const emailData = emailExists ? (emailSnap!.data() as Omit<AdminEmailEntry, 'id'>) : null;
+      const adminData = adminExists ? (adminSnap!.data() as Omit<AdminRecord, 'id'>) : null;
 
-  const passwordHash = emailData?.passwordHash || adminData?.passwordHash || null;
-  const displayInfo = emailData ? extractAdminDisplayInfo(emailData, adminData) : null;
-  const rawAdminName = (displayInfo?.name || adminData?.name || '').trim();
-  const adminName = rawAdminName && rawAdminName !== 'مشرف الأكاديمية' ? rawAdminName : null;
+      const passwordHash = emailData?.passwordHash || adminData?.passwordHash || null;
+      const displayInfo = emailData ? extractAdminDisplayInfo(emailData, adminData) : null;
+      const rawAdminName = (displayInfo?.name || adminData?.name || '').trim();
+      const adminName = rawAdminName && rawAdminName !== 'مشرف الأكاديمية' ? rawAdminName : null;
 
-  return {
-    isAdmin,
-    permissionDenied: isAdmin ? false : permissionDenied,
-    passwordHash,
-    adminName,
-  };
+      return {
+        isAdmin,
+        permissionDenied: isAdmin ? false : permissionDenied,
+        passwordHash,
+        adminName,
+      };
+    },
+    forceRefresh
+  );
 }
 
 export async function checkAdminAccess(
@@ -387,17 +549,24 @@ export async function removeAdminEmail(email: string): Promise<void> {
   }
 }
 
-export async function listCohorts(onlyActive = true): Promise<Cohort[]> {
+export async function listCohorts(onlyActive = true, forceRefresh = false): Promise<Cohort[]> {
   const path = 'cohorts';
-  try {
-    const q = onlyActive
-      ? query(collection(db, path), where('isActive', '==', true), limit(50))
-      : query(collection(db, path), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Cohort, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return cachedRead(
+    `cohorts:${onlyActive ? 'active' : 'all'}`,
+    MEMORY_CACHE_CATALOG_MS,
+    async () => {
+      try {
+        const q = onlyActive
+          ? query(collection(db, path), where('isActive', '==', true), limit(100))
+          : query(collection(db, path), limit(100));
+        const snap = await withFirestoreRetry(() => getDocs(q));
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Cohort, 'id'>) }));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function saveCohort(input: {
@@ -425,28 +594,33 @@ export async function saveCohort(input: {
 
   try {
     if (input.id) {
-      await updateDoc(doc(db, 'cohorts', cohortId), {
-        name: clampString(input.name, FIELD_LIMITS.cohortNameMax),
-        description: clampString(input.description, FIELD_LIMITS.cohortDescMax),
-        termLabel: clampString(input.termLabel, FIELD_LIMITS.termLabelMax),
-        isActive: input.isActive,
-        requiresCode: input.requiresCode,
-        accessCodeHash,
-        updatedAt: serverTimestamp(),
-      });
+      await withFirestoreRetry(() =>
+        updateDoc(doc(db, 'cohorts', cohortId), {
+          name: clampString(input.name, FIELD_LIMITS.cohortNameMax),
+          description: clampString(input.description, FIELD_LIMITS.cohortDescMax),
+          termLabel: clampString(input.termLabel, FIELD_LIMITS.termLabelMax),
+          isActive: input.isActive,
+          requiresCode: input.requiresCode,
+          accessCodeHash,
+          updatedAt: serverTimestamp(),
+        })
+      );
     } else {
-      await setDoc(doc(db, 'cohorts', cohortId), {
-        name: clampString(input.name, FIELD_LIMITS.cohortNameMax),
-        description: clampString(input.description, FIELD_LIMITS.cohortDescMax),
-        termLabel: clampString(input.termLabel, FIELD_LIMITS.termLabelMax),
-        isActive: input.isActive,
-        requiresCode: input.requiresCode,
-        accessCodeHash,
-        createdBy: uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await withFirestoreRetry(() =>
+        setDoc(doc(db, 'cohorts', cohortId), {
+          name: clampString(input.name, FIELD_LIMITS.cohortNameMax),
+          description: clampString(input.description, FIELD_LIMITS.cohortDescMax),
+          termLabel: clampString(input.termLabel, FIELD_LIMITS.termLabelMax),
+          isActive: input.isActive,
+          requiresCode: input.requiresCode,
+          accessCodeHash,
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
     }
+    invalidateMemoryPrefix('cohorts:');
     return cohortId;
   } catch (error) {
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
@@ -456,21 +630,33 @@ export async function saveCohort(input: {
 export async function deleteCohort(cohortId: string): Promise<void> {
   const path = `cohorts/${cohortId}`;
   try {
-    await deleteDoc(doc(db, 'cohorts', cohortId));
+    await withFirestoreRetry(() => deleteDoc(doc(db, 'cohorts', cohortId)));
+    invalidateMemoryPrefix('cohorts:');
+    invalidateCohortCatalog(cohortId);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-export async function getStudentProfile(uid: string): Promise<StudentProfile | null> {
+export async function getStudentProfile(
+  uid: string,
+  forceRefresh = false
+): Promise<StudentProfile | null> {
   const path = `students/${uid}`;
-  try {
-    const snap = await getDoc(doc(db, 'students', uid));
-    if (!snap.exists()) return null;
-    return { id: snap.id, ...(snap.data() as Omit<StudentProfile, 'id'>) };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
+  return cachedRead(
+    `student:${uid}`,
+    MEMORY_CACHE_SHORT_MS,
+    async () => {
+      try {
+        const snap = await withFirestoreRetry(() => getDoc(doc(db, 'students', uid)));
+        if (!snap.exists()) return null;
+        return { id: snap.id, ...(snap.data() as Omit<StudentProfile, 'id'>) };
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function createOrUpdateStudentProfile(input: {
@@ -488,27 +674,30 @@ export async function createOrUpdateStudentProfile(input: {
   const pinHash = input.pinPlain
     ? await sha256Hex(input.pinPlain)
     : input.existingPinHash || '';
+  const cleanFullName = clampString(input.fullName, FIELD_LIMITS.studentNameMax);
+  const cleanEmail = clampString(input.email.toLowerCase(), FIELD_LIMITS.emailMax);
+  const cleanCohortName = clampString(input.cohortName, FIELD_LIMITS.cohortNameMax);
 
   try {
     if (input.isUpdate) {
       const updatePayload: Record<string, unknown> = {
-        fullName: clampString(input.fullName, FIELD_LIMITS.studentNameMax),
+        fullName: cleanFullName,
         cohortId: input.cohortId,
-        cohortName: clampString(input.cohortName, FIELD_LIMITS.cohortNameMax),
+        cohortName: cleanCohortName,
         pinHash,
         updatedAt: serverTimestamp(),
       };
       if (typeof input.mustChangePassword === 'boolean') {
         updatePayload.mustChangePassword = input.mustChangePassword;
       }
-      await updateDoc(doc(db, 'students', input.uid), updatePayload);
+      await withFirestoreRetry(() => updateDoc(doc(db, 'students', input.uid), updatePayload));
     } else {
       const createPayload: Record<string, unknown> = {
         uid: input.uid,
-        fullName: clampString(input.fullName, FIELD_LIMITS.studentNameMax),
-        email: clampString(input.email.toLowerCase(), FIELD_LIMITS.emailMax),
+        fullName: cleanFullName,
+        email: cleanEmail,
         cohortId: input.cohortId,
-        cohortName: clampString(input.cohortName, FIELD_LIMITS.cohortNameMax),
+        cohortName: cleanCohortName,
         pinHash,
         status: 'active',
         createdAt: serverTimestamp(),
@@ -517,11 +706,32 @@ export async function createOrUpdateStudentProfile(input: {
       if (input.mustChangePassword) {
         createPayload.mustChangePassword = true;
       }
-      await setDoc(doc(db, 'students', input.uid), createPayload);
+      await withFirestoreRetry(() => setDoc(doc(db, 'students', input.uid), createPayload));
     }
-    const fresh = await getStudentProfile(input.uid);
-    if (!fresh) throw new Error('تعذر تحميل بيانات الطالب بعد الحفظ.');
-    return fresh;
+
+    const nowTs = Timestamp.now();
+    const cachedExisting = memoryCache.get(`student:${input.uid}`)?.value as StudentProfile | null | undefined;
+    const constructed: StudentProfile = {
+      id: input.uid,
+      uid: input.uid,
+      fullName: cleanFullName,
+      email: cleanEmail,
+      cohortId: input.cohortId,
+      cohortName: cleanCohortName,
+      pinHash,
+      ...(typeof input.mustChangePassword === 'boolean'
+        ? { mustChangePassword: input.mustChangePassword }
+        : {}),
+      status: cachedExisting?.status || 'active',
+      createdAt: cachedExisting?.createdAt || nowTs,
+      updatedAt: nowTs,
+    };
+    memoryCache.set(`student:${input.uid}`, {
+      value: constructed,
+      expiresAt: Date.now() + MEMORY_CACHE_SHORT_MS,
+    });
+    invalidateMemoryPrefix('studentsList:');
+    return constructed;
   } catch (error) {
     handleFirestoreError(error, input.isUpdate ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -532,21 +742,45 @@ export async function updateStudentOwnAccount(input: {
   fullName: string;
   newPinPlain?: string;
   clearMustChangePassword?: boolean;
+  currentProfile?: StudentProfile | null;
 }): Promise<StudentProfile> {
   const path = `students/${input.uid}`;
+  const cleanName = clampString(input.fullName, FIELD_LIMITS.studentNameMax);
   try {
     const payload: Record<string, unknown> = {
-      fullName: clampString(input.fullName, FIELD_LIMITS.studentNameMax),
+      fullName: cleanName,
       updatedAt: serverTimestamp(),
     };
     if (input.clearMustChangePassword) {
       payload.mustChangePassword = false;
     }
+    let nextPinHash: string | undefined;
     if (input.newPinPlain && input.newPinPlain.trim()) {
-      payload.pinHash = await sha256Hex(input.newPinPlain.trim());
+      nextPinHash = await sha256Hex(input.newPinPlain.trim());
+      payload.pinHash = nextPinHash;
     }
-    await updateDoc(doc(db, 'students', input.uid), payload);
-    const fresh = await getStudentProfile(input.uid);
+    await withFirestoreRetry(() => updateDoc(doc(db, 'students', input.uid), payload));
+
+    const baseProfile =
+      input.currentProfile ||
+      ((memoryCache.get(`student:${input.uid}`)?.value as StudentProfile | null | undefined) ?? null);
+
+    if (baseProfile) {
+      const updatedProfile: StudentProfile = {
+        ...baseProfile,
+        fullName: cleanName,
+        ...(nextPinHash ? { pinHash: nextPinHash } : {}),
+        ...(input.clearMustChangePassword ? { mustChangePassword: false } : {}),
+        updatedAt: Timestamp.now(),
+      };
+      memoryCache.set(`student:${input.uid}`, {
+        value: updatedProfile,
+        expiresAt: Date.now() + MEMORY_CACHE_SHORT_MS,
+      });
+      return updatedProfile;
+    }
+
+    const fresh = await getStudentProfile(input.uid, true);
     if (!fresh) throw new Error('تعذر تحديث بيانات الطالب.');
     return fresh;
   } catch (error) {
@@ -559,7 +793,9 @@ export async function getPreEnrolledStudent(email: string): Promise<PreEnrolledS
   if (!normalizedEmail) return null;
   const path = `preEnrolledStudents/${normalizedEmail}`;
   try {
-    const snap = await getDoc(doc(db, 'preEnrolledStudents', normalizedEmail));
+    const snap = await withFirestoreRetry(() =>
+      getDoc(doc(db, 'preEnrolledStudents', normalizedEmail))
+    );
     if (!snap.exists()) return null;
     return { id: snap.id, ...(snap.data() as Omit<PreEnrolledStudent, 'id'>) };
   } catch (error) {
@@ -571,30 +807,41 @@ export async function markPreEnrolledClaimed(email: string): Promise<void> {
   const normalizedEmail = email.trim().toLowerCase();
   const path = `preEnrolledStudents/${normalizedEmail}`;
   try {
-    await updateDoc(doc(db, 'preEnrolledStudents', normalizedEmail), {
-      status: 'claimed',
-      updatedAt: serverTimestamp(),
-    });
+    await withFirestoreRetry(() =>
+      updateDoc(doc(db, 'preEnrolledStudents', normalizedEmail), {
+        status: 'claimed',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    invalidateMemoryPrefix('preEnrolled:');
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
-export async function listPreEnrolledStudents(): Promise<PreEnrolledStudent[]> {
+export async function listPreEnrolledStudents(
+  forceRefresh = false
+): Promise<PreEnrolledStudent[]> {
   const path = 'preEnrolledStudents';
-  try {
-    const q = query(collection(db, path), limit(2000));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PreEnrolledStudent, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return cachedRead(
+    'preEnrolled:all',
+    MEMORY_CACHE_SHORT_MS,
+    async () => {
+      try {
+        return await fetchAllCollectionDocsPaginated<Omit<PreEnrolledStudent, 'id'>>(path, 1500);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function deletePreEnrolledStudent(emailId: string): Promise<void> {
   const path = `preEnrolledStudents/${emailId}`;
   try {
-    await deleteDoc(doc(db, 'preEnrolledStudents', emailId));
+    await withFirestoreRetry(() => deleteDoc(doc(db, 'preEnrolledStudents', emailId)));
+    invalidateMemoryPrefix('preEnrolled:');
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -604,18 +851,23 @@ export async function deleteStudentRecord(input: {
   studentDocId?: string;
   preEnrolledId?: string;
 }): Promise<void> {
-  if (input.studentDocId) {
-    const path = `students/${input.studentDocId}`;
+  const studentDocId = input.studentDocId;
+  if (studentDocId) {
+    const path = `students/${studentDocId}`;
     try {
-      await deleteDoc(doc(db, 'students', input.studentDocId));
+      await withFirestoreRetry(() => deleteDoc(doc(db, 'students', studentDocId)));
+      memoryCache.delete(`student:${studentDocId}`);
+      invalidateMemoryPrefix('studentsList:');
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, path);
     }
   }
-  if (input.preEnrolledId) {
-    const path = `preEnrolledStudents/${input.preEnrolledId}`;
+  const preEnrolledId = input.preEnrolledId;
+  if (preEnrolledId) {
+    const path = `preEnrolledStudents/${preEnrolledId}`;
     try {
-      await deleteDoc(doc(db, 'preEnrolledStudents', input.preEnrolledId));
+      await withFirestoreRetry(() => deleteDoc(doc(db, 'preEnrolledStudents', preEnrolledId)));
+      invalidateMemoryPrefix('preEnrolled:');
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, path);
     }
@@ -690,25 +942,37 @@ export async function bulkImportPreEnrolledStudents(input: {
           updatedAt: serverTimestamp(),
         });
       }
-      await batch.commit();
+      await withFirestoreRetry(() => batch.commit());
     }
+    invalidateMemoryPrefix('preEnrolled:');
     return { importedCount: validRows.length, skippedCount };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'preEnrolledStudents/bulk');
   }
 }
 
-export async function listAllStudents(cohortId?: string): Promise<StudentProfile[]> {
+export async function listAllStudents(
+  cohortId?: string,
+  forceRefresh = false
+): Promise<StudentProfile[]> {
   const path = 'students';
-  try {
-    const q = cohortId
-      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(2000))
-      : query(collection(db, path), limit(2000));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentProfile, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return cachedRead(
+    `studentsList:${cohortId || 'all'}`,
+    MEMORY_CACHE_SHORT_MS,
+    async () => {
+      try {
+        if (cohortId) {
+          const q = query(collection(db, path), where('cohortId', '==', cohortId), limit(5000));
+          const snap = await withFirestoreRetry(() => getDocs(q));
+          return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentProfile, 'id'>) }));
+        }
+        return await fetchAllCollectionDocsPaginated<Omit<StudentProfile, 'id'>>(path, 1500);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function updateStudentStatus(
@@ -717,10 +981,14 @@ export async function updateStudentStatus(
 ): Promise<void> {
   const path = `students/${studentId}`;
   try {
-    await updateDoc(doc(db, 'students', studentId), {
-      status,
-      updatedAt: serverTimestamp(),
-    });
+    await withFirestoreRetry(() =>
+      updateDoc(doc(db, 'students', studentId), {
+        status,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    memoryCache.delete(`student:${studentId}`);
+    invalidateMemoryPrefix('studentsList:');
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -742,12 +1010,16 @@ export async function updateStudentProfileAdmin(input: {
   if (input.studentDocId) {
     const path = `students/${input.studentDocId}`;
     try {
-      await updateDoc(doc(db, 'students', input.studentDocId), {
-        fullName: safeName,
-        cohortId: input.cohortId,
-        cohortName: safeCohortName,
-        updatedAt: serverTimestamp(),
-      });
+      await withFirestoreRetry(() =>
+        updateDoc(doc(db, 'students', input.studentDocId!), {
+          fullName: safeName,
+          cohortId: input.cohortId,
+          cohortName: safeCohortName,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      memoryCache.delete(`student:${input.studentDocId}`);
+      invalidateMemoryPrefix('studentsList:');
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
@@ -756,12 +1028,15 @@ export async function updateStudentProfileAdmin(input: {
   if (input.preEnrolledId) {
     const path = `preEnrolledStudents/${input.preEnrolledId}`;
     try {
-      await updateDoc(doc(db, 'preEnrolledStudents', input.preEnrolledId), {
-        fullName: safeName,
-        cohortId: input.cohortId,
-        cohortName: safeCohortName,
-        updatedAt: serverTimestamp(),
-      });
+      await withFirestoreRetry(() =>
+        updateDoc(doc(db, 'preEnrolledStudents', input.preEnrolledId!), {
+          fullName: safeName,
+          cohortId: input.cohortId,
+          cohortName: safeCohortName,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      invalidateMemoryPrefix('preEnrolled:');
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
@@ -780,11 +1055,14 @@ export async function resetPreEnrolledStudentPassword(input: {
   const defaultPinHash = await sha256Hex(cleanPass);
   const path = `preEnrolledStudents/${input.preEnrolledId}`;
   try {
-    await updateDoc(doc(db, 'preEnrolledStudents', input.preEnrolledId), {
-      defaultPinHash,
-      mustChangePassword: input.mustChangePassword,
-      updatedAt: serverTimestamp(),
-    });
+    await withFirestoreRetry(() =>
+      updateDoc(doc(db, 'preEnrolledStudents', input.preEnrolledId), {
+        defaultPinHash,
+        mustChangePassword: input.mustChangePassword,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    invalidateMemoryPrefix('preEnrolled:');
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -796,10 +1074,14 @@ export async function flagStudentMustChangePassword(
 ): Promise<void> {
   const path = `students/${studentId}`;
   try {
-    await updateDoc(doc(db, 'students', studentId), {
-      mustChangePassword,
-      updatedAt: serverTimestamp(),
-    });
+    await withFirestoreRetry(() =>
+      updateDoc(doc(db, 'students', studentId), {
+        mustChangePassword,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    memoryCache.delete(`student:${studentId}`);
+    invalidateMemoryPrefix('studentsList:');
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -807,35 +1089,49 @@ export async function flagStudentMustChangePassword(
 
 export async function listLecturesForCohort(
   cohortId: string,
-  includeUnpublished = false
+  includeUnpublished = false,
+  forceRefresh = false
 ): Promise<Lecture[]> {
   const path = 'lectures';
-  try {
-    const q = includeUnpublished
-      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(500))
-      : query(
-          collection(db, path),
-          where('cohortId', '==', cohortId),
-          where('isPublished', '==', true),
-          limit(500)
-        );
-    const snap = await getDocs(q);
-    const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Lecture, 'id'>) }));
-    return list.sort((a, b) => a.orderIndex - b.orderIndex);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return cachedRead(
+    `lectures:cohort:${cohortId}:${includeUnpublished ? 'all' : 'pub'}`,
+    MEMORY_CACHE_CATALOG_MS,
+    async () => {
+      try {
+        const q = includeUnpublished
+          ? query(collection(db, path), where('cohortId', '==', cohortId), limit(1000))
+          : query(
+              collection(db, path),
+              where('cohortId', '==', cohortId),
+              where('isPublished', '==', true),
+              limit(1000)
+            );
+        const snap = await withFirestoreRetry(() => getDocs(q));
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Lecture, 'id'>) }));
+        return list.sort((a, b) => a.orderIndex - b.orderIndex);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
-export async function listAllLectures(): Promise<Lecture[]> {
+export async function listAllLectures(forceRefresh = false): Promise<Lecture[]> {
   const path = 'lectures';
-  try {
-    const q = query(collection(db, path), orderBy('orderIndex', 'asc'), limit(1500));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Lecture, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return cachedRead(
+    'lectures:all',
+    MEMORY_CACHE_CATALOG_MS,
+    async () => {
+      try {
+        const list = await fetchAllCollectionDocsPaginated<Omit<Lecture, 'id'>>(path, 1500);
+        return list.sort((a, b) => a.orderIndex - b.orderIndex);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function saveLecture(input: {
@@ -912,6 +1208,8 @@ export async function saveLecture(input: {
         updatedAt: serverTimestamp(),
       });
     }
+    invalidateMemoryPrefix('lectures:');
+    invalidateCohortCatalog(input.cohortId);
     return lectureId;
   } catch (error) {
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
@@ -990,10 +1288,12 @@ export async function bulkImportLectures(input: {
         });
       });
 
-      await batch.commit();
+      await withFirestoreRetry(() => batch.commit());
       totalImported += slice.length;
     }
 
+    invalidateMemoryPrefix('lectures:');
+    invalidateCohortCatalog(input.cohortId);
     return { importedCount: totalImported };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'lectures/bulk');
@@ -1003,7 +1303,9 @@ export async function bulkImportLectures(input: {
 export async function deleteLecture(lectureId: string): Promise<void> {
   const path = `lectures/${lectureId}`;
   try {
-    await deleteDoc(doc(db, 'lectures', lectureId));
+    await withFirestoreRetry(() => deleteDoc(doc(db, 'lectures', lectureId)));
+    invalidateMemoryPrefix('lectures:');
+    invalidateCohortCatalog();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1011,34 +1313,47 @@ export async function deleteLecture(lectureId: string): Promise<void> {
 
 export async function listQuizzesForCohort(
   cohortId: string,
-  includeUnpublished = false
+  includeUnpublished = false,
+  forceRefresh = false
 ): Promise<Quiz[]> {
   const path = 'quizzes';
-  try {
-    const q = includeUnpublished
-      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(500))
-      : query(
-          collection(db, path),
-          where('cohortId', '==', cohortId),
-          where('isPublished', '==', true),
-          limit(500)
-        );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Quiz, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return cachedRead(
+    `quizzes:cohort:${cohortId}:${includeUnpublished ? 'all' : 'pub'}`,
+    MEMORY_CACHE_CATALOG_MS,
+    async () => {
+      try {
+        const q = includeUnpublished
+          ? query(collection(db, path), where('cohortId', '==', cohortId), limit(1000))
+          : query(
+              collection(db, path),
+              where('cohortId', '==', cohortId),
+              where('isPublished', '==', true),
+              limit(1000)
+            );
+        const snap = await withFirestoreRetry(() => getDocs(q));
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Quiz, 'id'>) }));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
-export async function listAllQuizzes(): Promise<Quiz[]> {
+export async function listAllQuizzes(forceRefresh = false): Promise<Quiz[]> {
   const path = 'quizzes';
-  try {
-    const q = query(collection(db, path), limit(1500));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Quiz, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return cachedRead(
+    'quizzes:all',
+    MEMORY_CACHE_CATALOG_MS,
+    async () => {
+      try {
+        return await fetchAllCollectionDocsPaginated<Omit<Quiz, 'id'>>(path, 1500);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function saveQuiz(input: {
@@ -1112,6 +1427,8 @@ export async function saveQuiz(input: {
         updatedAt: serverTimestamp(),
       });
     }
+    invalidateMemoryPrefix('quizzes:');
+    invalidateCohortCatalog(input.cohortId);
     return quizId;
   } catch (error) {
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
@@ -1121,34 +1438,57 @@ export async function saveQuiz(input: {
 export async function deleteQuiz(quizId: string): Promise<void> {
   const path = `quizzes/${quizId}`;
   try {
-    await deleteDoc(doc(db, 'quizzes', quizId));
+    await withFirestoreRetry(() => deleteDoc(doc(db, 'quizzes', quizId)));
+    invalidateMemoryPrefix('quizzes:');
+    invalidateCohortCatalog();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-export async function listSubmissionsForStudent(uid: string): Promise<QuizSubmission[]> {
+export async function listSubmissionsForStudent(
+  uid: string,
+  forceRefresh = false
+): Promise<QuizSubmission[]> {
   const path = 'quizSubmissions';
-  try {
-    const q = query(collection(db, path), where('studentId', '==', uid), limit(300));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<QuizSubmission, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return cachedRead(
+    `submissions:student:${uid}`,
+    MEMORY_CACHE_SHORT_MS,
+    async () => {
+      try {
+        const q = query(collection(db, path), where('studentId', '==', uid), limit(500));
+        const snap = await withFirestoreRetry(() => getDocs(q));
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<QuizSubmission, 'id'>) }));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
-export async function listAllSubmissions(cohortId?: string): Promise<QuizSubmission[]> {
+export async function listAllSubmissions(
+  cohortId?: string,
+  forceRefresh = false
+): Promise<QuizSubmission[]> {
   const path = 'quizSubmissions';
-  try {
-    const q = cohortId
-      ? query(collection(db, path), where('cohortId', '==', cohortId), limit(5000))
-      : query(collection(db, path), limit(5000));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<QuizSubmission, 'id'>) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return cachedRead(
+    `submissions:all:${cohortId || 'all'}`,
+    MEMORY_CACHE_SHORT_MS,
+    async () => {
+      try {
+        if (cohortId) {
+          const q = query(collection(db, path), where('cohortId', '==', cohortId), limit(15000));
+          const snap = await withFirestoreRetry(() => getDocs(q));
+          return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<QuizSubmission, 'id'>) }));
+        }
+        return await fetchAllCollectionDocsPaginated<Omit<QuizSubmission, 'id'>>(path, 2000, 50000);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function submitQuizAttempt(input: {
@@ -1167,23 +1507,56 @@ export async function submitQuizAttempt(input: {
     }
   });
   const score = Math.round((correctCount / Math.max(1, totalQuestions)) * 100);
+  const studentName = clampString(input.student.fullName, FIELD_LIMITS.studentNameMax);
+  const studentEmail = clampString(input.student.email, FIELD_LIMITS.emailMax);
+  const roundedAnswers = input.answers.map((a) => Math.round(a));
 
   try {
-    await setDoc(doc(db, 'quizSubmissions', submissionId), {
+    // Single atomic write on submit — zero post-write getDoc read
+    await withFirestoreRetry(() =>
+      setDoc(doc(db, 'quizSubmissions', submissionId), {
+        quizId: input.quiz.id,
+        lectureId: input.quiz.lectureId,
+        cohortId: input.quiz.cohortId,
+        studentId: input.student.uid,
+        studentName,
+        studentEmail,
+        answers: roundedAnswers,
+        score,
+        correctCount,
+        totalQuestions,
+        submittedAt: serverTimestamp(),
+      })
+    );
+
+    const result: QuizSubmission = {
+      id: submissionId,
       quizId: input.quiz.id,
       lectureId: input.quiz.lectureId,
       cohortId: input.quiz.cohortId,
       studentId: input.student.uid,
-      studentName: clampString(input.student.fullName, FIELD_LIMITS.studentNameMax),
-      studentEmail: clampString(input.student.email, FIELD_LIMITS.emailMax),
-      answers: input.answers.map((a) => Math.round(a)),
+      studentName,
+      studentEmail,
+      answers: roundedAnswers,
       score,
       correctCount,
       totalQuestions,
-      submittedAt: serverTimestamp(),
-    });
-    const snap = await getDoc(doc(db, 'quizSubmissions', submissionId));
-    return { id: snap.id, ...(snap.data() as Omit<QuizSubmission, 'id'>) };
+      submittedAt: Timestamp.now(),
+    };
+
+    // Update cached submissions in memory cleanly so no re-fetch is needed
+    const cacheKey = `submissions:student:${input.student.uid}`;
+    const existingCache = memoryCache.get(cacheKey);
+    if (existingCache && Array.isArray(existingCache.value)) {
+      const list = existingCache.value as QuizSubmission[];
+      memoryCache.set(cacheKey, {
+        value: [...list.filter((s) => s.id !== result.id), result],
+        expiresAt: Date.now() + MEMORY_CACHE_SHORT_MS,
+      });
+    }
+    invalidateMemoryPrefix('submissions:all:');
+
+    return result;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }

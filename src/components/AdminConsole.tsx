@@ -1,4 +1,13 @@
-import { Fragment, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import {
   BookOpen,
@@ -8,6 +17,7 @@ import {
   FileSpreadsheet,
   KeyRound,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
@@ -28,6 +38,7 @@ import {
   deleteStudentRecord,
   extractAdminDisplayInfo,
   flagStudentMustChangePassword,
+  getFriendlyFirestoreErrorMessage,
   listAdminEmails,
   listAdminRecords,
   listAllLectures,
@@ -72,7 +83,7 @@ import {
 } from '../types/academy';
 
 interface AdminConsoleProps {
-  onDataChanged: () => void;
+  onDataChanged: (scope?: 'cohorts' | 'lectures' | 'quizzes' | 'admins') => void;
 }
 
 type AdminTab = 'cohorts' | 'lectures' | 'quizzes' | 'students' | 'admins';
@@ -83,7 +94,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
   const [tab, setTab] = useState<AdminTab>('cohorts');
   const [loading, setLoading] = useState(true);
-  const [studentsLoading, setStudentsLoading] = useState(true);
+  const [studentsLoading, setStudentsLoading] = useState(false);
+  const [studentsLoaded, setStudentsLoaded] = useState(false);
+  const studentsLoadedRef = useRef(false);
+  const [studentsVisibleCount, setStudentsVisibleCount] = useState(100);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -189,27 +203,29 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   ]);
 
   const refreshCohorts = async () => {
-    const cList = await listCohorts(false);
+    const cList = await listCohorts(false, true);
     setCohorts(cList);
   };
 
   const refreshLectures = async () => {
-    const lList = await listAllLectures();
+    const lList = await listAllLectures(true);
     setLectures(lList);
   };
 
   const refreshQuizzes = async () => {
-    const qList = await listAllQuizzes();
+    const qList = await listAllQuizzes(true);
     setQuizzes(qList);
   };
 
   const refreshStudents = async () => {
     const [sList, preList] = await Promise.all([
-      listAllStudents(),
-      listPreEnrolledStudents(),
+      listAllStudents(undefined, true),
+      listPreEnrolledStudents(true),
     ]);
     setStudents(sList);
     setPreEnrolledList(preList);
+    studentsLoadedRef.current = true;
+    setStudentsLoaded(true);
   };
 
   const refreshAdmins = async () => {
@@ -222,24 +238,35 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     setAdminRecords(recList);
   };
 
+  const ensureStudentsLoaded = useCallback(async (force = false) => {
+    if (!force && studentsLoadedRef.current) return;
+    setStudentsLoading(true);
+    try {
+      const [sList, preList, subList] = await Promise.all([
+        listAllStudents(undefined, force),
+        listPreEnrolledStudents(force),
+        listAllSubmissions(undefined, force),
+      ]);
+      setStudents(sList);
+      setPreEnrolledList(preList);
+      setSubmissions(subList);
+      studentsLoadedRef.current = true;
+      setStudentsLoaded(true);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: getFriendlyFirestoreErrorMessage(
+          err,
+          'تعذر تحميل قائمة الطلبة والنتائج حالياً.'
+        ),
+      });
+    } finally {
+      setStudentsLoading(false);
+    }
+  }, []);
+
   const loadAllAdminData = async () => {
     setLoading(true);
-    setStudentsLoading(true);
-
-    const heavyPromise = Promise.all([
-      listAllStudents(),
-      listPreEnrolledStudents(),
-      listAllSubmissions(),
-    ])
-      .then(([sList, preList, subList]) => {
-        setStudents(sList);
-        setPreEnrolledList(preList);
-        setSubmissions(subList);
-      })
-      .finally(() => {
-        setStudentsLoading(false);
-      });
-
     try {
       const [cList, lList, qList, adminList, adminRecs] = await Promise.all([
         listCohorts(false),
@@ -257,17 +284,33 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       if (!quizCohortId && cList[0]) setQuizCohortId(cList[0].id);
       if (!importCohortId && cList[0]) setImportCohortId(cList[0].id);
       if (!quizLectureId && lList[0]) setQuizLectureId(lList[0].id);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: getFriendlyFirestoreErrorMessage(
+          err,
+          'تعذر تحميل بيانات لوحة الإدارة حالياً.'
+        ),
+      });
     } finally {
       setLoading(false);
     }
-
-    await heavyPromise;
   };
 
   useEffect(() => {
     void loadAllAdminData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (tab === 'students') {
+      void ensureStudentsLoaded(false);
+    }
+  }, [tab, ensureStudentsLoaded]);
+
+  useEffect(() => {
+    setStudentsVisibleCount(100);
+  }, [studentRosterCohortFilter, studentRosterSearch]);
 
   // --- Cohort Handlers ---
   const resetCohortForm = () => {
@@ -299,9 +342,12 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       setFeedback({ type: 'ok', text: editingCohortId ? 'تم تحديث بيانات الدفعة.' : 'تمت إضافة الدفعة بنجاح.' });
       resetCohortForm();
       await refreshCohorts();
-      onDataChanged();
-    } catch {
-      setFeedback({ type: 'err', text: 'تعذر حفظ الدفعة. تحقق من صحة الحقول.' });
+      onDataChanged('cohorts');
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: getFriendlyFirestoreErrorMessage(err, 'تعذر حفظ الدفعة. تحقق من صحة الحقول.'),
+      });
     } finally {
       setBusy(false);
     }
@@ -353,9 +399,12 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       setFeedback({ type: 'ok', text: editingLectureId ? 'تم تحديث المحاضرة.' : 'تمت إضافة المحاضرة والمرفقات العلمية.' });
       resetLectureForm();
       await refreshLectures();
-      onDataChanged();
-    } catch {
-      setFeedback({ type: 'err', text: 'تعذر حفظ المحاضرة. تأكد من جميع الحقول.' });
+      onDataChanged('lectures');
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: getFriendlyFirestoreErrorMessage(err, 'تعذر حفظ المحاضرة. تأكد من جميع الحقول.'),
+      });
     } finally {
       setBusy(false);
     }
@@ -503,8 +552,14 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       setExcelInvalidCount(0);
       setExcelFileName('');
       await refreshStudents();
-    } catch {
-      setFeedback({ type: 'err', text: 'تعذر استيراد بيانات الطلبة. يرجى المحاولة مرة أخرى.' });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: getFriendlyFirestoreErrorMessage(
+          err,
+          'تعذر استيراد بيانات الطلبة. يرجى المحاولة مرة أخرى.'
+        ),
+      });
     } finally {
       setBusy(false);
     }
@@ -557,8 +612,14 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         text: `تم إدراج الطالب "${cleanName}" في "${targetCohort.name}" بكلمة المرور المحددة في قاعدة البيانات.`,
       });
       await refreshStudents();
-    } catch {
-      setFeedback({ type: 'err', text: 'تعذر تسجيل بيانات الطالب. يرجى المحاولة مرة أخرى.' });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: getFriendlyFirestoreErrorMessage(
+          err,
+          'تعذر تسجيل بيانات الطالب. يرجى المحاولة مرة أخرى.'
+        ),
+      });
     } finally {
       setBusy(false);
     }
@@ -623,13 +684,19 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       setFeedback({ type: 'ok', text: editingQuizId ? 'تم تحديث الاختبار.' : 'تم إنشاء الاختبار المجدول.' });
       resetQuizForm();
       await refreshQuizzes();
-      onDataChanged();
+      onDataChanged('quizzes');
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : '';
       if (raw.includes('موعد إغلاق الاختبار')) {
         setFeedback({ type: 'err', text: 'يجب أن يكون موعد إغلاق الاختبار بعد موعد الفتح.' });
       } else {
-        setFeedback({ type: 'err', text: 'تعذر حفظ الاختبار. تأكد من مواعيد الفتح والإغلاق وصحة الأسئلة.' });
+        setFeedback({
+          type: 'err',
+          text: getFriendlyFirestoreErrorMessage(
+            err,
+            'تعذر حفظ الاختبار. تأكد من مواعيد الفتح والإغلاق وصحة الأسئلة.'
+          ),
+        });
       }
     } finally {
       setBusy(false);
@@ -835,7 +902,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
           }`}
         >
           <ClipboardCheck className="w-4 h-4" />
-          <span>الطلبة والنتائج ({unifiedStudents.length})</span>
+          <span>الطلبة والنتائج{studentsLoaded ? ` (${unifiedStudents.length})` : ''}</span>
         </button>
         {isPrimaryAdmin && (
           <button
@@ -1005,7 +1072,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                               await deleteCohort(cohort.id);
                               setConfirmDeleteId(null);
                               await refreshCohorts();
-                              onDataChanged();
+                              onDataChanged('cohorts');
                             }}
                             className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
                           >
@@ -1038,7 +1105,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                 onImported={async (msg) => {
                   setFeedback({ type: 'ok', text: msg });
                   await refreshLectures();
-                  onDataChanged();
+                  onDataChanged('lectures');
                 }}
                 onError={(msg) => setFeedback({ type: 'err', text: msg })}
               />
@@ -1417,7 +1484,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                 await deleteLecture(lec.id);
                                 setConfirmDeleteId(null);
                                 await refreshLectures();
-                                onDataChanged();
+                                onDataChanged('lectures');
                               }}
                               className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
                             >
@@ -1821,7 +1888,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                   await deleteQuiz(q.id);
                                   setConfirmDeleteId(null);
                                   await refreshQuizzes();
-                                  onDataChanged();
+                                  onDataChanged('quizzes');
                                 }}
                                 className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
                               >
@@ -2115,6 +2182,19 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     <span className="text-xs text-slate-500 tabular-nums px-1">
                       {filteredUnifiedStudents.length} طالب
                     </span>
+
+                    <button
+                      type="button"
+                      disabled={studentsLoading}
+                      onClick={() => void ensureStudentsLoaded(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDD2B5] bg-[#FFFDF8] hover:bg-[#F5EFE0] text-xs font-medium text-[#0F5A45] disabled:opacity-60 cursor-pointer"
+                      title="تحديث قائمة الطلبة والدرجات من قاعدة البيانات"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${studentsLoading ? 'animate-spin' : ''}`}
+                      />
+                      <span>{studentsLoading ? 'جارٍ التحديث...' : 'تحديث القائمة'}</span>
+                    </button>
                   </div>
                 </div>
 
@@ -2142,7 +2222,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#EFE8D5]">
-                        {filteredUnifiedStudents.map((st, idx) => {
+                        {filteredUnifiedStudents.slice(0, studentsVisibleCount).map((st, idx) => {
                           const isEditingThis = editingStudentKey === st.key;
                           const isResettingThis = resettingStudentKey === st.key;
                           return (
@@ -2542,6 +2622,30 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         })}
                       </tbody>
                     </table>
+
+                    {filteredUnifiedStudents.length > studentsVisibleCount && (
+                      <div className="px-5 py-3.5 bg-[#FBF9F4] border-t border-[#E8DFC8] flex flex-wrap items-center justify-between gap-3">
+                        <span className="text-xs text-slate-600 tabular-nums">
+                          عرض {Math.min(studentsVisibleCount, filteredUnifiedStudents.length)} من أصل {filteredUnifiedStudents.length} طالب
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setStudentsVisibleCount((prev) => prev + 100)}
+                            className="px-3.5 py-1.5 bg-white border border-[#DDD2B5] rounded-lg text-xs font-medium text-[#0F5A45] hover:bg-[#F5EFE0] cursor-pointer"
+                          >
+                            عرض المزيد (+100)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setStudentsVisibleCount(filteredUnifiedStudents.length)}
+                            className="px-3.5 py-1.5 bg-[#0F5A45] text-white rounded-lg text-xs font-medium hover:bg-[#0B4635] cursor-pointer"
+                          >
+                            عرض الكل ({filteredUnifiedStudents.length})
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -2731,9 +2835,12 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                               text: `تم حفظ اسم المشرف الأساسي "${saved}".`,
                             });
                             await refreshAdmins();
-                            onDataChanged();
-                          } catch {
-                            setFeedback({ type: 'err', text: 'تعذر حفظ اسم المشرف.' });
+                            onDataChanged('admins');
+                          } catch (err) {
+                            setFeedback({
+                              type: 'err',
+                              text: getFriendlyFirestoreErrorMessage(err, 'تعذر حفظ اسم المشرف.'),
+                            });
                           } finally {
                             setBusy(false);
                           }
@@ -2877,9 +2984,12 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                     text: `تم تحديث بيانات المشرف "${cleanName}" بنجاح.`,
                                   });
                                   await refreshAdmins();
-                                  onDataChanged();
-                                } catch {
-                                  setFeedback({ type: 'err', text: 'تعذر تحديث اسم المشرف.' });
+                                  onDataChanged('admins');
+                                } catch (err) {
+                                  setFeedback({
+                                    type: 'err',
+                                    text: getFriendlyFirestoreErrorMessage(err, 'تعذر تحديث اسم المشرف.'),
+                                  });
                                 } finally {
                                   setBusy(false);
                                 }

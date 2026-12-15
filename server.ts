@@ -40,8 +40,27 @@ interface ResolvedTelegramMedia {
 
 const resolveCache = new Map<string, { expiresAt: number; payload: ResolvedTelegramMedia }>();
 const inFlightResolve = new Map<string, Promise<ResolvedTelegramMedia>>();
-const CACHE_TTL_MS = 10 * 60 * 1000;
-const MAX_RESOLVE_CACHE = 500;
+const CACHE_TTL_MS = 30 * 60 * 1000;
+const MAX_RESOLVE_CACHE = 1500;
+
+function setupUpstreamController(req: Request, res: Response, headerTimeoutMs = 25_000) {
+  const controller = new AbortController();
+  let headerTimer: ReturnType<typeof setTimeout> | null = setTimeout(
+    () => controller.abort(),
+    headerTimeoutMs
+  );
+  const onClose = () => controller.abort();
+  req.on('close', onClose);
+  res.once('finish', () => req.off('close', onClose));
+
+  const clearHeaderTimeout = () => {
+    if (headerTimer) {
+      clearTimeout(headerTimer);
+      headerTimer = null;
+    }
+  };
+  return { controller, clearHeaderTimeout };
+}
 
 function isAllowedTelegramCdnUrl(raw: string): URL | null {
   try {
@@ -486,7 +505,7 @@ async function startServer() {
     }
 
     const result = await resolveTelegramPost(rawUrl);
-    res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=1200');
+    res.setHeader('Cache-Control', 'public, max-age=1800, stale-while-revalidate=3600');
     res.json(result);
   });
 
@@ -498,8 +517,7 @@ async function startServer() {
       return;
     }
 
-    const controller = new AbortController();
-    req.on('close', () => controller.abort());
+    const { controller, clearHeaderTimeout } = setupUpstreamController(req, res);
 
     try {
       const rangeHeader = req.headers.range;
@@ -542,14 +560,18 @@ async function startServer() {
       }
 
       if (!upstream) {
+        clearHeaderTimeout();
         res.status(502).send('Invalid Telegram media redirect');
         return;
       }
 
       if (!upstream.ok && upstream.status !== 206) {
+        clearHeaderTimeout();
         res.status(upstream.status).send('Media unavailable');
         return;
       }
+
+      clearHeaderTimeout();
 
       const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
       const safeType = /^(video|audio|image|application\/pdf|application\/octet-stream|application\/ogg)/i.test(
@@ -560,7 +582,7 @@ async function startServer() {
 
       res.status(upstream.status);
       res.setHeader('Content-Type', safeType);
-      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.setHeader('Cache-Control', 'private, max-age=86400');
       res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
 
       const contentLength = upstream.headers.get('content-length');
@@ -581,6 +603,7 @@ async function startServer() {
       });
       nodeStream.pipe(res);
     } catch {
+      clearHeaderTimeout();
       if (!res.headersSent) {
         res.status(502).send('Failed to stream media');
       }
@@ -642,8 +665,7 @@ async function startServer() {
       return null;
     };
 
-    const controller = new AbortController();
-    req.on('close', () => controller.abort());
+    const { controller, clearHeaderTimeout } = setupUpstreamController(req, res);
 
     try {
       const rangeHeader = req.headers.range;
@@ -698,20 +720,25 @@ async function startServer() {
       }
 
       if (!upstream) {
+        clearHeaderTimeout();
         res.status(502).send('Invalid redirect from Google Drive');
         return;
       }
 
       if (!upstream.ok && upstream.status !== 206) {
+        clearHeaderTimeout();
         res.status(upstream.status).send('Drive media unavailable');
         return;
       }
 
       const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
       if (/text\/html/i.test(contentType)) {
+        clearHeaderTimeout();
         res.status(403).send('Google Drive file is not publicly downloadable');
         return;
       }
+
+      clearHeaderTimeout();
 
       const safeType =
         /^(audio|video|application\/pdf|application\/octet-stream|application\/ogg)/i.test(
@@ -722,7 +749,7 @@ async function startServer() {
 
       res.status(upstream.status);
       res.setHeader('Content-Type', safeType);
-      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.setHeader('Cache-Control', 'private, max-age=86400');
       res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
 
       const contentLength = upstream.headers.get('content-length');
@@ -743,6 +770,7 @@ async function startServer() {
       });
       nodeStream.pipe(res);
     } catch {
+      clearHeaderTimeout();
       if (!res.headersSent) {
         res.status(502).send('Failed to stream Google Drive media');
       }
@@ -786,8 +814,7 @@ async function startServer() {
       return true;
     };
 
-    const controller = new AbortController();
-    req.on('close', () => controller.abort());
+    const { controller, clearHeaderTimeout } = setupUpstreamController(req, res);
 
     try {
       let currentUrl = rawUrl;
@@ -830,16 +857,19 @@ async function startServer() {
       }
 
       if (!upstream) {
+        clearHeaderTimeout();
         res.status(400).send('Blocked or invalid external media URL');
         return;
       }
       if (!upstream.ok) {
+        clearHeaderTimeout();
         res.status(upstream.status).send('External media unavailable');
         return;
       }
 
       const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
       if (/text\/html/i.test(contentType)) {
+        clearHeaderTimeout();
         res.status(415).send('URL returned HTML instead of a downloadable file');
         return;
       }
@@ -853,13 +883,16 @@ async function startServer() {
       const maxBytes = 85 * 1024 * 1024;
       const contentLengthHeader = upstream.headers.get('content-length');
       if (contentLengthHeader && Number(contentLengthHeader) > maxBytes) {
+        clearHeaderTimeout();
         res.status(413).send('File too large for offline cache');
         return;
       }
 
+      clearHeaderTimeout();
+
       res.status(200);
       res.setHeader('Content-Type', safeType);
-      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.setHeader('Cache-Control', 'private, max-age=86400');
       if (contentLengthHeader) res.setHeader('Content-Length', contentLengthHeader);
 
       if (!upstream.body) {
@@ -881,6 +914,7 @@ async function startServer() {
       });
       nodeStream.pipe(res);
     } catch {
+      clearHeaderTimeout();
       if (!res.headersSent) {
         res.status(502).send('Failed to fetch external media');
       }

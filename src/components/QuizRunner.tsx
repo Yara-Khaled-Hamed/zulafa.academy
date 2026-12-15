@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -11,7 +11,13 @@ import {
   formatRemainingTime,
   getQuizWindowState,
 } from '../lib/scheduleUtils';
-import { submitQuizAttempt } from '../lib/academyService';
+import {
+  getFriendlyFirestoreErrorMessage,
+  isPermissionDeniedError,
+  isQuotaExceededError,
+  submitQuizAttempt,
+} from '../lib/academyService';
+import { clearQuizDraft, loadQuizDraft, saveQuizDraft } from '../lib/offlineMedia';
 import type { Quiz, QuizSubmission, StudentProfile } from '../types/academy';
 
 interface QuizRunnerProps {
@@ -31,12 +37,25 @@ export function QuizRunner({
   onBack,
   onSubmitted,
 }: QuizRunnerProps) {
-  const [answers, setAnswers] = useState<number[]>(
-    () => existingSubmission?.answers ?? quiz.questions.map(() => -1)
-  );
+  const initialDraft = existingSubmission ? null : loadQuizDraft(quiz.id, student.uid);
+  const startedAtRef = useRef<number>(initialDraft?.startedAtMs || Date.now());
+  const submittingRef = useRef(false);
+
+  const [answers, setAnswers] = useState<number[]>(() => {
+    if (existingSubmission?.answers) return existingSubmission.answers;
+    if (initialDraft && initialDraft.answers.length === quiz.questions.length) {
+      return initialDraft.answers;
+    }
+    return quiz.questions.map(() => -1);
+  });
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [secondsLeft, setSecondsLeft] = useState(() => quiz.durationMinutes * 60);
+  const [secondsLeft, setSecondsLeft] = useState(() => {
+    const totalSec = quiz.durationMinutes * 60;
+    if (!initialDraft || existingSubmission) return totalSec;
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - initialDraft.startedAtMs) / 1000));
+    return Math.max(0, totalSec - elapsedSec);
+  });
 
   const windowState = getQuizWindowState(quiz, nowMs);
   const closeMs = quiz.closeTimestamp ? quiz.closeTimestamp.toMillis() : Date.parse(quiz.closeAt);
@@ -56,15 +75,17 @@ export function QuizRunner({
   };
 
   const handleSelectOption = (qIndex: number, optIndex: number) => {
-    if (existingSubmission) return;
+    if (existingSubmission || submittingRef.current) return;
     setAnswers((prev) => {
       const next = [...prev];
       next[qIndex] = optIndex;
+      saveQuizDraft(quiz.id, student.uid, next, startedAtRef.current);
       return next;
     });
   };
 
   const handleSubmit = async () => {
+    if (existingSubmission || submittingRef.current) return;
     setErrorMsg('');
     const unanswered = answers.findIndex((a) => a < 0);
     if (unanswered !== -1) {
@@ -72,6 +93,7 @@ export function QuizRunner({
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const result = await submitQuizAttempt({
@@ -79,17 +101,27 @@ export function QuizRunner({
         student,
         answers,
       });
+      clearQuizDraft(quiz.id, student.uid);
       onSubmitted(result);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('Missing or insufficient permissions')) {
+      if (isPermissionDeniedError(err)) {
         setErrorMsg(
           'تعذر تسليم الاختبار: انتهى الوقت المحدد للاختبار أو تم التسليم مسبقاً.'
         );
+      } else if (isQuotaExceededError(err)) {
+        setErrorMsg(
+          'المنصة تشهد ضغطاً كبيراً حالياً — إجاباتك محفوظة بأمان على جهازك، يرجى إعادة الضغط على التسليم بعد لحظات.'
+        );
       } else {
-        setErrorMsg('تعذر حفظ إجابات الاختبار. يرجى المحاولة مرة أخرى.');
+        setErrorMsg(
+          getFriendlyFirestoreErrorMessage(
+            err,
+            'تعذر حفظ إجابات الاختبار حالياً. إجاباتك محفوظة على جهازك، يرجى إعادة المحاولة.'
+          )
+        );
       }
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

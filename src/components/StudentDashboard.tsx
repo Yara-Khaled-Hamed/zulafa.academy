@@ -11,6 +11,7 @@ import {
   HardDriveDownload,
   Lock,
   Play,
+  RefreshCw,
   Search,
   UserPlus,
   X,
@@ -69,6 +70,8 @@ interface StudentDashboardProps {
   onBack: () => void;
   onNavigate: (section: ActiveSection) => void;
   onSubmissionAdded: (sub: QuizSubmission) => void;
+  onRefreshData?: () => void;
+  refreshingData?: boolean;
   supervisorCohortMode?: {
     cohorts: Cohort[];
     selectedCohortId: string;
@@ -95,6 +98,8 @@ export function StudentDashboard({
   onBack,
   onNavigate,
   onSubmissionAdded,
+  onRefreshData,
+  refreshingData = false,
   supervisorCohortMode,
 }: StudentDashboardProps) {
   const [lectureSearch, setLectureSearch] = useState('');
@@ -804,7 +809,7 @@ export function StudentDashboard({
       )}
 
       {/* Compact Student Greeting & Side Grade Average */}
-      <section className="bg-white border border-[#E8DFC8] rounded-xl px-5 py-4 sm:px-6 sm:py-5 flex items-center justify-between gap-4">
+      <section className="bg-white border border-[#E8DFC8] rounded-xl px-5 py-4 sm:px-6 sm:py-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1 min-w-0">
           <p className="text-xs font-medium text-[#9E6B0D] truncate">
             {student.cohortName} · {student.email}
@@ -814,11 +819,28 @@ export function StudentDashboard({
           </h1>
         </div>
 
-        <div className="border-r border-[#E8DFC8] pr-4 sm:pr-6 text-center shrink-0">
-          <p className="text-[11px] text-slate-500 whitespace-nowrap">متوسط الدرجات</p>
-          <p className="text-xl sm:text-2xl font-bold text-[#0F5A45] tabular-nums mt-0.5">
-            {submissions.length > 0 ? `${avgScore}%` : '—'}
-          </p>
+        <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+          {onRefreshData && (
+            <button
+              type="button"
+              onClick={onRefreshData}
+              disabled={refreshingData}
+              title="تحديث المحاضرات والاختبارات"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E8DFC8] bg-[#FFFDF8] hover:bg-[#F5EFE0] text-xs font-medium text-[#0F5A45] transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${refreshingData ? 'animate-spin' : ''}`}
+              />
+              <span>{refreshingData ? 'جارٍ التحديث...' : 'تحديث البيانات'}</span>
+            </button>
+          )}
+
+          <div className="border-r border-[#E8DFC8] pr-4 sm:pr-6 text-center shrink-0">
+            <p className="text-[11px] text-slate-500 whitespace-nowrap">متوسط الدرجات</p>
+            <p className="text-xl sm:text-2xl font-bold text-[#0F5A45] tabular-nums mt-0.5">
+              {submissions.length > 0 ? `${avgScore}%` : '—'}
+            </p>
+          </div>
         </div>
       </section>
 
