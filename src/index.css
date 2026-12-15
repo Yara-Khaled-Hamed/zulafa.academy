@@ -20,3 +20,45 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+.zulfi-audio-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 36px;
+  background: transparent;
+  touch-action: none;
+}
+
+.zulfi-audio-range::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 9999px;
+}
+
+.zulfi-audio-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: #0F5A45;
+  border: 2.5px solid #FFFDF8;
+  box-shadow: 0 1px 4px rgba(8, 46, 35, 0.35);
+  margin-top: -7px;
+  cursor: pointer;
+}
+
+.zulfi-audio-range::-moz-range-track {
+  height: 8px;
+  border-radius: 9999px;
+}
+
+.zulfi-audio-range::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: #0F5A45;
+  border: 2.5px solid #FFFDF8;
+  box-shadow: 0 1px 4px rgba(8, 46, 35, 0.35);
+  cursor: pointer;
+}
+

@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useState } from 'react';
 import { deleteUser, onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth } from './lib/firebase';
+import { lazyWithRetry } from './lib/lazyWithRetry';
 import {
   checkAdminAccess,
   createOrUpdateStudentProfile,
@@ -18,13 +19,13 @@ import { Navbar, type ActiveSection } from './components/Navbar';
 import { AuthPortal } from './components/AuthPortal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
-const StudentDashboard = lazy(() =>
+const StudentDashboard = lazyWithRetry(() =>
   import('./components/StudentDashboard').then((m) => ({ default: m.StudentDashboard }))
 );
-const AdminConsole = lazy(() =>
+const AdminConsole = lazyWithRetry(() =>
   import('./components/AdminConsole').then((m) => ({ default: m.AdminConsole }))
 );
-const AccountSettingsModal = lazy(() =>
+const AccountSettingsModal = lazyWithRetry(() =>
   import('./components/AccountSettingsModal').then((m) => ({
     default: m.AccountSettingsModal,
   }))
@@ -265,30 +266,34 @@ function ZulfiAcademyApp() {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      try {
-        if (nextUser) {
-          setLoginViewOpen(false);
+      if (nextUser) {
+        setDataLoading(true);
+        setUser(nextUser);
+        setLoginViewOpen(false);
+        try {
           const { isAdmin: adminFlag, permissionDenied } = await checkAdminAccess(
             nextUser.uid,
             nextUser.email
           );
           setIsAdmin(adminFlag);
           await loadWorkspaceData(nextUser, adminFlag, undefined, permissionDenied);
-        } else {
-          setIsAdmin(false);
-          setAdminUnlocked(false);
-          setAdminPasswordHash(null);
-          setStudentProfile(null);
-          setPreEnrolled(null);
-          setPinUnlocked(false);
-          setLectures([]);
-          setQuizzes([]);
-          setSubmissions([]);
+        } catch {
+          setDataLoading(false);
+        } finally {
+          setAuthReady(true);
         }
-      } catch {
-        // Keep portal accessible even if initial Firestore check encounters a mismatch
-      } finally {
+      } else {
+        setUser(null);
+        setIsAdmin(false);
+        setAdminUnlocked(false);
+        setAdminPasswordHash(null);
+        setStudentProfile(null);
+        setPreEnrolled(null);
+        setPinUnlocked(false);
+        setLectures([]);
+        setQuizzes([]);
+        setSubmissions([]);
+        setDataLoading(false);
         setAuthReady(true);
       }
     });

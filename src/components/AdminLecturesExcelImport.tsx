@@ -180,7 +180,6 @@ export function AdminLecturesExcelImport({
   onError,
 }: AdminLecturesExcelImportProps) {
   const [targetCohortId, setTargetCohortId] = useState(cohorts[0]?.id || '');
-  const [defaultLecturer, setDefaultLecturer] = useState('الشيخ المحاضر');
   const [publishImmediately, setPublishImmediately] = useState(true);
   const [fileName, setFileName] = useState('');
   const [parsedRows, setParsedRows] = useState<ParsedLectureRow[]>([]);
@@ -202,7 +201,6 @@ export function AdminLecturesExcelImport({
         'رابط PDF': 'https://drive.google.com/file/d/EXAMPLE_ID/view',
         'رابط الفيديو': '',
         'المدة بالدقائق': 45,
-        الملخص: 'شرح باب المياه وأحكام الوضوء.',
       },
       {
         المادة: 'العقيدة',
@@ -213,7 +211,6 @@ export function AdminLecturesExcelImport({
         'رابط PDF': 'https://t.me/channel/103',
         'رابط الفيديو': '',
         'المدة بالدقائق': 50,
-        الملخص: 'التعريف بأركان الإيمان الستة.',
       },
     ];
 
@@ -228,7 +225,6 @@ export function AdminLecturesExcelImport({
       { wch: 34 },
       { wch: 24 },
       { wch: 14 },
-      { wch: 32 },
     ];
     const workbook = XLSX.utils.book_new();
     workbook.Workbook = { Views: [{ RTL: true }] };
@@ -270,7 +266,6 @@ export function AdminLecturesExcelImport({
       const pdfIdx = findCol(['pdf', 'ملف', 'مذكره', 'مرفق', 'ملخص pdf']);
       const videoIdx = findCol(['فيديو', 'مرئي', 'يوتيوب', 'video']);
       const durationIdx = findCol(['مده', 'دقائق', 'duration']);
-      const summaryIdx = findCol(['ملخص', 'وصف', 'نبذه', 'summary']);
       const orderIdx = findCol(['ترتيب', 'رقم', 'order']);
 
       if (titleIdx === -1 || subjectIdx === -1) {
@@ -305,13 +300,11 @@ export function AdminLecturesExcelImport({
 
         const rawLecturer =
           lecturerIdx !== -1 ? String(row[lecturerIdx] ?? '').trim() : '';
-        const lecturerName =
-          rawLecturer.length >= 2 ? rawLecturer : defaultLecturer.trim() || 'الشيخ المحاضر';
+        const lecturerName = rawLecturer.length >= 2 ? rawLecturer : 'أكاديمية زلفى';
 
         const rawAudio = audioIdx !== -1 ? String(row[audioIdx] ?? '').trim() : '';
         const rawVideo = videoIdx !== -1 ? String(row[videoIdx] ?? '').trim() : '';
         const rawPdf = pdfIdx !== -1 ? String(row[pdfIdx] ?? '').trim() : '';
-        const rawSummary = summaryIdx !== -1 ? String(row[summaryIdx] ?? '').trim() : '';
         const rawDuration = durationIdx !== -1 ? Number(row[durationIdx]) : 45;
         const rawOrder = orderIdx !== -1 ? Number(row[orderIdx]) : NaN;
 
@@ -330,7 +323,7 @@ export function AdminLecturesExcelImport({
               : 45,
           videoUrl: rawVideo ? normalizeExternalUrl(rawVideo) : '',
           audioUrl: rawAudio ? normalizeExternalUrl(rawAudio) : '',
-          summary: rawSummary,
+          summary: '',
           materials: rawPdf ? parsePdfMaterials(rawPdf) : [],
         });
       }
@@ -360,8 +353,7 @@ export function AdminLecturesExcelImport({
         cohortId: effectiveCohortId,
         rows: parsedRows.map((row) => ({
           ...row,
-          lecturerName:
-            row.lecturerName || defaultLecturer.trim() || 'الشيخ المحاضر',
+          lecturerName: row.lecturerName || 'أكاديمية زلفى',
           isPublished: publishImmediately,
         })),
       });
@@ -405,7 +397,7 @@ export function AdminLecturesExcelImport({
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-        <div className="md:col-span-3 space-y-1">
+        <div className="md:col-span-4 space-y-1">
           <label className="block text-xs font-medium text-slate-700">الدفعة المستهدفة</label>
           <select
             value={effectiveCohortId}
@@ -420,20 +412,7 @@ export function AdminLecturesExcelImport({
           </select>
         </div>
 
-        <div className="md:col-span-3 space-y-1">
-          <label className="block text-xs font-medium text-slate-700">
-            المحاضر الافتراضي (عند خلو الخانة)
-          </label>
-          <input
-            type="text"
-            value={defaultLecturer}
-            onChange={(e) => setDefaultLecturer(e.target.value)}
-            placeholder="الشيخ المحاضر"
-            className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg text-xs text-[#082E23]"
-          />
-        </div>
-
-        <div className="md:col-span-6 space-y-1">
+        <div className="md:col-span-8 space-y-1">
           <label className="block text-xs font-medium text-slate-700">
             ملف المحاضرات (.xlsx / .xls / .csv)
           </label>

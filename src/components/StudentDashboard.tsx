@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -22,6 +22,7 @@ import {
   INTRO_QUIZZES_SCHEDULE,
   getSubjectDetailInfo,
 } from '../lib/academyInfo';
+import { lazyWithRetry } from '../lib/lazyWithRetry';
 import {
   formatArabicDateShort,
   formatRemainingTime,
@@ -40,10 +41,10 @@ import {
   type StudentProfile,
 } from '../types/academy';
 
-const LectureViewer = lazy(() =>
+const LectureViewer = lazyWithRetry(() =>
   import('./LectureViewer').then((m) => ({ default: m.LectureViewer }))
 );
-const QuizRunner = lazy(() =>
+const QuizRunner = lazyWithRetry(() =>
   import('./QuizRunner').then((m) => ({ default: m.QuizRunner }))
 );
 
@@ -83,6 +84,7 @@ export function StudentDashboard({
   const [joiningCohort, setJoiningCohort] = useState(false);
   const [showWeeklySchedule, setShowWeeklySchedule] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     setSelectedSubjectPage(null);
@@ -98,6 +100,59 @@ export function StudentDashboard({
     const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => window.clearInterval(id);
   }, []);
+
+  const handleMainTouchStart = (e: TouchEvent<HTMLElement>) => {
+    if (e.touches.length !== 1) {
+      touchStartRef.current = null;
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (target) {
+      if (target.closest('input, textarea, select, audio, video, [data-no-swipe]')) {
+        touchStartRef.current = null;
+        return;
+      }
+      let cur: HTMLElement | null = target;
+      while (cur && cur !== e.currentTarget) {
+        if (cur.scrollWidth > cur.clientWidth + 8) {
+          const ov = window.getComputedStyle(cur).overflowX;
+          if (ov === 'auto' || ov === 'scroll') {
+            touchStartRef.current = null;
+            return;
+          }
+        }
+        cur = cur.parentElement;
+      }
+    }
+    touchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+    };
+  };
+
+  const handleMainTouchEnd = (e: TouchEvent<HTMLElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || e.changedTouches.length !== 1) return;
+
+    const dx = e.changedTouches[0].clientX - start.x;
+    const dy = e.changedTouches[0].clientY - start.y;
+
+    if (Math.abs(dx) < 65 || Math.abs(dx) < Math.abs(dy) * 1.6 || Math.abs(dy) > 90) {
+      return;
+    }
+
+    const sectionsOrder: Array<Exclude<ActiveSection, 'admin'>> = ['lectures', 'quizzes', 'grades'];
+    const currentIdx = sectionsOrder.indexOf(activeSection);
+    if (currentIdx === -1) return;
+
+    // RTL tab layout: lectures (right) -> quizzes (center) -> grades (left)
+    const nextIdx = dx > 0 ? currentIdx + 1 : currentIdx - 1;
+    if (nextIdx >= 0 && nextIdx < sectionsOrder.length) {
+      onNavigate(sectionsOrder[nextIdx]);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   const submissionByQuizId = useMemo(() => {
     const map = new Map<string, QuizSubmission>();
@@ -162,13 +217,6 @@ export function StudentDashboard({
     return quizzes.filter((q) => subjectLectureIds.has(q.lectureId));
   }, [selectedSubjectPage, subjectAllLectures, quizzes]);
 
-  const openQuizzesCount = useMemo(
-    () =>
-      quizzes.filter((q) => getQuizWindowState(q, nowMs) === 'open' && !submissionByQuizId.has(q.id))
-        .length,
-    [quizzes, nowMs, submissionByQuizId]
-  );
-
   const avgScore = useMemo(
     () =>
       submissions.length > 0
@@ -186,8 +234,7 @@ export function StudentDashboard({
       (l) =>
         l.title.toLowerCase().includes(normalizedSearch) ||
         l.lecturerName.toLowerCase().includes(normalizedSearch) ||
-        l.subject.toLowerCase().includes(normalizedSearch) ||
-        l.summary.toLowerCase().includes(normalizedSearch)
+        l.subject.toLowerCase().includes(normalizedSearch)
     );
   }, [normalizedSearch, releasedLectures, thisWeekLectures]);
 
@@ -310,8 +357,6 @@ export function StudentDashboard({
           <h3 className="text-xl font-bold text-[#082E23] leading-snug">{lecture.title}</h3>
 
           <p className="text-xs text-slate-500">المحاضر: {lecture.lecturerName}</p>
-
-          <p className="text-sm text-slate-600 line-clamp-2 leading-relaxed">{lecture.summary}</p>
         </div>
 
         <div className="pt-4 border-t border-[#EFE8D5] flex flex-wrap items-center justify-between gap-3">
@@ -390,41 +435,33 @@ export function StudentDashboard({
           </div>
         </div>
 
-        {/* Subject Overview & Details Card */}
-        <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8 space-y-6">
-          <div className="space-y-3 max-w-3xl">
-            <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#9E6B0D]">
-              <BookOpen className="w-4 h-4 text-[#C89020]" />
-              <span>تفاصيل المادة العلمية · {student.cohortName}</span>
-            </div>
-            <h1 className="text-2xl sm:text-4xl font-bold text-[#082E23]">
+        {/* Compact Subject Overview & Schedule Strip */}
+        <section className="bg-white border border-[#E8DFC8] rounded-xl px-5 py-4 sm:px-6 sm:py-5 space-y-2.5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h1 className="text-xl sm:text-2xl font-bold text-[#082E23]">
               مادة {subjectInfo.title}
             </h1>
-            <p className="text-sm font-medium text-[#0F5A45]">{subjectInfo.subtitle}</p>
-            <p className="text-sm sm:text-base text-slate-700 leading-relaxed">
-              {subjectInfo.description}
-            </p>
+            <span className="text-xs font-medium text-[#9E6B0D]">
+              {student.cohortName} · {subjectInfo.subtitle}
+            </span>
           </div>
 
           {(subjectInfo.lectureDay || subjectInfo.quizDay || subjectInfo.bookOrReference) && (
-            <div className="pt-5 border-t border-[#EFE8D5] grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div className="pt-2 border-t border-[#EFE8D5] flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
               {subjectInfo.lectureDay && (
-                <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3.5 space-y-1">
-                  <p className="font-semibold text-[#0F5A45]">موعد المحاضرة الأسبوعي</p>
-                  <p className="text-[#082E23] font-medium">{subjectInfo.lectureDay}</p>
-                </div>
+                <span>
+                  <strong className="text-[#0F5A45]">المحاضرة:</strong> {subjectInfo.lectureDay}
+                </span>
               )}
               {subjectInfo.quizDay && (
-                <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3.5 space-y-1">
-                  <p className="font-semibold text-[#9E6B0D]">موعد الاختبار الأسبوعي</p>
-                  <p className="text-[#082E23] font-medium">{subjectInfo.quizDay}</p>
-                </div>
+                <span>
+                  <strong className="text-[#9E6B0D]">الاختبار:</strong> {subjectInfo.quizDay}
+                </span>
               )}
               {subjectInfo.bookOrReference && (
-                <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3.5 space-y-1">
-                  <p className="font-semibold text-[#082E23]">المرجع / المنهج المقرر</p>
-                  <p className="text-slate-700">{subjectInfo.bookOrReference}</p>
-                </div>
+                <span>
+                  <strong className="text-[#082E23]">المرجع:</strong> {subjectInfo.bookOrReference}
+                </span>
               )}
             </div>
           )}
@@ -555,7 +592,11 @@ export function StudentDashboard({
   }
 
   return (
-    <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8 space-y-8">
+    <main
+      onTouchStart={handleMainTouchStart}
+      onTouchEnd={handleMainTouchEnd}
+      className="max-w-7xl mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-6 sm:space-y-8"
+    >
       {/* Supervisor-Student Mode Bar when supervisor hasn't enrolled in a cohort yet */}
       {supervisorCohortMode && (
         <section className="bg-[#FFFDF8] border border-[#C89020]/50 rounded-xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -609,39 +650,22 @@ export function StudentDashboard({
         </section>
       )}
 
-      {/* Student Cohort Header & Metrics Row */}
-      <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
-        <div className="space-y-1.5">
-          <p className="text-xs font-medium text-[#9E6B0D]">
+      {/* Compact Student Greeting & Side Grade Average */}
+      <section className="bg-white border border-[#E8DFC8] rounded-xl px-5 py-4 sm:px-6 sm:py-5 flex items-center justify-between gap-4">
+        <div className="space-y-1 min-w-0">
+          <p className="text-xs font-medium text-[#9E6B0D] truncate">
             {student.cohortName} · {student.email}
           </p>
-          <h1 className="text-2xl sm:text-3xl font-bold text-[#082E23]">
+          <h1 className="text-xl sm:text-2xl font-bold text-[#082E23] truncate">
             أهلاً بك يا {student.fullName}
           </h1>
-          <p className="text-sm text-slate-600">
-            هنا تجد محاضرات هذا الأسبوع لدفعتك، ويمكنك الضغط على أي مادة لاستعراض تفاصيلها وجميع محاضراتها.
-          </p>
         </div>
 
-        <div className="grid grid-cols-3 gap-6 border-t lg:border-t-0 lg:border-r border-[#E8DFC8] pt-4 lg:pt-0 lg:pr-8 shrink-0">
-          <div>
-            <p className="text-xs text-slate-500">محاضرات هذا الأسبوع</p>
-            <p className="text-2xl font-bold text-[#082E23] tabular-nums mt-1">
-              {thisWeekLectures.length}
-            </p>
-          </div>
-          <div>
-            <p className="text-xs text-slate-500">اختبارات متاحة</p>
-            <p className="text-2xl font-bold text-[#0F5A45] tabular-nums mt-1">
-              {openQuizzesCount}
-            </p>
-          </div>
-          <div>
-            <p className="text-xs text-slate-500">متوسط الدرجات</p>
-            <p className="text-2xl font-bold text-[#082E23] tabular-nums mt-1">
-              {submissions.length > 0 ? `${avgScore}%` : '—'}
-            </p>
-          </div>
+        <div className="border-r border-[#E8DFC8] pr-4 sm:pr-6 text-center shrink-0">
+          <p className="text-[11px] text-slate-500 whitespace-nowrap">متوسط الدرجات</p>
+          <p className="text-xl sm:text-2xl font-bold text-[#0F5A45] tabular-nums mt-0.5">
+            {submissions.length > 0 ? `${avgScore}%` : '—'}
+          </p>
         </div>
       </section>
 

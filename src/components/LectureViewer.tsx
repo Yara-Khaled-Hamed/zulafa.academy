@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   CalendarClock,
@@ -16,6 +16,7 @@ import {
   Play,
   PlayCircle,
 } from 'lucide-react';
+import { lazyWithRetry } from '../lib/lazyWithRetry';
 import {
   formatArabicDateTime,
   getEmbedVideoInfo,
@@ -29,7 +30,7 @@ import {
 import { AudioRecordingPlayer } from './AudioRecordingPlayer';
 import type { Lecture, Quiz, QuizSubmission } from '../types/academy';
 
-const PdfViewerModal = lazy(() =>
+const PdfViewerModal = lazyWithRetry(() =>
   import('./PdfViewerModal').then((m) => ({ default: m.PdfViewerModal }))
 );
 
@@ -57,6 +58,9 @@ export function LectureViewer({
   const [pdfPreview, setPdfPreview] = useState<{ title: string; url: string } | null>(null);
   const [showPlaylistMenu, setShowPlaylistMenu] = useState(false);
   const playlistMenuRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const lastVideoSaveRef = useRef(0);
+  const videoPosKey = `zulfi_video_pos_${lecture.id}`;
 
   const video = getEmbedVideoInfo(lecture.videoUrl);
   const hasVideo = Boolean(lecture.videoUrl && lecture.videoUrl.trim());
@@ -68,7 +72,17 @@ export function LectureViewer({
 
   useEffect(() => {
     setShowPlaylistMenu(false);
-  }, [lecture.id]);
+    return () => {
+      const el = videoRef.current;
+      if (el && el.currentTime >= 2) {
+        try {
+          localStorage.setItem(videoPosKey, String(Math.floor(el.currentTime)));
+        } catch {
+          // Ignore storage error
+        }
+      }
+    };
+  }, [lecture.id, videoPosKey]);
 
   useEffect(() => {
     if (!showPlaylistMenu) return;
@@ -267,10 +281,50 @@ export function LectureViewer({
               ) : resolvedDirectTgVideoUrl ? (
                 <div className="aspect-video w-full rounded-lg overflow-hidden bg-[#082E23] border border-[#E8DFC8]">
                   <video
+                    ref={videoRef}
                     src={resolvedDirectTgVideoUrl}
                     poster={tgVideoMedia?.posterUrl}
                     controls
                     playsInline
+                    onLoadedMetadata={(e) => {
+                      try {
+                        const raw = localStorage.getItem(videoPosKey);
+                        const saved = raw ? Number(raw) : 0;
+                        const dur = e.currentTarget.duration || 0;
+                        if (saved >= 3 && (dur <= 0 || saved < dur - 3)) {
+                          e.currentTarget.currentTime = saved;
+                        }
+                      } catch {
+                        // Ignore
+                      }
+                    }}
+                    onTimeUpdate={(e) => {
+                      const now = Date.now();
+                      if (now - lastVideoSaveRef.current >= 2000 && e.currentTarget.currentTime >= 2) {
+                        lastVideoSaveRef.current = now;
+                        try {
+                          localStorage.setItem(videoPosKey, String(Math.floor(e.currentTarget.currentTime)));
+                        } catch {
+                          // Ignore
+                        }
+                      }
+                    }}
+                    onPause={(e) => {
+                      if (e.currentTarget.currentTime >= 2) {
+                        try {
+                          localStorage.setItem(videoPosKey, String(Math.floor(e.currentTarget.currentTime)));
+                        } catch {
+                          // Ignore
+                        }
+                      }
+                    }}
+                    onEnded={() => {
+                      try {
+                        localStorage.removeItem(videoPosKey);
+                      } catch {
+                        // Ignore
+                      }
+                    }}
                     className="w-full h-full"
                   />
                 </div>
@@ -278,6 +332,7 @@ export function LectureViewer({
                 <AudioRecordingPlayer
                   title={`التسجيل الصوتي: ${lecture.title}`}
                   url={lecture.videoUrl}
+                  storageKey={`lec_vid_audio_${lecture.id}`}
                 />
               ) : video.kind === 'telegram-embed' && video.src ? (
                 <div className="border border-[#E8DFC8] rounded-lg p-4 bg-[#FBF9F4] space-y-2">
@@ -312,7 +367,52 @@ export function LectureViewer({
                       allowFullScreen
                     />
                   ) : video.kind === 'video' && video.src ? (
-                    <video src={video.src} controls playsInline className="w-full h-full" />
+                    <video
+                      ref={videoRef}
+                      src={video.src}
+                      controls
+                      playsInline
+                      onLoadedMetadata={(e) => {
+                        try {
+                          const raw = localStorage.getItem(videoPosKey);
+                          const saved = raw ? Number(raw) : 0;
+                          const dur = e.currentTarget.duration || 0;
+                          if (saved >= 3 && (dur <= 0 || saved < dur - 3)) {
+                            e.currentTarget.currentTime = saved;
+                          }
+                        } catch {
+                          // Ignore
+                        }
+                      }}
+                      onTimeUpdate={(e) => {
+                        const now = Date.now();
+                        if (now - lastVideoSaveRef.current >= 2000 && e.currentTarget.currentTime >= 2) {
+                          lastVideoSaveRef.current = now;
+                          try {
+                            localStorage.setItem(videoPosKey, String(Math.floor(e.currentTarget.currentTime)));
+                          } catch {
+                            // Ignore
+                          }
+                        }
+                      }}
+                      onPause={(e) => {
+                        if (e.currentTarget.currentTime >= 2) {
+                          try {
+                            localStorage.setItem(videoPosKey, String(Math.floor(e.currentTarget.currentTime)));
+                          } catch {
+                            // Ignore
+                          }
+                        }
+                      }}
+                      onEnded={() => {
+                        try {
+                          localStorage.removeItem(videoPosKey);
+                        } catch {
+                          // Ignore
+                        }
+                      }}
+                      className="w-full h-full"
+                    />
                   ) : video.src ? (
                     <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-white space-y-4">
                       <PlayCircle className="w-12 h-12 text-[#F3D37A]" />
@@ -353,19 +453,12 @@ export function LectureViewer({
               <AudioRecordingPlayer
                 title="التسجيل الصوتي للمحاضرة"
                 url={lecture.audioUrl}
+                storageKey={`lec_audio_${lecture.id}`}
               />
             )}
-
-            {/* Scholarly Summary */}
-            <div className="space-y-3 pt-2">
-              <h2 className="text-xl font-bold text-[#082E23]">ملخص المحاضرة والمحاور العلمية</h2>
-              <p className="text-sm sm:text-base text-slate-700 leading-relaxed whitespace-pre-line">
-                {lecture.summary || 'لا يوجد ملخص نصي مضاف لهذه المحاضرة.'}
-              </p>
-            </div>
           </div>
 
-          {/* Side Column: Materials, Subject Syllabus & Linked Quiz */}
+          {/* Side Column: Materials & Linked Quiz */}
           <aside className="lg:col-span-4 p-6 sm:p-8 space-y-8 bg-[#FBF9F4]/80">
             {/* Materials Section */}
             <div className="space-y-4">
@@ -384,7 +477,12 @@ export function LectureViewer({
                     if (mat.type === 'audio') {
                       return (
                         <li key={`${mat.title}-${idx}`} className="py-3.5 first:pt-0 last:pb-0">
-                          <AudioRecordingPlayer title={mat.title} url={mat.url} compact />
+                          <AudioRecordingPlayer
+                            title={mat.title}
+                            url={mat.url}
+                            storageKey={`lec_${lecture.id}_mat_${idx}`}
+                            compact
+                          />
                         </li>
                       );
                     }

@@ -4,7 +4,6 @@ import {
   BookOpen,
   CalendarClock,
   ClipboardCheck,
-  Database,
   Edit3,
   FileSpreadsheet,
   KeyRound,
@@ -25,8 +24,8 @@ import {
   bulkImportPreEnrolledStudents,
   deleteCohort,
   deleteLecture,
-  deletePreEnrolledStudent,
   deleteQuiz,
+  deleteStudentRecord,
   flagStudentMustChangePassword,
   listAdminEmails,
   listAllLectures,
@@ -40,7 +39,6 @@ import {
   saveCohort,
   saveLecture,
   saveQuiz,
-  seedSampleCurriculum,
   updateAdminEmailPassword,
   updateStudentProfileAdmin,
   updateStudentStatus,
@@ -53,6 +51,7 @@ import {
   toLocalDateTimeInput,
 } from '../lib/scheduleUtils';
 import {
+  FIELD_LIMITS,
   SUBJECT_OPTIONS,
   type AdminEmailEntry,
   type Cohort,
@@ -151,7 +150,6 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [lecDuration, setLecDuration] = useState(45);
   const [lecVideoUrl, setLecVideoUrl] = useState('');
   const [lecAudioUrl, setLecAudioUrl] = useState('');
-  const [lecSummary, setLecSummary] = useState('');
   const [lecPublished, setLecPublished] = useState(true);
   const [lecMaterials, setLecMaterials] = useState<LectureMaterial[]>([
     { title: '', type: 'pdf', url: '' },
@@ -161,7 +159,6 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [editingQuizId, setEditingQuizId] = useState<string | undefined>();
   const [quizCohortId, setQuizCohortId] = useState('');
   const [quizLectureId, setQuizLectureId] = useState('');
-  const [quizTitle, setQuizTitle] = useState('');
   const [quizInstructions, setQuizInstructions] = useState(
     'أجب عن جميع الأسئلة قبل انتهاء الوقت المحدد.'
   );
@@ -210,21 +207,6 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     void loadAllAdminData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const handleSeedDemo = async () => {
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const res = await seedSampleCurriculum();
-      setFeedback({ type: 'ok', text: res.message });
-      await loadAllAdminData();
-      onDataChanged();
-    } catch {
-      setFeedback({ type: 'err', text: 'تعذر إضافة المنهج التجريبي.' });
-    } finally {
-      setBusy(false);
-    }
-  };
 
   // --- Cohort Handlers ---
   const resetCohortForm = () => {
@@ -275,7 +257,6 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     setLecDuration(45);
     setLecVideoUrl('');
     setLecAudioUrl('');
-    setLecSummary('');
     setLecPublished(true);
     setLecMaterials([{ title: '', type: 'pdf', url: '' }]);
   };
@@ -301,7 +282,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         durationMinutes: Number(lecDuration) || 45,
         videoUrl: normalizeExternalUrl(lecVideoUrl),
         audioUrl: normalizeExternalUrl(lecAudioUrl),
-        summary: lecSummary,
+        summary: '',
         materials: lecMaterials.map((m) => ({
           ...m,
           url: normalizeExternalUrl(m.url),
@@ -525,7 +506,6 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   // --- Quiz Handlers ---
   const resetQuizForm = () => {
     setEditingQuizId(undefined);
-    setQuizTitle('');
     setQuizInstructions('أجب عن جميع الأسئلة قبل انتهاء الوقت المحدد.');
     setQuizOpenLocal(toLocalDateTimeInput(new Date().toISOString()));
     setQuizCloseLocal(toLocalDateTimeInput(new Date(Date.now() + 2 * 86_400_000).toISOString()));
@@ -553,6 +533,11 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       return;
     }
 
+    const derivedQuizTitle = `اختبار ${targetLecture.subject} — ${targetLecture.title}`.slice(
+      0,
+      FIELD_LIMITS.quizTitleMax
+    );
+
     setBusy(true);
     setFeedback(null);
     try {
@@ -561,7 +546,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         cohortId: targetCohort,
         lectureId: targetLecture.id,
         lectureTitle: targetLecture.title,
-        title: quizTitle,
+        title: derivedQuizTitle,
         instructions: quizInstructions,
         openAt: fromLocalDateTimeInput(quizOpenLocal),
         closeAt: fromLocalDateTimeInput(quizCloseLocal),
@@ -700,8 +685,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8 space-y-8">
-      {/* Header & Quick Demo Seeder */}
-      <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+      {/* Header */}
+      <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8">
         <div className="space-y-1.5">
           <p className="text-xs font-medium text-[#9E6B0D]">لوحة إشراف أكاديمية زلفى</p>
           <h1 className="text-2xl sm:text-3xl font-bold text-[#082E23]">
@@ -710,18 +695,6 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
           <p className="text-sm text-slate-600">
             أنشئ الدفعات، سجّل الطلبة، حدد أيام نزول المحاضرات المسجلة والمرفقات، واضبط أوقات فتح وإغلاق الاختبارات.
           </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleSeedDemo}
-            className="inline-flex items-center gap-2 px-4 py-2.5 border border-[#DDD2B5] bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] disabled:opacity-60 cursor-pointer"
-          >
-            <Database className="w-4 h-4 text-[#C89020]" />
-            <span>إضافة منهج تجريبي جاهز</span>
-          </button>
         </div>
       </section>
 
@@ -902,7 +875,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
               <div className="lg:col-span-7 bg-white border border-[#E8DFC8] rounded-xl divide-y divide-[#E8DFC8]">
                 {cohorts.length === 0 ? (
                   <p className="p-8 text-center text-sm text-slate-500">
-                    لا توجد دفعات بعد. أضف دفعة جديدة أو اضغط على "إضافة منهج تجريبي جاهز".
+                    لا توجد دفعات بعد. أنشئ دفعة جديدة من النموذج المجاور.
                   </p>
                 ) : (
                   cohorts.map((cohort) => (
@@ -1128,17 +1101,6 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   </p>
                 </div>
 
-                <div className="space-y-1">
-                  <label className="block text-xs font-medium text-slate-700">ملخص المحاضرة</label>
-                  <textarea
-                    rows={3}
-                    value={lecSummary}
-                    onChange={(e) => setLecSummary(e.target.value)}
-                    placeholder="أبرز المحاور والفوائد العلمية في المحاضرة"
-                    className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
-                  />
-                </div>
-
                 {/* Materials Attachment List */}
                 <div className="space-y-3 pt-2 border-t border-[#EFE8D5]">
                   <div className="flex items-center justify-between">
@@ -1350,7 +1312,6 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                               setLecDuration(lec.durationMinutes);
                               setLecVideoUrl(lec.videoUrl);
                               setLecAudioUrl(lec.audioUrl || '');
-                              setLecSummary(lec.summary);
                               setLecPublished(lec.isPublished);
                               setLecMaterials(
                                 lec.materials.length > 0
@@ -1450,23 +1411,11 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         .filter((l) => l.cohortId === (quizCohortId || cohorts[0]?.id))
                         .map((l) => (
                           <option key={l.id} value={l.id}>
-                            {l.title}
+                            {l.subject} — {l.title}
                           </option>
                         ))}
                     </select>
                   </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="block text-xs font-medium text-slate-700">عنوان الاختبار</label>
-                  <input
-                    type="text"
-                    value={quizTitle}
-                    onChange={(e) => setQuizTitle(e.target.value)}
-                    placeholder="مثال: اختبار المحاضرة الأولى"
-                    className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
-                    required
-                  />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1766,7 +1715,6 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                 setEditingQuizId(q.id);
                                 setQuizCohortId(q.cohortId);
                                 setQuizLectureId(q.lectureId);
-                                setQuizTitle(q.title);
                                 setQuizInstructions(q.instructions);
                                 setQuizOpenLocal(toLocalDateTimeInput(q.openAt));
                                 setQuizCloseLocal(toLocalDateTimeInput(q.closeAt));
@@ -2170,7 +2118,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                       <span>كلمة المرور</span>
                                     </button>
 
-                                    {st.studentDocId ? (
+                                    {st.studentDocId && (
                                       <button
                                         type="button"
                                         onClick={async () => {
@@ -2184,20 +2132,60 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                       >
                                         {st.status === 'active' ? 'إيقاف مؤقت' : 'تفعيل الحساب'}
                                       </button>
-                                    ) : st.preEnrolledId ? (
-                                      <button
-                                        type="button"
-                                        onClick={async () => {
-                                          await deletePreEnrolledStudent(st.preEnrolledId!);
-                                          await loadAllAdminData();
-                                        }}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E8DFC8] rounded-lg text-xs text-red-600 hover:bg-red-50 cursor-pointer"
-                                        title="حذف السجل"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                        <span>حذف</span>
-                                      </button>
-                                    ) : null}
+                                    )}
+
+                                    {(st.studentDocId || st.preEnrolledId) &&
+                                      (confirmDeleteId === st.key ? (
+                                        <div className="inline-flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            disabled={busy}
+                                            onClick={async () => {
+                                              setBusy(true);
+                                              setFeedback(null);
+                                              try {
+                                                await deleteStudentRecord({
+                                                  studentDocId: st.studentDocId,
+                                                  preEnrolledId: st.preEnrolledId,
+                                                });
+                                                setConfirmDeleteId(null);
+                                                setFeedback({
+                                                  type: 'ok',
+                                                  text: `تم حذف الطالب "${st.fullName}" من قوائم الأكاديمية.`,
+                                                });
+                                                await loadAllAdminData();
+                                              } catch {
+                                                setFeedback({
+                                                  type: 'err',
+                                                  text: 'تعذر حذف الطالب حالياً. يرجى المحاولة مرة أخرى.',
+                                                });
+                                              } finally {
+                                                setBusy(false);
+                                              }
+                                            }}
+                                            className="px-2.5 py-1 bg-red-600 text-white text-xs rounded-lg hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+                                          >
+                                            تأكيد الحذف
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmDeleteId(null)}
+                                            className="px-2 py-1 border border-[#DDD2B5] bg-white text-xs text-slate-700 rounded-lg hover:bg-[#F5EFE0] cursor-pointer"
+                                          >
+                                            إلغاء
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteId(st.key)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E8DFC8] rounded-lg text-xs text-red-600 hover:bg-red-50 cursor-pointer"
+                                          title="حذف الطالب"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                          <span>حذف</span>
+                                        </button>
+                                      ))}
                                   </div>
                                 </td>
                               </tr>

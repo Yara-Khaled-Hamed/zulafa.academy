@@ -22,7 +22,7 @@ export default defineConfig(() => {
         manifest: {
           id: '/',
           name: 'أكاديمية زلفى للعلم الشرعي',
-          short_name: 'منصة زلفى',
+          short_name: 'أكاديمية زلفى',
           description:
             'منصة أكاديمية زلفى التعليمية لطلبة العلم الشرعي: المحاضرات المجدولة، المواد والملخصات العلمية، والاختبارات الدورية.',
           theme_color: '#0F5A45',
@@ -56,7 +56,7 @@ export default defineConfig(() => {
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/image_*.png'],
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/src\//, /^\/@/, /^\/node_modules\//],
           maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           runtimeCaching: [
             {

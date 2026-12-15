@@ -440,6 +440,28 @@ export async function deletePreEnrolledStudent(emailId: string): Promise<void> {
   }
 }
 
+export async function deleteStudentRecord(input: {
+  studentDocId?: string;
+  preEnrolledId?: string;
+}): Promise<void> {
+  if (input.studentDocId) {
+    const path = `students/${input.studentDocId}`;
+    try {
+      await deleteDoc(doc(db, 'students', input.studentDocId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+  if (input.preEnrolledId) {
+    const path = `preEnrolledStudents/${input.preEnrolledId}`;
+    try {
+      await deleteDoc(doc(db, 'preEnrolledStudents', input.preEnrolledId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+}
+
 export async function bulkImportPreEnrolledStudents(input: {
   cohortId: string;
   cohortName: string;

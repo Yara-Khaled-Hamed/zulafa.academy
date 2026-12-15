@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   ExternalLink,
   Headphones,
   Pause,
   Play,
+  RotateCcw,
+  RotateCw,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -19,20 +21,46 @@ import {
 interface AudioRecordingPlayerProps {
   title: string;
   url: string;
+  storageKey?: string;
   compact?: boolean;
+}
+
+function hashMediaKey(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
 }
 
 function formatAudioTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
   const total = Math.floor(seconds);
-  const mins = Math.floor(total / 60);
+  const hours = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
   const secs = total % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-export function AudioRecordingPlayer({ title, url, compact = false }: AudioRecordingPlayerProps) {
+export function AudioRecordingPlayer({
+  title,
+  url,
+  storageKey,
+  compact = false,
+}: AudioRecordingPlayerProps) {
   const audioInfo = getAudioUrlInfo(url);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const lastSavedAtRef = useRef(0);
+  const restoredForUrlRef = useRef('');
+
+  const persistenceKey = useMemo(
+    () => `zulfi_audio_pos_${storageKey || hashMediaKey(url)}`,
+    [storageKey, url]
+  );
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -40,16 +68,39 @@ export function AudioRecordingPlayer({ title, url, compact = false }: AudioRecor
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [streamError, setStreamError] = useState(false);
+  const [resumedFrom, setResumedFrom] = useState<number | null>(null);
 
   const [resolvingTg, setResolvingTg] = useState(audioInfo.kind === 'telegram-embed');
   const [tgMedia, setTgMedia] = useState<TelegramResolvedMedia | null>(null);
 
+  const persistPosition = useCallback(
+    (timeVal: number) => {
+      if (!Number.isFinite(timeVal) || timeVal < 2) return;
+      try {
+        localStorage.setItem(persistenceKey, String(Math.floor(timeVal)));
+      } catch {
+        // Ignore storage quota errors
+      }
+    },
+    [persistenceKey]
+  );
+
+  const clearPosition = useCallback(() => {
+    try {
+      localStorage.removeItem(persistenceKey);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [persistenceKey]);
+
   useEffect(() => {
     let active = true;
+    restoredForUrlRef.current = '';
     setIsPlaying(false);
     setCurrentTime(0);
     setDuration(0);
     setStreamError(false);
+    setResumedFrom(null);
 
     if (audioInfo.kind === 'telegram-embed') {
       setResolvingTg(true);
@@ -69,6 +120,20 @@ export function AudioRecordingPlayer({ title, url, compact = false }: AudioRecor
       active = false;
     };
   }, [url, audioInfo.kind]);
+
+  useEffect(() => {
+    const handlePageHide = () => {
+      const el = audioRef.current;
+      if (el && el.currentTime >= 2) {
+        persistPosition(el.currentTime);
+      }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      handlePageHide();
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [persistPosition]);
 
   const directTelegramCdnUrl = tgMedia?.audioUrl || tgMedia?.videoUrl || '';
   const effectiveStreamUrl = directTelegramCdnUrl
@@ -102,9 +167,19 @@ export function AudioRecordingPlayer({ title, url, compact = false }: AudioRecor
 
   const handleSeek = (nextTime: number) => {
     const el = audioRef.current;
-    if (!el) return;
-    el.currentTime = nextTime;
-    setCurrentTime(nextTime);
+    const maxDur = duration || el?.duration || 0;
+    const clamped = Math.max(0, maxDur > 0 ? Math.min(maxDur, nextTime) : nextTime);
+    if (el) {
+      el.currentTime = clamped;
+    }
+    setCurrentTime(clamped);
+    persistPosition(clamped);
+  };
+
+  const skipBy = (deltaSeconds: number) => {
+    const el = audioRef.current;
+    const base = el ? el.currentTime : currentTime;
+    handleSeek(base + deltaSeconds);
   };
 
   const cycleRate = () => {
@@ -124,10 +199,13 @@ export function AudioRecordingPlayer({ title, url, compact = false }: AudioRecor
     }
   };
 
+  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+
   return (
     <div
+      data-no-swipe="true"
       className={`border border-[#E8DFC8] rounded-lg bg-[#FBF9F4] ${
-        compact ? 'p-3.5 space-y-2.5' : 'p-5 space-y-3.5'
+        compact ? 'p-3.5 space-y-2.5' : 'p-4 sm:p-5 space-y-3.5'
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -153,70 +231,148 @@ export function AudioRecordingPlayer({ title, url, compact = false }: AudioRecor
           جارٍ تجهيز التسجيل الصوتي للتشغيل داخل المنصة...
         </div>
       ) : useNativePlayer ? (
-        <div className="bg-white border border-[#E8DFC8] rounded-lg px-3.5 py-3 space-y-2">
+        <div className="bg-white border border-[#E8DFC8] rounded-lg px-3.5 py-3 space-y-3">
           <audio
             ref={audioRef}
             src={effectiveStreamUrl}
             preload="metadata"
             onLoadedMetadata={(e) => {
-              setDuration(e.currentTarget.duration || 0);
+              const el = e.currentTarget;
+              const metaDuration = el.duration || 0;
+              setDuration(metaDuration);
               setStreamError(false);
+
+              if (restoredForUrlRef.current !== effectiveStreamUrl) {
+                restoredForUrlRef.current = effectiveStreamUrl;
+                try {
+                  const rawSaved = localStorage.getItem(persistenceKey);
+                  const savedSec = rawSaved ? Number(rawSaved) : 0;
+                  if (
+                    Number.isFinite(savedSec) &&
+                    savedSec >= 3 &&
+                    (metaDuration <= 0 || savedSec < metaDuration - 3)
+                  ) {
+                    el.currentTime = savedSec;
+                    setCurrentTime(savedSec);
+                    setResumedFrom(savedSec);
+                  }
+                } catch {
+                  // Ignore storage access errors
+                }
+              }
             }}
-            onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime || 0)}
-            onEnded={() => setIsPlaying(false)}
-            onPause={() => setIsPlaying(false)}
+            onTimeUpdate={(e) => {
+              const t = e.currentTarget.currentTime || 0;
+              setCurrentTime(t);
+              const now = Date.now();
+              if (now - lastSavedAtRef.current >= 2000) {
+                lastSavedAtRef.current = now;
+                persistPosition(t);
+              }
+            }}
+            onEnded={() => {
+              setIsPlaying(false);
+              setCurrentTime(0);
+              setResumedFrom(null);
+              clearPosition();
+            }}
+            onPause={(e) => {
+              setIsPlaying(false);
+              persistPosition(e.currentTarget.currentTime || 0);
+            }}
             onPlay={() => setIsPlaying(true)}
             onError={() => setStreamError(true)}
             className="hidden"
           />
 
-          <div className="flex items-center gap-3" dir="ltr">
-            <button
-              type="button"
-              onClick={togglePlay}
-              aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل التسجيل'}
-              className="w-10 h-10 rounded-full bg-[#0F5A45] text-white flex items-center justify-center hover:bg-[#0B4635] transition-colors shrink-0 cursor-pointer"
-            >
-              {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-            </button>
+          {resumedFrom !== null && (
+            <p className="text-[11px] font-medium text-[#0F5A45] tabular-nums">
+              تم الاستئناف من موضع التوقف السابق ({formatAudioTime(resumedFrom)})
+            </p>
+          )}
 
-            <div className="flex-1 flex items-center gap-2.5 min-w-0">
-              <span className="text-[11px] font-mono text-slate-600 tabular-nums shrink-0">
-                {formatAudioTime(currentTime)}
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={duration || 100}
-                step={0.5}
-                value={duration ? currentTime : 0}
-                onChange={(e) => handleSeek(Number(e.target.value))}
+          {/* Full-width touch-friendly timeline scrubber */}
+          <div className="space-y-1" dir="ltr">
+            <input
+              type="range"
+              min={0}
+              max={duration || 100}
+              step={1}
+              value={duration ? currentTime : 0}
+              onChange={(e) => handleSeek(Number(e.target.value))}
+              disabled={!duration}
+              aria-label="شريط التقدم الصوتي"
+              style={{
+                backgroundColor: 'transparent',
+                backgroundImage: `linear-gradient(to right, #0F5A45 ${progressPercent}%, #E8DFC8 ${progressPercent}%)`,
+                backgroundSize: '100% 8px',
+                backgroundRepeat: 'no-repeat',
+                backgroundPosition: 'center',
+              }}
+              className="w-full zulfi-audio-range cursor-pointer"
+            />
+            <div className="flex items-center justify-between text-xs font-mono text-slate-600 tabular-nums px-0.5">
+              <span>{formatAudioTime(currentTime)}</span>
+              <span>{formatAudioTime(duration)}</span>
+            </div>
+          </div>
+
+          {/* Spacious mobile & desktop playback controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5" dir="ltr">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل التسجيل'}
+                className="w-11 h-11 rounded-full bg-[#0F5A45] text-white flex items-center justify-center hover:bg-[#0B4635] transition-colors shrink-0 cursor-pointer"
+              >
+                {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => skipBy(-15)}
                 disabled={!duration}
-                aria-label="شريط التقدم الصوتي"
-                className="w-full accent-[#0F5A45] cursor-pointer"
-              />
-              <span className="text-[11px] font-mono text-slate-500 tabular-nums shrink-0">
-                {formatAudioTime(duration)}
-              </span>
+                aria-label="ترجيع ١٥ ثانية"
+                title="ترجيع ١٥ ثانية"
+                className="min-h-[42px] px-2.5 inline-flex items-center gap-1 border border-[#DDD2B5] bg-[#FBF9F4] rounded-lg text-xs font-semibold text-[#082E23] hover:bg-[#F5EFE0] disabled:opacity-40 cursor-pointer tabular-nums"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-[#0F5A45]" />
+                <span>-15ث</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => skipBy(15)}
+                disabled={!duration}
+                aria-label="تقديم ١٥ ثانية"
+                title="تقديم ١٥ ثانية"
+                className="min-h-[42px] px-2.5 inline-flex items-center gap-1 border border-[#DDD2B5] bg-[#FBF9F4] rounded-lg text-xs font-semibold text-[#082E23] hover:bg-[#F5EFE0] disabled:opacity-40 cursor-pointer tabular-nums"
+              >
+                <span>+15ث</span>
+                <RotateCw className="w-3.5 h-3.5 text-[#0F5A45]" />
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={cycleRate}
-              className="px-2 py-1 border border-[#DDD2B5] rounded text-[11px] font-mono text-[#082E23] hover:bg-[#F5EFE0] shrink-0 cursor-pointer"
-              title="سرعة التشغيل"
-            >
-              {playbackRate}x
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={cycleRate}
+                className="min-h-[40px] px-2.5 border border-[#DDD2B5] rounded-lg text-xs font-mono font-semibold text-[#082E23] hover:bg-[#F5EFE0] shrink-0 cursor-pointer"
+                title="سرعة التشغيل"
+              >
+                {playbackRate}x
+              </button>
 
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-label={muted ? 'إلغاء كتم الصوت' : 'كتم الصوت'}
-              className="p-1.5 text-slate-600 hover:text-[#0F5A45] shrink-0 cursor-pointer"
-            >
-              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-            </button>
+              <button
+                type="button"
+                onClick={toggleMute}
+                aria-label={muted ? 'إلغاء كتم الصوت' : 'كتم الصوت'}
+                className="w-10 h-10 flex items-center justify-center rounded-lg border border-[#E8DFC8] text-slate-600 hover:text-[#0F5A45] hover:bg-[#FBF9F4] shrink-0 cursor-pointer"
+              >
+                {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
           {streamError && (

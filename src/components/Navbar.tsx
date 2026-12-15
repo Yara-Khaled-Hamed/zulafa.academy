@@ -157,48 +157,61 @@ export function Navbar({
         </div>
       </div>
 
-      {/* Compact mobile navigation row for authenticated students & supervisors */}
+      {/* Clearer high-contrast mobile navigation bar for authenticated students & supervisors */}
       {showStudentLinks && (
-        <div className="md:hidden border-t border-[#EFE8D5] px-4 py-2 flex items-center gap-4 overflow-x-auto text-xs font-medium">
-          <button
-            type="button"
-            onClick={() => onNavigate('lectures')}
-            className={`whitespace-nowrap shrink-0 py-1 ${
-              activeSection === 'lectures' ? 'text-[#0F5A45] font-bold' : 'text-slate-600'
-            }`}
-          >
-            المحاضرات
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('quizzes')}
-            className={`whitespace-nowrap shrink-0 py-1 ${
-              activeSection === 'quizzes' ? 'text-[#0F5A45] font-bold' : 'text-slate-600'
-            }`}
-          >
-            الاختبارات
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('grades')}
-            className={`whitespace-nowrap shrink-0 py-1 ${
-              activeSection === 'grades' ? 'text-[#0F5A45] font-bold' : 'text-slate-600'
-            }`}
-          >
-            نتائجي
-          </button>
-          {showAdminTab && (
+        <nav
+          aria-label="التنقل السريع"
+          className="md:hidden border-t border-[#E8DFC8] bg-[#F5EFE0] px-2.5 py-1.5"
+        >
+          <div className={`grid ${showAdminTab ? 'grid-cols-4' : 'grid-cols-3'} gap-1.5`}>
             <button
               type="button"
-              onClick={() => onNavigate('admin')}
-              className={`whitespace-nowrap shrink-0 py-1 ${
-                activeSection === 'admin' ? 'text-[#0F5A45] font-bold' : 'text-slate-600'
+              onClick={() => onNavigate('lectures')}
+              className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors cursor-pointer ${
+                activeSection === 'lectures'
+                  ? 'bg-[#0F5A45] text-white font-bold shadow-xs'
+                  : 'bg-white/90 text-[#082E23] font-semibold border border-[#E8DFC8] hover:bg-white'
               }`}
             >
-              إدارة الأكاديمية
+              المحاضرات
             </button>
-          )}
-        </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('quizzes')}
+              className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors cursor-pointer ${
+                activeSection === 'quizzes'
+                  ? 'bg-[#0F5A45] text-white font-bold shadow-xs'
+                  : 'bg-white/90 text-[#082E23] font-semibold border border-[#E8DFC8] hover:bg-white'
+              }`}
+            >
+              الاختبارات
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('grades')}
+              className={`min-h-[38px] px-2 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors cursor-pointer ${
+                activeSection === 'grades'
+                  ? 'bg-[#0F5A45] text-white font-bold shadow-xs'
+                  : 'bg-white/90 text-[#082E23] font-semibold border border-[#E8DFC8] hover:bg-white'
+              }`}
+            >
+              نتائجي
+            </button>
+            {showAdminTab && (
+              <button
+                type="button"
+                onClick={() => onNavigate('admin')}
+                className={`min-h-[38px] px-1.5 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors cursor-pointer ${
+                  activeSection === 'admin'
+                    ? 'bg-[#0F5A45] text-white font-bold shadow-xs'
+                    : 'bg-white/90 text-[#082E23] font-semibold border border-[#E8DFC8] hover:bg-white'
+                }`}
+              >
+                الإدارة
+              </button>
+            )}
+          </div>
+        </nav>
       )}
     </header>
   );
