@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import {
   authorizeDispatchRequest,
+  classifyNotificationError,
   dispatchDueNotifications,
   dispatchManualCohortNotification,
 } from '../_lib/notifications';
@@ -82,13 +83,7 @@ export default async function handler(req: VercelLikeReq, res: ServerResponse) {
     const summary = await dispatchDueNotifications();
     sendJson(res, 200, { ok: true, mode: 'auto', ...summary });
   } catch (err: unknown) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    const lower = rawMsg.toLowerCase();
-    const isPermErr = lower.includes('permission_denied') || lower.includes('permission-denied');
-    sendJson(res, isPermErr ? 403 : 500, {
-      error: isPermErr
-        ? 'تعذر الوصول إلى Firestore أو خدمة الإشعارات من الخادم بسبب صلاحيات IAM.'
-        : 'تعذر تنفيذ إرسال الإشعارات حالياً.',
-    });
+    const classified = classifyNotificationError(err);
+    sendJson(res, classified.status, { error: classified.error });
   }
 }

@@ -357,10 +357,15 @@ export async function dispatchAdminNotifications(
 
   const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
   if (!resp.ok) {
+    if (resp.status === 404) {
+      throw new Error(
+        'خدمة إرسال الإشعارات (/api/notifications/dispatch) غير منشورة على هذا الرابط بعد. يرجى رفع التحديثات إلى GitHub وإعادة النشر.'
+      );
+    }
     throw new Error(
       typeof data.error === 'string' && data.error
         ? data.error
-        : 'تعذر إرسال الإشعارات حالياً.'
+        : `تعذر إرسال الإشعارات حالياً (HTTP ${resp.status}).`
     );
   }
   return data as ReturnType<typeof dispatchAdminNotifications> extends Promise<infer T>

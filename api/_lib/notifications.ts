@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore, Timestamp, type Firestore } from 'firebase-admin/firestore';
@@ -18,14 +19,19 @@ interface AppletConfigFile {
 }
 
 function readAppletConfig(): AppletConfigFile {
-  try {
-    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const raw = fs.readFileSync(cfgPath, 'utf8');
-      return JSON.parse(raw) as AppletConfigFile;
+  const candidates = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    fileURLToPath(new URL('../../firebase-applet-config.json', import.meta.url)),
+  ];
+  for (const cfgPath of candidates) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const raw = fs.readFileSync(cfgPath, 'utf8');
+        return JSON.parse(raw) as AppletConfigFile;
+      }
+    } catch {
+      // Try next candidate
     }
-  } catch {
-    // Ignore read errors and fall back to env vars
   }
   return {};
 }
@@ -110,17 +116,59 @@ export async function authorizeDispatchRequest(
 
     return { ok: false, status: 403, error: 'هذه الصلاحية مخصصة لمشرفي الأكاديمية فقط.' };
   } catch (err: unknown) {
-    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-    if (msg.includes('permission_denied') || msg.includes('permission-denied')) {
-      return {
-        ok: false,
-        status: 403,
-        error:
-          'خادم الخلفية لا يملك صلاحية الوصول إلى Firestore بعد (يرجى مراجعة صلاحيات IAM لحساب الخدمة).',
-      };
+    const classified = classifyNotificationError(err);
+    if (classified.status === 403 || classified.status === 503) {
+      return { ok: false, status: classified.status, error: classified.error };
     }
     return { ok: false, status: 401, error: 'رمز التحقق غير صالح أو منتهي الصلاحية.' };
   }
+}
+
+export function classifyNotificationError(err: unknown): { status: number; error: string } {
+  const raw = err instanceof Error ? err.message : String(err);
+  const code = ((err as { code?: string })?.code || '').toLowerCase();
+  const lower = raw.toLowerCase();
+
+  if (
+    lower.includes('could not load the default credentials') ||
+    lower.includes('default credentials') ||
+    lower.includes('application default credentials') ||
+    lower.includes('credential implementation')
+  ) {
+    return {
+      status: 503,
+      error:
+        'استضافة الموقع الحالية لا تملك بيانات اعتماد Google Cloud تلقائياً (ADC). للتشغيل على Vercel يلزم ربط Google Cloud OIDC أو تشغيل الخادم على Firebase App Hosting / Cloud Run.',
+    };
+  }
+
+  if (
+    lower.includes('permission_denied') ||
+    lower.includes('permission-denied') ||
+    lower.includes('caller does not have permission') ||
+    code.includes('permission') ||
+    code.includes('authentication-error') ||
+    code.includes('third-party-auth-error')
+  ) {
+    return {
+      status: 403,
+      error:
+        'الخادم لا يملك صلاحية IAM في مشروع Firebase. تأكد من تفعيل Cloud Messaging API ومنح حساب الخدمة صلاحيتي Cloud Datastore User و Firebase Cloud Messaging Admin.',
+    };
+  }
+
+  if (lower.includes('not been used in project') || lower.includes('is disabled')) {
+    return {
+      status: 503,
+      error:
+        'خدمة Firebase Cloud Messaging API غير مفعّلة في مشروع Google Cloud بعد. يرجى تفعيلها من لوحة Google Cloud.',
+    };
+  }
+
+  return {
+    status: 500,
+    error: `تعذر تنفيذ إرسال الإشعارات حالياً (${code || raw.slice(0, 120)}).`,
+  };
 }
 
 interface TargetSubscription {

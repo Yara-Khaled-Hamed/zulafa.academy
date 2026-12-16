@@ -6,6 +6,7 @@ import { Readable } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import {
   authorizeDispatchRequest,
+  classifyNotificationError,
   dispatchDueNotifications,
   dispatchManualCohortNotification,
 } from './api/_lib/notifications';
@@ -547,14 +548,8 @@ async function startServer() {
       const summary = await dispatchDueNotifications();
       res.json({ ok: true, mode: 'auto', ...summary });
     } catch (err: unknown) {
-      const rawMsg = err instanceof Error ? err.message : String(err);
-      const lower = rawMsg.toLowerCase();
-      const isPermErr = lower.includes('permission_denied') || lower.includes('permission-denied');
-      res.status(isPermErr ? 403 : 500).json({
-        error: isPermErr
-          ? 'تعذر الوصول إلى Firestore أو خدمة الإشعارات من الخادم بسبب صلاحيات IAM.'
-          : 'تعذر تنفيذ إرسال الإشعارات حالياً.',
-      });
+      const classified = classifyNotificationError(err);
+      res.status(classified.status).json({ error: classified.error });
     }
   });
 
