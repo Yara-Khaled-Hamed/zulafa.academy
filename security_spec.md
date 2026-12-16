@@ -7,6 +7,7 @@
 4. **Cohort Scoping & Relational Integrity**: Every `Lecture`, `Quiz`, and `Student` must reference an existing `Cohort` via `exists()`. Students can only list/read `lectures` and `quizzes` belonging to their enrolled `cohortId` where `isPublished == true`.
 5. **Server-Enforced Quiz Window**: A student can create a `quizSubmissions/{submissionId}` only when `request.time >= quiz.openTimestamp && request.time <= quiz.closeTimestamp`, the quiz belongs to the student's active cohort, and `submittedAt == request.time`. Submissions are immutable for students after creation.
 6. **Strict Schema & Bounds**: All strings have explicit `.size()` caps, IDs match `^[a-zA-Z0-9_\-]+$`, arrays (`materials`, `questions`, `answers`) have bounded sizes and element type checks, and no extra shadow fields are permitted (`hasOnly()`).
+7. **Push Token Isolation & Server-Only Dispatch Logs**: `/pushSubscriptions/{subscriptionId}` tokens can only be read, created, updated, or deleted by their owning `uid` (active student matching their cohort, or admin). `/notificationLogs/{logId}` cannot be written from client SDKs (`allow write: if false`).
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Expected: PERMISSION_DENIED)
 1. **Unverified Email Spoof**: User with `email: "mustafa.social.try@gmail.com"` and `email_verified: false` tries to create a cohort.
@@ -21,3 +22,4 @@
 10. **Orphaned Lecture Creation**: Admin tries to create a lecture with non-existent `cohortId: "fake-cohort-999"`.
 11. **Path ID Poisoning**: Attacker tries to create `/students/invalid..id/..` or a 500-char document ID.
 12. **Timestamp Forgery**: Student tries to create `/quizSubmissions/q1_uid` with a backdated `submittedAt` timestamp different from `request.time`.
+13. **Cross-User Push Token Theft / Forgery**: Student A tries to read/delete Student B's `/pushSubscriptions/{id}`, register a token for `cohort-2`, or write to `/notificationLogs/{id}`.

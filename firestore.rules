@@ -241,6 +241,18 @@ service cloud.firestore {
         && data.submittedAt is timestamp;
     }
 
+    function isValidPushSubscription(data) {
+      return data.keys().hasAll(['uid', 'cohortId', 'token', 'platform', 'enabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'cohortId', 'token', 'platform', 'enabled', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isValidCohortId(data.cohortId)
+        && data.token is string && data.token.size() >= 20 && data.token.size() <= 512
+        && data.platform in ['web', 'ios-pwa', 'android-pwa']
+        && data.enabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /admins/{adminId} {
@@ -469,6 +481,42 @@ service cloud.firestore {
         && incoming().submittedAt == existing().submittedAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['answers', 'score', 'correctCount']);
       allow delete: if isValidId(submissionId) && isAdmin();
+    }
+
+    match /pushSubscriptions/{subscriptionId} {
+      allow get: if isValidId(subscriptionId) && (
+        isAdmin()
+        || (isVerified() && existing().uid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(subscriptionId)
+        && isVerified()
+        && isValidPushSubscription(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().enabled == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
+        && (isAdmin() || (isActiveStudent() && incoming().cohortId == studentData().cohortId));
+      allow update: if isValidId(subscriptionId)
+        && isVerified()
+        && isValidPushSubscription(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
+        && (isAdmin() || (isOwner(existing().uid) && (!studentDocExists() || studentData().cohortId == incoming().cohortId)))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['cohortId', 'token', 'platform', 'enabled', 'updatedAt']);
+      allow delete: if isValidId(subscriptionId) && (
+        isAdmin()
+        || (isVerified() && existing().uid == request.auth.uid)
+      );
+    }
+
+    match /notificationLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
     }
   }
 }

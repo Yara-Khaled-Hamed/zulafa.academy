@@ -4,6 +4,11 @@ import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'stream/web';
+import {
+  authorizeDispatchRequest,
+  dispatchDueNotifications,
+  dispatchManualCohortNotification,
+} from './api/_lib/notifications';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -494,6 +499,62 @@ async function startServer() {
         return;
       }
       res.status(msg.includes('429') ? 429 : 502).json({ error: friendlyErr });
+    }
+  });
+
+  app.post('/api/notifications/dispatch', async (req: Request, res: Response) => {
+    const authCheck = await authorizeDispatchRequest(req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      action?: unknown;
+      cohortId?: unknown;
+      title?: unknown;
+      body?: unknown;
+      url?: unknown;
+    };
+    const action = body.action === 'manual' ? 'manual' : 'auto';
+
+    try {
+      if (action === 'manual') {
+        if (authCheck.mode !== 'admin') {
+          res.status(403).json({ error: 'الإرسال اليدوي متاح للمشرفين فقط.' });
+          return;
+        }
+        const title = typeof body.title === 'string' ? body.title.trim() : '';
+        const messageBody = typeof body.body === 'string' ? body.body.trim() : '';
+        const cohortId = typeof body.cohortId === 'string' ? body.cohortId.trim() : 'all';
+        const url = typeof body.url === 'string' ? body.url.trim() : '/#/';
+
+        if (title.length < 2 || messageBody.length < 2) {
+          res.status(400).json({ error: 'يرجى إدخال عنوان ونص الإشعار قبل الإرسال.' });
+          return;
+        }
+
+        const result = await dispatchManualCohortNotification({
+          cohortId,
+          title,
+          body: messageBody,
+          url,
+        });
+        res.json({ ok: true, mode: 'manual', ...result });
+        return;
+      }
+
+      const summary = await dispatchDueNotifications();
+      res.json({ ok: true, mode: 'auto', ...summary });
+    } catch (err: unknown) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const lower = rawMsg.toLowerCase();
+      const isPermErr = lower.includes('permission_denied') || lower.includes('permission-denied');
+      res.status(isPermErr ? 403 : 500).json({
+        error: isPermErr
+          ? 'تعذر الوصول إلى Firestore أو خدمة الإشعارات من الخادم بسبب صلاحيات IAM.'
+          : 'تعذر تنفيذ إرسال الإشعارات حالياً.',
+      });
     }
   });
 

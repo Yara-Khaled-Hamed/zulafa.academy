@@ -167,6 +167,17 @@ export interface LevelWeeklySchedule {
 
 export type CohortLevelSchedulesMap = Record<string, LevelWeeklySchedule>;
 
+export interface PushSubscriptionRecord {
+  id: string;
+  uid: string;
+  cohortId: string;
+  token: string;
+  platform: 'web' | 'ios-pwa' | 'android-pwa';
+  enabled: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export const FIELD_LIMITS = {
   idPattern: /^[a-zA-Z0-9_-]+$/,
   maxIdLength: 128,

@@ -23,6 +23,7 @@ const COMPLETION_EVENT = 'zulfi:lecture-completion-changed';
 const WORKSPACE_CACHE_PREFIX = 'zulfi_workspace_snapshot_v1_';
 const COHORT_CATALOG_PREFIX = 'zulfi_cohort_catalog_v1_';
 const QUIZ_DRAFT_PREFIX = 'zulfi_quiz_draft_v1_';
+const LAST_ACTIVE_UID_KEY = 'zulfi_last_active_uid_v1';
 
 export interface OfflineMediaRecord {
   key: string;
@@ -32,6 +33,15 @@ export interface OfflineMediaRecord {
   mimeType: string;
   sizeBytes: number;
   savedAt: number;
+}
+
+let offlineIndexCache: Record<string, OfflineMediaRecord> | null = null;
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === OFFLINE_INDEX_KEY) {
+      offlineIndexCache = null;
+    }
+  });
 }
 
 function hashOfflineKey(input: string): string {
@@ -49,16 +59,20 @@ export function getCanonicalMediaKey(rawUrl: string): string {
 }
 
 function readOfflineIndex(): Record<string, OfflineMediaRecord> {
+  if (offlineIndexCache) return offlineIndexCache;
   try {
     const raw = localStorage.getItem(OFFLINE_INDEX_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as Record<string, OfflineMediaRecord>;
+    const parsed = raw ? (JSON.parse(raw) as Record<string, OfflineMediaRecord>) : {};
+    offlineIndexCache = parsed;
+    return parsed;
   } catch {
-    return {};
+    offlineIndexCache = {};
+    return offlineIndexCache;
   }
 }
 
 function writeOfflineIndex(index: Record<string, OfflineMediaRecord>): void {
+  offlineIndexCache = index;
   try {
     localStorage.setItem(OFFLINE_INDEX_KEY, JSON.stringify(index));
   } catch {
@@ -634,6 +648,31 @@ export function clearWorkspaceSnapshot(uid: string): void {
   if (!uid) return;
   try {
     localStorage.removeItem(`${WORKSPACE_CACHE_PREFIX}${uid}`);
+  } catch {
+    // Ignore
+  }
+}
+
+export function getLastActiveUid(): string | null {
+  try {
+    return localStorage.getItem(LAST_ACTIVE_UID_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setLastActiveUid(uid: string): void {
+  if (!uid) return;
+  try {
+    localStorage.setItem(LAST_ACTIVE_UID_KEY, uid);
+  } catch {
+    // Ignore
+  }
+}
+
+export function clearLastActiveUid(): void {
+  try {
+    localStorage.removeItem(LAST_ACTIVE_UID_KEY);
   } catch {
     // Ignore
   }

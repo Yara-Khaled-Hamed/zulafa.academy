@@ -5,12 +5,18 @@ import {
   updatePassword,
   type User,
 } from 'firebase/auth';
-import { KeyRound, ShieldCheck, UserCog, X } from 'lucide-react';
+import { Bell, KeyRound, ShieldCheck, UserCog, X } from 'lucide-react';
 import {
   saveAdminDisplayName,
   saveAdminOwnPassword,
   updateStudentOwnAccount,
 } from '../lib/academyService';
+import {
+  disableStudentPushNotifications,
+  enableStudentPushNotifications,
+  getPushSupportInfo,
+  readLocalPushSyncState,
+} from '../lib/pushNotifications';
 import type { StudentProfile } from '../types/academy';
 
 interface AccountSettingsModalProps {
@@ -62,6 +68,15 @@ export function AccountSettingsModal({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+
+  const [pushSupport, setPushSupport] = useState(() => getPushSupportInfo());
+  const [pushEnabled, setPushEnabled] = useState(() =>
+    Boolean(
+      readLocalPushSyncState(user.uid)?.enabled &&
+        getPushSupportInfo().permission === 'granted'
+    )
+  );
+  const [pushBusy, setPushBusy] = useState(false);
 
   const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
 
@@ -344,6 +359,75 @@ export function AccountSettingsModal({
             >
               {busy ? 'جارٍ الحفظ...' : 'حفظ بيانات الطالب'}
             </button>
+
+            {(pushSupport.supported || pushSupport.needsIosInstall) && (
+              <div className="pt-4 border-t border-[#E8DFC8] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2">
+                  <Bell className="w-4 h-4 text-[#C89020] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-bold text-[#082E23]">
+                      تنبيهات المحاضرات والاختبارات
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      {pushSupport.needsIosInstall
+                        ? 'أضف التطبيق إلى الشاشة الرئيسية في الآيفون لتفعيل الإشعارات.'
+                        : pushEnabled
+                        ? 'مفعّلة على هذا الجهاز — ستصلك التنبيهات فور نزول الدروس.'
+                        : 'غير مفعّلة على هذا الجهاز.'}
+                    </p>
+                  </div>
+                </div>
+                {!pushSupport.needsIosInstall && (
+                  <button
+                    type="button"
+                    disabled={pushBusy}
+                    onClick={async () => {
+                      setPushBusy(true);
+                      setErrorMsg('');
+                      setSuccessMsg('');
+                      try {
+                        if (pushEnabled) {
+                          await disableStudentPushNotifications(user.uid);
+                          setPushEnabled(false);
+                          setSuccessMsg('تم إيقاف إشعارات هذا الجهاز.');
+                        } else {
+                          const res = await enableStudentPushNotifications({
+                            uid: user.uid,
+                            cohortId: studentProfile.cohortId,
+                          });
+                          setPushSupport(getPushSupportInfo());
+                          if (res.status === 'enabled') {
+                            setPushEnabled(true);
+                            setSuccessMsg('تم تفعيل إشعارات المحاضرات والاختبارات لهذا الجهاز.');
+                          } else if (res.status === 'denied') {
+                            setErrorMsg('تم حظر إذن الإشعارات في المتصفح.');
+                          } else if (res.status === 'missing_vapid') {
+                            setErrorMsg('مفتاح إشعارات الويب (VAPID) غير مضبوط في إعدادات الموقع.');
+                          } else {
+                            setErrorMsg('المتصفح الحالي لا يدعم إشعارات الخلفية.');
+                          }
+                        }
+                      } catch {
+                        setErrorMsg('تعذر تحديث إعدادات الإشعارات حالياً.');
+                      } finally {
+                        setPushBusy(false);
+                      }
+                    }}
+                    className={`px-3.5 py-2 text-xs font-semibold rounded-lg border cursor-pointer shrink-0 ${
+                      pushEnabled
+                        ? 'border-[#DDD2B5] bg-white text-slate-700 hover:bg-[#F5EFE0]'
+                        : 'border-[#0F5A45] bg-[#0F5A45] text-white hover:bg-[#0B4635]'
+                    }`}
+                  >
+                    {pushBusy
+                      ? 'جارٍ التنفيذ...'
+                      : pushEnabled
+                      ? 'إيقاف الإشعارات'
+                      : 'تفعيل الإشعارات'}
+                  </button>
+                )}
+              </div>
+            )}
           </form>
         )}
 

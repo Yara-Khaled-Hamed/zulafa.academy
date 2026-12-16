@@ -397,14 +397,35 @@ const telegramClientCache = new Map<string, Promise<TelegramResolvedMedia | null
 const TG_LOCAL_CACHE_KEY = 'zulfi_tg_resolved_cache_v1';
 const TG_LOCAL_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-function readTelegramLocalCache(key: string): TelegramResolvedMedia | null {
+type TelegramLocalCacheMap = Record<
+  string,
+  { expiresAt: number; payload: TelegramResolvedMedia }
+>;
+
+let tgLocalCacheMemory: TelegramLocalCacheMap | null = null;
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === TG_LOCAL_CACHE_KEY) {
+      tgLocalCacheMemory = null;
+    }
+  });
+}
+
+function getTelegramLocalCacheMap(): TelegramLocalCacheMap {
+  if (tgLocalCacheMemory) return tgLocalCacheMemory;
   try {
     const raw = localStorage.getItem(TG_LOCAL_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Record<
-      string,
-      { expiresAt: number; payload: TelegramResolvedMedia }
-    >;
+    tgLocalCacheMemory = raw ? (JSON.parse(raw) as TelegramLocalCacheMap) : {};
+    return tgLocalCacheMemory;
+  } catch {
+    tgLocalCacheMemory = {};
+    return tgLocalCacheMemory;
+  }
+}
+
+function readTelegramLocalCache(key: string): TelegramResolvedMedia | null {
+  try {
+    const parsed = getTelegramLocalCacheMap();
     const entry = parsed[key];
     if (!entry) return null;
     // When offline, still allow returning expired cached resolution so saved offline media works
@@ -422,10 +443,7 @@ function readTelegramLocalCache(key: string): TelegramResolvedMedia | null {
 
 function writeTelegramLocalCache(key: string, payload: TelegramResolvedMedia): void {
   try {
-    const raw = localStorage.getItem(TG_LOCAL_CACHE_KEY);
-    const parsed = raw
-      ? (JSON.parse(raw) as Record<string, { expiresAt: number; payload: TelegramResolvedMedia }>)
-      : {};
+    const parsed = { ...getTelegramLocalCacheMap() };
     const keys = Object.keys(parsed);
     if (keys.length >= 150) {
       delete parsed[keys[0]];
@@ -434,6 +452,7 @@ function writeTelegramLocalCache(key: string, payload: TelegramResolvedMedia): v
       expiresAt: Date.now() + TG_LOCAL_CACHE_TTL_MS,
       payload,
     };
+    tgLocalCacheMemory = parsed;
     localStorage.setItem(TG_LOCAL_CACHE_KEY, JSON.stringify(parsed));
   } catch {
     // Ignore storage quota errors

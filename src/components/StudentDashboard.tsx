@@ -2,6 +2,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type Touch
 import {
   ArrowLeft,
   ArrowRight,
+  Bell,
   BookOpen,
   CalendarClock,
   CheckCircle2,
@@ -14,6 +15,11 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
+import {
+  enableStudentPushNotifications,
+  getPushSupportInfo,
+  readLocalPushSyncState,
+} from '../lib/pushNotifications';
 import { ACADEMY_INFO, getSubjectDetailInfo } from '../lib/academyInfo';
 import { resolveLectureLevel } from '../lib/academyService';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
@@ -142,6 +148,22 @@ export function StudentDashboard({
   const [showWeeklySchedule, setShowWeeklySchedule] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [offlineTick, setOfflineTick] = useState(0);
+  const [pushSupport, setPushSupport] = useState(() => getPushSupportInfo());
+  const [pushEnabledLocally, setPushEnabledLocally] = useState(() =>
+    Boolean(
+      readLocalPushSyncState(student.uid)?.enabled &&
+        getPushSupportInfo().permission === 'granted'
+    )
+  );
+  const [pushDismissed, setPushDismissed] = useState(() => {
+    try {
+      return localStorage.getItem(`zulfi_push_prompt_dismissed_${student.uid}`) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushNoticeMsg, setPushNoticeMsg] = useState('');
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
@@ -165,10 +187,19 @@ export function StudentDashboard({
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const preload = () => {
       void loadLectureViewer();
       void loadQuizRunner();
-    }, 300);
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(preload, { timeout: 1200 });
+      return () => win.cancelIdleCallback?.(idleId);
+    }
+    const timer = window.setTimeout(preload, 700);
     return () => window.clearTimeout(timer);
   }, []);
 
@@ -990,6 +1021,88 @@ export function StudentDashboard({
       {/* SECTION 1: LECTURES */}
       {activeSection === 'lectures' && (
         <section className="space-y-6">
+          {!supervisorCohortMode &&
+            student.cohortId &&
+            !pushDismissed &&
+            !pushEnabledLocally &&
+            (pushSupport.supported || pushSupport.needsIosInstall) && (
+              <div className="bg-[#FFFDF8] border border-[#E8DFC8] rounded-xl p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Bell className="w-5 h-5 text-[#C89020] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="text-sm font-bold text-[#082E23]">
+                      إشعارات المحاضرات والاختبارات
+                    </p>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      {pushNoticeMsg
+                        ? pushNoticeMsg
+                        : pushSupport.needsIosInstall
+                        ? 'على الآيفون والآيباد: أضف المنصة أولاً إلى «الشاشة الرئيسية» (Add to Home Screen) من زر المشاركة ثم افتحها لتفعيل الإشعارات.'
+                        : pushSupport.permission === 'denied'
+                        ? 'تم حظر الإشعارات في إعدادات المتصفح. اسمح بها من إعدادات الموقع ثم أعد المحاولة.'
+                        : `فعّل التنبيهات ليصلك إشعار فور نزول أي محاضرة جديدة أو فتح اختبار في ${student.cohortName} حتى لو التطبيق مغلق.`}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {!pushSupport.needsIosInstall && (
+                    <button
+                      type="button"
+                      disabled={pushBusy}
+                      onClick={async () => {
+                        setPushBusy(true);
+                        setPushNoticeMsg('');
+                        try {
+                          const res = await enableStudentPushNotifications({
+                            uid: student.uid,
+                            cohortId: student.cohortId,
+                          });
+                          setPushSupport(getPushSupportInfo());
+                          if (res.status === 'enabled') {
+                            setPushEnabledLocally(true);
+                          } else if (res.status === 'denied') {
+                            setPushNoticeMsg('تم رفض إذن الإشعارات من المتصفح.');
+                          } else if (res.status === 'missing_vapid') {
+                            setPushNoticeMsg(
+                              'مفتاح إشعارات الويب غير مضبوط بعد في إعدادات النشر (VAPID Key).'
+                            );
+                          } else if (res.status === 'needs_ios_install') {
+                            setPushNoticeMsg(
+                              'يرجى إضافة التطبيق إلى الشاشة الرئيسية أولاً لتفعيل الإشعارات.'
+                            );
+                          } else {
+                            setPushNoticeMsg('المتصفح الحالي لا يدعم إشعارات الخلفية.');
+                          }
+                        } catch {
+                          setPushNoticeMsg('تعذر تفعيل الإشعارات حالياً. حاول مرة أخرى.');
+                        } finally {
+                          setPushBusy(false);
+                        }
+                      }}
+                      className="px-4 py-2 bg-[#0F5A45] text-white text-xs font-semibold rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    >
+                      {pushBusy ? 'جارٍ التفعيل...' : 'تفعيل الإشعارات'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPushDismissed(true);
+                      try {
+                        localStorage.setItem(`zulfi_push_prompt_dismissed_${student.uid}`, '1');
+                      } catch {
+                        // Ignore storage errors
+                      }
+                    }}
+                    className="px-3 py-2 border border-[#DDD2B5] bg-white text-slate-600 text-xs font-medium rounded-lg hover:bg-[#F5EFE0] cursor-pointer whitespace-nowrap"
+                  >
+                    لاحقاً
+                  </button>
+                </div>
+              </div>
+            )}
+
           {continueLectureInfo && (
             <div className="bg-[#FFFDF8] border border-[#E8DFC8] rounded-xl p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-1 min-w-0">

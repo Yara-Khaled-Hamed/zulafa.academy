@@ -11,6 +11,7 @@ import {
 import { sendPasswordResetEmail } from 'firebase/auth';
 import {
   BarChart3,
+  Bell,
   BookOpen,
   CalendarClock,
   CheckCircle2,
@@ -32,6 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import { AdminLecturesExcelImport } from './AdminLecturesExcelImport';
+import { AdminNotificationsTab } from './AdminNotificationsTab';
 import { AdminResultsExplorer, type UnifiedStudentRow } from './AdminResultsExplorer';
 import { auth, BOOTSTRAPPED_ADMIN_EMAIL } from '../lib/firebase';
 import {
@@ -102,7 +104,14 @@ interface AdminConsoleProps {
   onDataChanged: (scope?: 'cohorts' | 'lectures' | 'quizzes' | 'admins' | 'schedules') => void;
 }
 
-type AdminTab = 'cohorts' | 'lectures' | 'quizzes' | 'students' | 'results' | 'admins';
+type AdminTab =
+  | 'cohorts'
+  | 'lectures'
+  | 'quizzes'
+  | 'students'
+  | 'results'
+  | 'notifications'
+  | 'admins';
 
 export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const isPrimaryAdmin =
@@ -1523,6 +1532,18 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         >
           <BarChart3 className="w-4 h-4" />
           <span>نتائج الاختبارات{studentsLoaded ? ` (${submissions.length})` : ''}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('notifications')}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+            tab === 'notifications'
+              ? 'bg-white text-[#0F5A45] shadow-sm'
+              : 'text-slate-600 hover:text-[#082E23]'
+          }`}
+        >
+          <Bell className="w-4 h-4" />
+          <span>الإشعارات</span>
         </button>
         {isPrimaryAdmin && (
           <button
@@ -4423,6 +4444,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                 )}
               </div>
             </div>
+          )}
+
+          {tab === 'notifications' && (
+            <AdminNotificationsTab cohorts={cohorts} onFeedback={setFeedback} />
           )}
         </>
       )}

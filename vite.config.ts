@@ -2,8 +2,12 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
-import {VitePWA} from 'vite-plugin-pwa';
+import { fileURLToPath } from 'url';
+import { defineConfig } from 'vite';
+import { VitePWA } from 'vite-plugin-pwa';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 export default defineConfig(() => {
   return {
@@ -14,10 +18,8 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-          'apple-touch-icon.png',
           'favicon.svg',
+          'push-sw.js',
         ],
         manifest: {
           id: '/',
@@ -54,15 +56,39 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          importScripts: ['/push-sw.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,webp,svg,woff,woff2}'],
           globIgnores: [
             '**/assets/aistudio/image_*.png',
             '**/assets/aistudio/Emerald_and_Gold_*.png',
             '**/assets/hero-zulfi.webp',
+            '**/xlsx-*.js',
+            '**/docx-*.js',
+            '**/pdf-*.js',
+            '**/pdf.worker*.mjs',
+            '**/AdminConsole-*.js',
+            '**/pwa-512x512.png',
+            '**/pwa-maskable-512x512.png',
+            '**/apple-touch-icon.png',
           ],
           navigateFallbackDenylist: [/^\/api\//, /^\/src\//, /^\/@/, /^\/node_modules\//],
           maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: ({ url }: { url: URL }) =>
+                url.pathname.startsWith('/assets/') && /\.(js|mjs|css)$/i.test(url.pathname),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'zulfi-lazy-chunks',
+                expiration: {
+                  maxEntries: 40,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -124,7 +150,7 @@ export default defineConfig(() => {
         },
         devOptions: {
           enabled: true,
-          type: 'module',
+          type: 'classic',
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like
@@ -166,6 +192,16 @@ export default defineConfig(() => {
             }
             if (id.includes('node_modules/xlsx')) {
               return 'xlsx';
+            }
+            if (id.includes('node_modules/pdfjs-dist')) {
+              return 'pdf';
+            }
+            if (
+              id.includes('node_modules/mammoth') ||
+              id.includes('node_modules/jszip') ||
+              id.includes('node_modules/bluebird')
+            ) {
+              return 'docx';
             }
             return undefined;
           },

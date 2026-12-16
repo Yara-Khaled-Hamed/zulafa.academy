@@ -1,6 +1,12 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Bell, X } from 'lucide-react';
 import { deleteUser, onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth } from './lib/firebase';
+import {
+  subscribeForegroundPushMessages,
+  syncPushSubscriptionIfGranted,
+  type ForegroundPushPayload,
+} from './lib/pushNotifications';
 import { lazyWithRetry } from './lib/lazyWithRetry';
 import {
   clearAcademyMemoryCache,
@@ -17,13 +23,16 @@ import {
   resolveAdminContext,
 } from './lib/academyService';
 import {
+  clearLastActiveUid,
   clearWorkspaceSnapshot,
   getCompletedLectureIds,
+  getLastActiveUid,
   loadCohortCatalog,
   loadWorkspaceSnapshot,
   markLectureCompleted,
   saveCohortCatalog,
   saveWorkspaceSnapshot,
+  setLastActiveUid,
   subscribeLectureCompletionChanges,
   type WorkspaceSnapshot,
 } from './lib/offlineMedia';
@@ -41,6 +50,10 @@ const loadAccountSettingsModal = () =>
   import('./components/AccountSettingsModal').then((m) => ({
     default: m.AccountSettingsModal,
   }));
+
+if (typeof window !== 'undefined' && getLastActiveUid()) {
+  void loadStudentDashboard();
+}
 
 const StudentDashboard = lazyWithRetry(loadStudentDashboard);
 const AdminConsole = lazyWithRetry(loadAdminConsole);
@@ -88,10 +101,36 @@ function buildNavHash(state: ZulfiNavState): string {
   return '#/';
 }
 
+function parseNavHashTarget(hashOrUrl: string): Partial<ZulfiNavState> | null {
+  const hashIdx = hashOrUrl.indexOf('#');
+  const rawHash = hashIdx >= 0 ? hashOrUrl.slice(hashIdx) : hashOrUrl;
+  if (!rawHash.startsWith('#/')) return null;
+  const pathPart = rawHash.slice(2);
+  if (!pathPart) {
+    return { activeSection: 'lectures', subject: null, lectureId: null, quizId: null };
+  }
+  const [seg, ...rest] = pathPart.split('/');
+  const param = rest.length > 0 ? decodeURIComponent(rest.join('/')) : '';
+  if (seg === 'lecture' && param) {
+    return { activeSection: 'lectures', subject: null, lectureId: param, quizId: null };
+  }
+  if (seg === 'quiz' && param) {
+    return { activeSection: 'quizzes', lectureId: null, quizId: param };
+  }
+  if (seg === 'subject' && param) {
+    return { activeSection: 'lectures', subject: param, lectureId: null, quizId: null };
+  }
+  if (seg === 'quizzes' || seg === 'grades' || seg === 'lectures') {
+    return { activeSection: seg, subject: null, lectureId: null, quizId: null };
+  }
+  return null;
+}
+
 const CATALOG_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const SUBMISSIONS_TTL_MS = CATALOG_TTL_MS; // 4 hours
 const ADMIN_CATALOG_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const ADMIN_ROLE_CHECK_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const PROFILE_REVALIDATE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 function ZulfiAcademyApp() {
   const [authReady, setAuthReady] = useState(false);
@@ -115,6 +154,7 @@ function ZulfiAcademyApp() {
   const [completedLectureIds, setCompletedLectureIds] = useState<Set<string>>(() => new Set());
   const [dataLoading, setDataLoading] = useState(false);
   const [externalAuthError, setExternalAuthError] = useState('');
+  const [foregroundNotice, setForegroundNotice] = useState<ForegroundPushPayload | null>(null);
 
   const [navState, setNavState] = useState<ZulfiNavState>(INITIAL_NAV_STATE);
   const navStateRef = useRef<ZulfiNavState>(INITIAL_NAV_STATE);
@@ -201,7 +241,14 @@ function ZulfiAcademyApp() {
         navStateRef.current = restored;
         setNavState(restored);
       } else {
-        window.history.replaceState(INITIAL_NAV_STATE, '', buildNavHash(INITIAL_NAV_STATE));
+        const hashOverrides = parseNavHashTarget(window.location.hash);
+        const initial: ZulfiNavState = {
+          ...INITIAL_NAV_STATE,
+          ...(hashOverrides || {}),
+        };
+        navStateRef.current = initial;
+        setNavState(initial);
+        window.history.replaceState(initial, '', buildNavHash(initial));
       }
     } catch {
       // Ignore history errors
@@ -323,6 +370,14 @@ function ZulfiAcademyApp() {
                   snapshot.studentProfile &&
                   now - (snapshot.adminCheckedAt || 0) < ADMIN_ROLE_CHECK_TTL_MS
               )));
+        const canTrustCachedProfile =
+          !forceRefresh &&
+          !isPendingFirstSignup &&
+          Boolean(
+            snapshot?.studentProfile &&
+              !snapshot.studentProfile.mustChangePassword &&
+              now - (snapshot.cachedAt || 0) < PROFILE_REVALIDATE_TTL_MS
+          );
 
         // Hop 1: Resolve admin privileges (skipped for verified students within 24h) + student profile
         const [adminCtx, initialProfile] = await Promise.all([
@@ -336,6 +391,8 @@ function ZulfiAcademyApp() {
             : resolveAdminContext(currentUser.uid, currentUser.email, forceRefresh),
           options?.knownProfile
             ? Promise.resolve(options.knownProfile)
+            : canTrustCachedProfile && snapshot?.studentProfile
+            ? Promise.resolve(snapshot.studentProfile)
             : getStudentProfile(currentUser.uid, forceRefresh).catch((err) => {
                 capturePermErr(err);
                 return null;
@@ -518,24 +575,33 @@ function ZulfiAcademyApp() {
           setSubmissions(subList);
 
           if (verifiedSession && (!adminFlag || adminSession)) {
-            saveWorkspaceSnapshot(currentUser.uid, {
-              studentProfile: profile,
-              cohort: cohortObj,
-              lectures: lecList,
-              quizzes: quizList,
-              levelSchedules: nextSchedules,
-              submissions: subList,
-              submissionsCachedAt:
-                submissionsFresh && snapshot
-                  ? snapshot.submissionsCachedAt ?? snapshot.cachedAt
+            const snapshotUnchanged =
+              canTrustCachedProfile &&
+              catalogFresh &&
+              submissionsFresh &&
+              canTrustCachedNonAdmin &&
+              hydratedUidRef.current === currentUser.uid;
+            if (!snapshotUnchanged) {
+              saveWorkspaceSnapshot(currentUser.uid, {
+                studentProfile: profile,
+                cohort: cohortObj,
+                lectures: lecList,
+                quizzes: quizList,
+                levelSchedules: nextSchedules,
+                submissions: subList,
+                submissionsCachedAt:
+                  submissionsFresh && snapshot
+                    ? snapshot.submissionsCachedAt ?? snapshot.cachedAt
+                    : now,
+                isAdmin: adminFlag,
+                adminName: adminCtx.adminName,
+                adminCheckedAt: canTrustCachedNonAdmin
+                  ? snapshot?.adminCheckedAt || now
                   : now,
-              isAdmin: adminFlag,
-              adminName: adminCtx.adminName,
-              adminCheckedAt: canTrustCachedNonAdmin
-                ? snapshot?.adminCheckedAt || now
-                : now,
-              skipCatalogSave: catalogFresh && Boolean(existingCatalog?.cohort),
-            });
+                skipCatalogSave: catalogFresh && Boolean(existingCatalog?.cohort),
+              });
+            }
+            setLastActiveUid(currentUser.uid);
             hydratedUidRef.current = currentUser.uid;
           }
 
@@ -632,6 +698,7 @@ function ZulfiAcademyApp() {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       if (nextUser) {
         setUser(nextUser);
+        setLastActiveUid(nextUser.uid);
         replaceNavState((prev) => (prev.loginViewOpen ? { loginViewOpen: false } : {}));
         // Preload portal code in parallel with Firestore / snapshot hydration
         void loadStudentDashboard();
@@ -714,6 +781,7 @@ function ZulfiAcademyApp() {
           setAuthReady(true);
         }
       } else {
+        clearLastActiveUid();
         hydratedUidRef.current = null;
         setUser(null);
         setIsAdmin(false);
@@ -866,6 +934,7 @@ function ZulfiAcademyApp() {
       sessionStorage.removeItem(`zulfi_admin_unlocked_${user.uid}`);
       sessionStorage.removeItem('zulfi_verified_initial_pw');
       clearWorkspaceSnapshot(user.uid);
+      clearLastActiveUid();
       clearAcademyMemoryCache();
       hydratedUidRef.current = null;
       setAdminUnlocked(false);
@@ -892,6 +961,52 @@ function ZulfiAcademyApp() {
 
   const selectedSupervisorCohort =
     cohorts.find((c) => c.id === supervisorCohortId) || cohorts[0] || null;
+
+  const activePushCohortId = studentProfile?.cohortId || selectedSupervisorCohort?.id || '';
+
+  useEffect(() => {
+    if (!canViewPortal || !user?.uid || !activePushCohortId) return;
+
+    let cancelled = false;
+    let cleanupForeground: (() => void) | undefined;
+
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      void syncPushSubscriptionIfGranted({ uid: user.uid, cohortId: activePushCohortId });
+      void subscribeForegroundPushMessages((msg) => {
+        if (!cancelled) {
+          setForegroundNotice(msg);
+        }
+      }).then((unsub) => {
+        if (cancelled) {
+          unsub();
+        } else {
+          cleanupForeground = unsub;
+        }
+      });
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      cleanupForeground?.();
+    };
+  }, [canViewPortal, user?.uid, activePushCohortId]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; url?: string } | null;
+      if (data?.type === 'ZULFI_PUSH_NAVIGATE' && typeof data.url === 'string') {
+        const parsed = parseNavHashTarget(data.url);
+        if (parsed) {
+          pushNavState(() => ({ ...parsed, accountModalOpen: false }));
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+  }, [pushNavState]);
 
   const effectiveStudentViewProfile: StudentProfile | null =
     studentProfile ||
@@ -935,6 +1050,42 @@ function ZulfiAcademyApp() {
       />
 
       <div className="flex-1">
+        {foregroundNotice && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-8 pt-4">
+            <div className="bg-[#0F5A45] text-white border border-[#C89020]/50 rounded-xl px-4 py-3 flex items-center justify-between gap-3 shadow-sm">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Bell className="w-4 h-4 text-[#E6C57B] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold truncate">{foregroundNotice.title}</p>
+                  <p className="text-xs text-[#E8DFC8] truncate">{foregroundNotice.body}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const parsed = parseNavHashTarget(foregroundNotice.url);
+                    if (parsed) {
+                      pushNavState(() => ({ ...parsed, accountModalOpen: false }));
+                    }
+                    setForegroundNotice(null);
+                  }}
+                  className="px-3 py-1 bg-white text-[#0F5A45] text-xs font-semibold rounded-md hover:bg-[#F5EFE0] cursor-pointer"
+                >
+                  عرض
+                </button>
+                <button
+                  type="button"
+                  aria-label="إغلاق التنبيه"
+                  onClick={() => setForegroundNotice(null)}
+                  className="p-1 text-[#E8DFC8] hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {!authReady || dataLoading ? (
           <LoadingPortalScreen variant="portal" />
         ) : !canViewPortal ? (

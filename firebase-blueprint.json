@@ -198,6 +198,34 @@
         "totalQuestions",
         "submittedAt"
       ]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "FCM Web Push subscription token scoped to a user and cohort",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cohortId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^/\\\\]+$" },
+        "token": { "type": "string", "minLength": 20, "maxLength": 512 },
+        "platform": { "type": "string", "enum": ["web", "ios-pwa", "android-pwa"] },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "cohortId", "token", "platform", "enabled", "createdAt", "updatedAt"]
+    },
+    "NotificationLog": {
+      "title": "NotificationLog",
+      "description": "Server-side deduplication record for sent push notifications",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["lecture", "quiz", "manual"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cohortId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^/\\\\]+$" },
+        "sentCount": { "type": "integer" },
+        "sentAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kind", "targetId", "cohortId", "sentCount", "sentAt"]
     }
   },
   "firestore": {
@@ -232,6 +260,14 @@
     "/quizSubmissions/{submissionId}": {
       "schema": { "$ref": "#/entities/QuizSubmission" },
       "description": "Student quiz submissions locked after creation"
+    },
+    "/pushSubscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "User-owned Web Push / FCM device tokens isolated by uid"
+    },
+    "/notificationLogs/{logId}": {
+      "schema": { "$ref": "#/entities/NotificationLog" },
+      "description": "Server-only notification dispatch deduplication logs"
     }
   }
 }

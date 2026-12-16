@@ -41,7 +41,7 @@ const resolvedDatabaseId = usingEnvConfig
 
 export const firebaseProjectId = resolvedConfig.projectId;
 
-const app = initializeApp(resolvedConfig);
+export const app = initializeApp(resolvedConfig);
 
 function createFirestoreClient(): Firestore {
   const customDbId =

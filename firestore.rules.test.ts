@@ -121,6 +121,19 @@ async function runSecurityTests() {
     studentName: 'أحمد', studentEmail: 'ahmed@gmail.com', answers: [0], score: 100, correctCount: 1, totalQuestions: 1, submittedAt: now,
   }));
 
+  // 8. Push subscription cross-cohort write & client notificationLog write denial
+  await assertFails(studentA.doc('pushSubscriptions/student-a_dev1').set({
+    uid: 'student-a', cohortId: 'cohort-2', token: 't'.repeat(40), platform: 'web',
+    enabled: true, createdAt: now, updatedAt: now,
+  }));
+  await assertFails(studentA.doc('notificationLogs/lec_1').set({
+    kind: 'lecture', refId: 'lec-1', cohortId: 'cohort-1', title: 'اختراق', sentCount: 1, sentAt: now,
+  }));
+  await assertSucceeds(studentA.doc('pushSubscriptions/student-a_dev1').set({
+    uid: 'student-a', cohortId: 'cohort-1', token: 't'.repeat(40), platform: 'web',
+    enabled: true, createdAt: now, updatedAt: now,
+  }));
+
   await assertSucceeds(studentA.doc('students/student-a').get());
   await env.cleanup();
 }
