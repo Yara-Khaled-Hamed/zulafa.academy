@@ -1,4 +1,33 @@
-import type { Lecture, Quiz } from '../types/academy';
+import {
+  SUBJECT_OPTIONS,
+  type Lecture,
+  type LevelWeeklySchedule,
+  type Quiz,
+} from '../types/academy';
+
+export const ARABIC_WEEKDAYS = [
+  'السبت',
+  'الأحد',
+  'الإثنين',
+  'الثلاثاء',
+  'الأربعاء',
+  'الخميس',
+  'الجمعة',
+] as const;
+
+export function getArabicWeekdayOrder(day: string): number {
+  const normalized = day.trim().replace(/أ|إ|آ/g, 'ا');
+  const map: Record<string, number> = {
+    السبت: 0,
+    الاحد: 1,
+    الاثنين: 2,
+    الثلاثاء: 3,
+    الاربعاء: 4,
+    الخميس: 5,
+    الجمعة: 6,
+  };
+  return map[normalized] ?? 99;
+}
 
 export function formatArabicDateTime(isoString: string): string {
   const date = new Date(isoString);
@@ -23,6 +52,229 @@ export function formatArabicDateShort(isoString: string): string {
     hour: '2-digit',
     minute: '2-digit',
   }).format(date);
+}
+
+export function formatArabicWeekday(isoString: string): string {
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('ar-EG', { weekday: 'long' }).format(date);
+}
+
+export function formatArabicTimeOnly(isoString: string): string {
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('ar-EG', {
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+export interface CohortScheduleEntry {
+  day: string;
+  weekdayOrder: number;
+  label: string;
+  time: string;
+}
+
+export interface CohortWeeklySchedule {
+  lectureSchedule: CohortScheduleEntry[];
+  quizSchedule: CohortScheduleEntry[];
+  subjectLectureScheduleMap: Map<string, string>;
+  subjectQuizScheduleMap: Map<string, string>;
+}
+
+/**
+ * Builds weekly lecture and quiz schedule entries for any cohort/level.
+ * Uses explicit custom per-level schedule when configured by admin, otherwise
+ * dynamically derives entries from that level's scheduled lectures and quizzes.
+ */
+export function buildCohortWeeklySchedule(
+  lectures: Lecture[],
+  quizzes: Quiz[],
+  customSchedule?: LevelWeeklySchedule | null
+): CohortWeeklySchedule {
+  const getWeekOrder = (iso: string): number => {
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return 99;
+    // JS getDay(): 0=Sun .. 6=Sat -> map Sat=0, Sun=1, Mon=2, Tue=3, Wed=4, Thu=5, Fri=6
+    return (dt.getDay() + 1) % 7;
+  };
+
+  const lectureById = new Map<string, Lecture>();
+  lectures.forEach((l) => lectureById.set(l.id, l));
+  const knownSubjects = new Set<string>(SUBJECT_OPTIONS);
+
+  const subjectLectureScheduleMap = new Map<string, string>();
+  let lectureSchedule: CohortScheduleEntry[];
+
+  if (customSchedule && customSchedule.lectureItems.length > 0) {
+    const customLectureRows: CohortScheduleEntry[] = [];
+    const subjBuckets = new Map<string, string[]>();
+
+    for (const slot of customSchedule.lectureItems) {
+      const day = (slot.day || '').trim();
+      const rawLabel = (slot.label || '').trim();
+      const time = (slot.time || '').trim();
+      if (!day || !rawLabel) continue;
+      const cleanSubj = rawLabel.replace(/^مادة\s+/, '').trim();
+      const isKnownSubj = knownSubjects.has(cleanSubj);
+      const displayLabel = isKnownSubj ? `مادة ${cleanSubj}` : rawLabel;
+
+      customLectureRows.push({
+        day,
+        weekdayOrder: getArabicWeekdayOrder(day),
+        label: displayLabel,
+        time,
+      });
+
+      if (isKnownSubj) {
+        const summaryText = time ? `${day} — ${time}` : day;
+        const arr = subjBuckets.get(cleanSubj) || [];
+        if (!arr.includes(summaryText)) arr.push(summaryText);
+        subjBuckets.set(cleanSubj, arr);
+      }
+    }
+
+    subjBuckets.forEach((items, subj) => {
+      subjectLectureScheduleMap.set(subj, items.join(' · '));
+    });
+
+    lectureSchedule = customLectureRows.sort(
+      (a, b) => a.weekdayOrder - b.weekdayOrder || a.label.localeCompare(b.label, 'ar')
+    );
+  } else {
+    // Lectures: keep most recent time per (weekdayOrder, subject)
+    const lectureSlots = new Map<string, CohortScheduleEntry & { ts: number }>();
+    const subjectLatestLec = new Map<string, { ts: number; summary: string }>();
+
+    for (const lec of lectures) {
+      const ts = lec.releaseTimestamp ? lec.releaseTimestamp.toMillis() : Date.parse(lec.releaseAt);
+      if (Number.isNaN(ts)) continue;
+      const day = formatArabicWeekday(lec.releaseAt);
+      const time = formatArabicTimeOnly(lec.releaseAt);
+      const weekdayOrder = getWeekOrder(lec.releaseAt);
+      if (!day) continue;
+
+      const slotKey = `${weekdayOrder}::${lec.subject}`;
+      const prevSlot = lectureSlots.get(slotKey);
+      if (!prevSlot || ts >= prevSlot.ts) {
+        lectureSlots.set(slotKey, {
+          day,
+          weekdayOrder,
+          label: `مادة ${lec.subject}`,
+          time,
+          ts,
+        });
+      }
+
+      const prevSubj = subjectLatestLec.get(lec.subject);
+      if (!prevSubj || ts >= prevSubj.ts) {
+        subjectLatestLec.set(lec.subject, {
+          ts,
+          summary: time ? `${day} — ${time}` : day,
+        });
+      }
+    }
+
+    lectureSchedule = Array.from(lectureSlots.values())
+      .sort((a, b) => a.weekdayOrder - b.weekdayOrder || a.label.localeCompare(b.label, 'ar'))
+      .map(({ ts: _ts, ...entry }) => entry);
+    subjectLatestLec.forEach((v, k) => subjectLectureScheduleMap.set(k, v.summary));
+  }
+
+  const subjectQuizScheduleMap = new Map<string, string>();
+  let quizSchedule: CohortScheduleEntry[];
+
+  if (customSchedule && customSchedule.quizItems.length > 0) {
+    const customQuizRows: CohortScheduleEntry[] = [];
+    const subjQuizBuckets = new Map<string, string[]>();
+
+    for (const slot of customSchedule.quizItems) {
+      const day = (slot.day || '').trim();
+      const rawLabel = (slot.label || '').trim();
+      const time = (slot.time || '').trim();
+      if (!day || !rawLabel) continue;
+      const cleanSubj = rawLabel.replace(/^اختبار\s*(مادة)?\s*/i, '').trim();
+      const isKnownSubj = knownSubjects.has(cleanSubj);
+      const displayLabel = knownSubjects.has(rawLabel)
+        ? `اختبار مادة ${rawLabel}`
+        : rawLabel;
+
+      customQuizRows.push({
+        day,
+        weekdayOrder: getArabicWeekdayOrder(day),
+        label: displayLabel,
+        time,
+      });
+
+      const matchedSubj = isKnownSubj
+        ? cleanSubj
+        : SUBJECT_OPTIONS.find((s) => rawLabel.includes(s));
+      if (matchedSubj) {
+        const summaryText = time ? `${day} — ${time}` : day;
+        const arr = subjQuizBuckets.get(matchedSubj) || [];
+        if (!arr.includes(summaryText)) arr.push(summaryText);
+        subjQuizBuckets.set(matchedSubj, arr);
+      }
+    }
+
+    subjQuizBuckets.forEach((items, subj) => {
+      subjectQuizScheduleMap.set(subj, items.join(' · '));
+    });
+
+    quizSchedule = customQuizRows.sort(
+      (a, b) => a.weekdayOrder - b.weekdayOrder || a.label.localeCompare(b.label, 'ar')
+    );
+  } else {
+    // Quizzes: derive linked subject (fallback to quiz title) and opening weekday/time
+    const quizSlots = new Map<string, CohortScheduleEntry & { ts: number }>();
+    const subjectLatestQuiz = new Map<string, { ts: number; summary: string }>();
+
+    for (const q of quizzes) {
+      const ts = q.openTimestamp ? q.openTimestamp.toMillis() : Date.parse(q.openAt);
+      if (Number.isNaN(ts)) continue;
+      const day = formatArabicWeekday(q.openAt);
+      const time = formatArabicTimeOnly(q.openAt);
+      const weekdayOrder = getWeekOrder(q.openAt);
+      if (!day) continue;
+
+      const linkedSubject = lectureById.get(q.lectureId)?.subject;
+      const label = linkedSubject ? `اختبار مادة ${linkedSubject}` : q.title;
+      const slotKey = `${weekdayOrder}::${label}`;
+      const prevSlot = quizSlots.get(slotKey);
+      if (!prevSlot || ts >= prevSlot.ts) {
+        quizSlots.set(slotKey, {
+          day,
+          weekdayOrder,
+          label,
+          time,
+          ts,
+        });
+      }
+
+      if (linkedSubject) {
+        const prevSubjQ = subjectLatestQuiz.get(linkedSubject);
+        if (!prevSubjQ || ts >= prevSubjQ.ts) {
+          subjectLatestQuiz.set(linkedSubject, {
+            ts,
+            summary: time ? `${day} — ${time}` : day,
+          });
+        }
+      }
+    }
+
+    quizSchedule = Array.from(quizSlots.values())
+      .sort((a, b) => a.weekdayOrder - b.weekdayOrder || a.label.localeCompare(b.label, 'ar'))
+      .map(({ ts: _ts, ...entry }) => entry);
+    subjectLatestQuiz.forEach((v, k) => subjectQuizScheduleMap.set(k, v.summary));
+  }
+
+  return {
+    lectureSchedule,
+    quizSchedule,
+    subjectLectureScheduleMap,
+    subjectQuizScheduleMap,
+  };
 }
 
 export function toLocalDateTimeInput(isoString: string): string {

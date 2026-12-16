@@ -1,10 +1,15 @@
 import { useState, type ChangeEvent } from 'react';
 import { Download, FileSpreadsheet, Upload } from 'lucide-react';
-import { bulkImportLectures } from '../lib/academyService';
+import {
+  bulkImportLectures,
+  getCohortLevels,
+  resolveLectureLevel,
+} from '../lib/academyService';
 import { formatArabicDateShort, normalizeExternalUrl } from '../lib/scheduleUtils';
 import {
   SUBJECT_OPTIONS,
   type Cohort,
+  type Lecture,
   type LectureMaterial,
   type SubjectName,
 } from '../types/academy';
@@ -12,6 +17,7 @@ import {
 interface ParsedLectureRow {
   title: string;
   subject: SubjectName;
+  levelName: string;
   lecturerName: string;
   orderIndex: number;
   releaseAt: string;
@@ -24,9 +30,15 @@ interface ParsedLectureRow {
 
 interface AdminLecturesExcelImportProps {
   cohorts: Cohort[];
-  existingLecturesCount: number;
+  existingLectures: Lecture[];
   onImported: (message: string) => Promise<void>;
   onError: (message: string) => void;
+}
+
+function normalizeDigits(value: string): string {
+  return value
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
 }
 
 function normalizeArabicText(value: string): string {
@@ -175,11 +187,12 @@ function parsePdfMaterials(rawCell: string): LectureMaterial[] {
 
 export function AdminLecturesExcelImport({
   cohorts,
-  existingLecturesCount,
+  existingLectures,
   onImported,
   onError,
 }: AdminLecturesExcelImportProps) {
   const [targetCohortId, setTargetCohortId] = useState(cohorts[0]?.id || '');
+  const [targetLevelName, setTargetLevelName] = useState(cohorts[0]?.termLabel || '');
   const [publishImmediately, setPublishImmediately] = useState(true);
   const [fileName, setFileName] = useState('');
   const [parsedRows, setParsedRows] = useState<ParsedLectureRow[]>([]);
@@ -188,12 +201,18 @@ export function AdminLecturesExcelImport({
 
   const effectiveCohortId =
     cohorts.some((c) => c.id === targetCohortId) ? targetCohortId : cohorts[0]?.id || '';
+  const selectedCohort = cohorts.find((c) => c.id === effectiveCohortId) || null;
+  const cohortLevels = getCohortLevels(selectedCohort);
+  const effectiveLevelName = cohortLevels.includes(targetLevelName)
+    ? targetLevelName
+    : selectedCohort?.termLabel || cohortLevels[0] || '';
 
   const handleDownloadTemplate = async () => {
     const XLSX = await import('xlsx');
     const templateRows = [
       {
         المادة: 'الفقه',
+        'ترتيب المحاضرة بالمادة': 1,
         'عنوان المحاضرة': 'أحكام الطهارة — المحاضرة ١',
         المحاضر: 'الشيخ عماد أحمد',
         'موعد النزول': '2026-12-19 20:00',
@@ -203,7 +222,19 @@ export function AdminLecturesExcelImport({
         'المدة بالدقائق': 45,
       },
       {
+        المادة: 'الفقه',
+        'ترتيب المحاضرة بالمادة': 2,
+        'عنوان المحاضرة': 'أحكام الوضوء — المحاضرة ٢',
+        المحاضر: 'الشيخ عماد أحمد',
+        'موعد النزول': '2026-12-26 20:00',
+        'رابط التسجيل الصوتي': 'https://t.me/channel/104',
+        'رابط PDF': 'https://drive.google.com/file/d/EXAMPLE_ID_2/view',
+        'رابط الفيديو': '',
+        'المدة بالدقائق': 45,
+      },
+      {
         المادة: 'العقيدة',
+        'ترتيب المحاضرة بالمادة': 1,
         'عنوان المحاضرة': 'أصول الإيمان — المحاضرة ١',
         المحاضر: 'الشيخ صالح التميمي',
         'موعد النزول': '2026-12-20 20:00',
@@ -218,6 +249,7 @@ export function AdminLecturesExcelImport({
     worksheet['!views'] = [{ rightToLeft: true }];
     worksheet['!cols'] = [
       { wch: 16 },
+      { wch: 22 },
       { wch: 28 },
       { wch: 20 },
       { wch: 20 },
@@ -259,6 +291,15 @@ export function AdminLecturesExcelImport({
         headers.findIndex((h) => keywords.some((kw) => h.includes(normalizeArabicText(kw))));
 
       const subjectIdx = findCol(['ماده', 'المادة', 'subject']);
+      const levelIdx = findCol(['مستوي', 'المستوى', 'level']);
+      const orderIdx = findCol([
+        'ترتيب المحاضرة بالمادة',
+        'ترتيب بالمادة',
+        'ترتيب المحاضرة',
+        'ترتيب',
+        'رقم المحاضرة',
+        'order',
+      ]);
       const titleIdx = findCol(['عنوان', 'محاضره', 'المحاضرة', 'title']);
       const lecturerIdx = findCol(['محاضر', 'شيخ', 'استاذ', 'lecturer']);
       const releaseIdx = findCol(['موعد', 'نزول', 'تاريخ', 'وقت', 'date', 'release']);
@@ -266,13 +307,24 @@ export function AdminLecturesExcelImport({
       const pdfIdx = findCol(['pdf', 'ملف', 'مذكره', 'مرفق', 'ملخص pdf']);
       const videoIdx = findCol(['فيديو', 'مرئي', 'يوتيوب', 'video']);
       const durationIdx = findCol(['مده', 'دقائق', 'duration']);
-      const orderIdx = findCol(['ترتيب', 'رقم', 'order']);
 
       if (titleIdx === -1 || subjectIdx === -1) {
         onError(
           'لم يتم التعرف على عمود "المادة" أو "عنوان المحاضرة". يمكنك تحميل النموذج الجاهز بالأسفل لمعرفة أسماء الأعمدة.'
         );
         return;
+      }
+
+      // Seed per-(level, subject) order counters for the selected cohort
+      const subjectMaxOrder = new Map<string, number>();
+      for (const existingLec of existingLectures) {
+        if (existingLec.cohortId !== effectiveCohortId) continue;
+        const lecLevel = resolveLectureLevel(existingLec, selectedCohort);
+        const key = `${lecLevel}::${existingLec.subject}`;
+        const prevMax = subjectMaxOrder.get(key) || 0;
+        if (existingLec.orderIndex > prevMax) {
+          subjectMaxOrder.set(key, existingLec.orderIndex);
+        }
       }
 
       const valid: ParsedLectureRow[] = [];
@@ -292,6 +344,12 @@ export function AdminLecturesExcelImport({
           continue;
         }
 
+        const rawRowLevel = levelIdx !== -1 ? String(row[levelIdx] ?? '').trim() : '';
+        const matchedRowLevel =
+          rawRowLevel && cohortLevels.find((l) => l === rawRowLevel)
+            ? rawRowLevel
+            : effectiveLevelName;
+
         const parsedRelease =
           releaseIdx !== -1
             ? parseExcelReleaseDate(row[releaseIdx], XLSX.SSF.parse_date_code)
@@ -305,17 +363,25 @@ export function AdminLecturesExcelImport({
         const rawAudio = audioIdx !== -1 ? String(row[audioIdx] ?? '').trim() : '';
         const rawVideo = videoIdx !== -1 ? String(row[videoIdx] ?? '').trim() : '';
         const rawPdf = pdfIdx !== -1 ? String(row[pdfIdx] ?? '').trim() : '';
-        const rawDuration = durationIdx !== -1 ? Number(row[durationIdx]) : 45;
-        const rawOrder = orderIdx !== -1 ? Number(row[orderIdx]) : NaN;
+        const rawDurationText = durationIdx !== -1 ? normalizeDigits(String(row[durationIdx] ?? '').trim()) : '45';
+        const rawDuration = Number(rawDurationText);
+        const rawOrderText = orderIdx !== -1 ? normalizeDigits(String(row[orderIdx] ?? '').trim()) : '';
+        const rawOrder = rawOrderText ? Number(rawOrderText) : NaN;
+
+        const orderKey = `${matchedRowLevel}::${subject}`;
+        const currentSubjectMax = subjectMaxOrder.get(orderKey) || 0;
+        const resolvedOrder =
+          Number.isFinite(rawOrder) && rawOrder > 0
+            ? Math.min(500, Math.round(rawOrder))
+            : Math.min(500, currentSubjectMax + 1);
+        subjectMaxOrder.set(orderKey, Math.max(currentSubjectMax, resolvedOrder));
 
         valid.push({
           title: rawTitle,
           subject,
+          levelName: matchedRowLevel,
           lecturerName,
-          orderIndex:
-            Number.isFinite(rawOrder) && rawOrder > 0
-              ? Math.min(500, Math.round(rawOrder))
-              : Math.min(500, existingLecturesCount + valid.length + 1),
+          orderIndex: resolvedOrder,
           releaseAt,
           durationMinutes:
             Number.isFinite(rawDuration) && rawDuration >= 1 && rawDuration <= 600
@@ -353,16 +419,19 @@ export function AdminLecturesExcelImport({
         cohortId: effectiveCohortId,
         rows: parsedRows.map((row) => ({
           ...row,
+          levelName: row.levelName || effectiveLevelName,
           lecturerName: row.lecturerName || 'أكاديمية زلفى',
           isPublished: publishImmediately,
         })),
       });
-      const cohortName = cohorts.find((c) => c.id === effectiveCohortId)?.name || '';
+      const cohortName = selectedCohort?.name || '';
       setParsedRows([]);
       setSkippedCount(0);
       setFileName('');
       await onImported(
-        `تمت إضافة ${res.importedCount} محاضرة دفعة واحدة إلى "${cohortName}" بنجاح.`
+        `تمت إضافة ${res.importedCount} محاضرة دفعة واحدة إلى "${cohortName}"${
+          effectiveLevelName ? ` (${effectiveLevelName})` : ''
+        } بنجاح.`
       );
     } catch {
       onError('تعذر استيراد المحاضرات. تأكد من صحة البيانات والاتصال بالإنترنت.');
@@ -381,7 +450,7 @@ export function AdminLecturesExcelImport({
               رفع محاضرات كاملة من شيت إكسل
             </h2>
             <p className="text-xs text-slate-600 mt-0.5">
-              أضف كل محاضرات المواد (المادة، عنوان المحاضرة، موعد النزول، رابط التسجيل الصوتي، رابط PDF) دفعة واحدة من ملف Excel.
+              أضف كل محاضرات المواد (المادة، ترتيب المحاضرة بالمادة، عنوان المحاضرة، موعد النزول، رابط التسجيل الصوتي، رابط PDF) دفعة واحدة من ملف Excel.
             </p>
           </div>
         </div>
@@ -397,11 +466,17 @@ export function AdminLecturesExcelImport({
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-        <div className="md:col-span-4 space-y-1">
+        <div className="md:col-span-3 space-y-1">
           <label className="block text-xs font-medium text-slate-700">الدفعة المستهدفة</label>
           <select
             value={effectiveCohortId}
-            onChange={(e) => setTargetCohortId(e.target.value)}
+            onChange={(e) => {
+              const nextId = e.target.value;
+              setTargetCohortId(nextId);
+              const nextCohort = cohorts.find((c) => c.id === nextId);
+              setTargetLevelName(nextCohort?.termLabel || '');
+              setParsedRows([]);
+            }}
             className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
           >
             {cohorts.map((c) => (
@@ -412,7 +487,31 @@ export function AdminLecturesExcelImport({
           </select>
         </div>
 
-        <div className="md:col-span-8 space-y-1">
+        <div className="md:col-span-3 space-y-1">
+          <label className="block text-xs font-medium text-slate-700">المستوى داخل الدفعة</label>
+          <select
+            value={effectiveLevelName}
+            onChange={(e) => {
+              const nextLvl = e.target.value;
+              setTargetLevelName(nextLvl);
+              setParsedRows((prev) => prev.map((r) => ({ ...r, levelName: nextLvl })));
+            }}
+            className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+          >
+            {cohortLevels.length === 0 ? (
+              <option value="">المستوى الافتراضي</option>
+            ) : (
+              cohortLevels.map((lvl) => (
+                <option key={lvl} value={lvl}>
+                  {lvl}
+                  {lvl === selectedCohort?.termLabel ? ' (الحالي)' : ''}
+                </option>
+              ))
+            )}
+          </select>
+        </div>
+
+        <div className="md:col-span-6 space-y-1">
           <label className="block text-xs font-medium text-slate-700">
             ملف المحاضرات (.xlsx / .xls / .csv)
           </label>
@@ -490,6 +589,7 @@ export function AdminLecturesExcelImport({
                 <tr>
                   <th className="py-2 px-3 font-semibold">#</th>
                   <th className="py-2 px-3 font-semibold">المادة</th>
+                  <th className="py-2 px-3 font-semibold">الترتيب بالمادة</th>
                   <th className="py-2 px-3 font-semibold">عنوان المحاضرة</th>
                   <th className="py-2 px-3 font-semibold">موعد النزول</th>
                   <th className="py-2 px-3 font-semibold">الصوت / الفيديو</th>
@@ -501,6 +601,9 @@ export function AdminLecturesExcelImport({
                   <tr key={`${row.title}-${idx}`}>
                     <td className="py-2 px-3 text-slate-500 tabular-nums">{idx + 1}</td>
                     <td className="py-2 px-3 font-semibold text-[#0F5A45]">{row.subject}</td>
+                    <td className="py-2 px-3 font-bold text-[#082E23] tabular-nums">
+                      {row.orderIndex}
+                    </td>
                     <td className="py-2 px-3 font-medium text-[#082E23]">{row.title}</td>
                     <td className="py-2 px-3 text-slate-600 tabular-nums">
                       {formatArabicDateShort(row.releaseAt)}

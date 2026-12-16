@@ -151,9 +151,7 @@ export function QuizRunner({
       {/* Quiz Header */}
       <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8 space-y-4">
         <div className="space-y-1.5">
-          <p className="text-xs text-[#9E6B0D] font-medium">
-            {quiz.lectureTitle} · درجة النجاح {quiz.passingScore}%
-          </p>
+          <p className="text-xs text-[#9E6B0D] font-medium">{quiz.lectureTitle}</p>
           <h1 className="text-2xl sm:text-3xl font-bold text-[#082E23]">{quiz.title}</h1>
         </div>
         {quiz.instructions && (
@@ -173,19 +171,13 @@ export function QuizRunner({
         {existingSubmission && (
           <div className="pt-4 border-t border-[#E8DFC8] flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              {existingSubmission.score >= quiz.passingScore ? (
-                <CheckCircle2 className="w-6 h-6 text-[#0F5A45] shrink-0" />
-              ) : (
-                <XCircle className="w-6 h-6 text-[#9E6B0D] shrink-0" />
-              )}
+              <CheckCircle2 className="w-6 h-6 text-[#0F5A45] shrink-0" />
               <div>
                 <p className="text-base font-bold text-[#082E23] tabular-nums">
                   النتيجة النهائية: {existingSubmission.score}% ({existingSubmission.correctCount} من {existingSubmission.totalQuestions})
                 </p>
                 <p className="text-xs text-slate-600">
-                  {existingSubmission.score >= quiz.passingScore
-                    ? 'اجتزت الاختبار بنجاح — بارك الله في علمك.'
-                    : 'يمكنك مراجعة الإجابات الصحيحة أدناه والاستزادة من المحاضرة.'}
+                  تم تسجيل إجاباتك — يمكنك مراجعة الإجابات الصحيحة أدناه.
                 </p>
               </div>
             </div>

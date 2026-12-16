@@ -2,7 +2,6 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type Touch
 import {
   ArrowLeft,
   ArrowRight,
-  Bell,
   BookOpen,
   CalendarClock,
   CheckCircle2,
@@ -15,15 +14,12 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import {
-  ACADEMY_INFO,
-  INTRO_LECTURES_SCHEDULE,
-  INTRO_QUIZZES_SCHEDULE,
-  getSubjectDetailInfo,
-} from '../lib/academyInfo';
+import { ACADEMY_INFO, getSubjectDetailInfo } from '../lib/academyInfo';
+import { resolveLectureLevel } from '../lib/academyService';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
 import { isMediaSavedOffline, subscribeOfflineMediaChanges } from '../lib/offlineMedia';
 import {
+  buildCohortWeeklySchedule,
   formatArabicDateShort,
   formatRemainingTime,
   formatTwoPartName,
@@ -37,6 +33,7 @@ import type { ActiveSection } from './Navbar';
 import {
   SUBJECT_OPTIONS,
   type Cohort,
+  type CohortLevelSchedulesMap,
   type Lecture,
   type Quiz,
   type QuizSubmission,
@@ -53,6 +50,8 @@ const QuizRunner = lazyWithRetry(loadQuizRunner);
 
 interface StudentDashboardProps {
   student: StudentProfile;
+  cohort?: Cohort | null;
+  levelSchedules?: CohortLevelSchedulesMap;
   lectures: Lecture[];
   quizzes: Quiz[];
   submissions: QuizSubmission[];
@@ -79,6 +78,8 @@ interface StudentDashboardProps {
 
 export function StudentDashboard({
   student,
+  cohort,
+  levelSchedules,
   lectures,
   quizzes,
   submissions,
@@ -230,35 +231,91 @@ export function StudentDashboard({
     }
   };
 
-  const submissionByQuizId = useMemo(() => {
-    const map = new Map<string, QuizSubmission>();
-    submissions.forEach((s) => map.set(s.quizId, s));
-    return map;
-  }, [submissions]);
+  const activeLevelName = cohort?.termLabel || '';
 
-  const quizByLectureId = useMemo(() => {
+  const allLectureById = useMemo(() => {
+    const map = new Map<string, Lecture>();
+    lectures.forEach((l) => map.set(l.id, l));
+    return map;
+  }, [lectures]);
+
+  const levelLectures = useMemo(() => {
+    if (!cohort || !activeLevelName) return lectures;
+    return lectures.filter((l) => resolveLectureLevel(l, cohort) === activeLevelName);
+  }, [lectures, cohort, activeLevelName]);
+
+  const levelLectureIds = useMemo(
+    () => new Set(levelLectures.map((l) => l.id)),
+    [levelLectures]
+  );
+
+  const levelQuizzes = useMemo(() => {
+    if (!cohort || !activeLevelName) return quizzes;
+    return quizzes.filter((q) => {
+      const linked = allLectureById.get(q.lectureId);
+      if (!linked) return true;
+      return levelLectureIds.has(linked.id);
+    });
+  }, [quizzes, cohort, activeLevelName, allLectureById, levelLectureIds]);
+
+  const quizById = useMemo(() => {
     const map = new Map<string, Quiz>();
-    quizzes.forEach((q) => map.set(q.lectureId, q));
+    quizzes.forEach((q) => map.set(q.id, q));
     return map;
   }, [quizzes]);
 
+  const activeSubmissions = useMemo(
+    () => submissions.filter((s) => quizById.has(s.quizId)),
+    [submissions, quizById]
+  );
+
+  const submissionByQuizId = useMemo(() => {
+    const map = new Map<string, QuizSubmission>();
+    activeSubmissions.forEach((s) => map.set(s.quizId, s));
+    return map;
+  }, [activeSubmissions]);
+
+  const quizByLectureId = useMemo(() => {
+    const map = new Map<string, Quiz>();
+    levelQuizzes.forEach((q) => map.set(q.lectureId, q));
+    return map;
+  }, [levelQuizzes]);
+
   const releasedLectures = useMemo(
-    () => lectures.filter((l) => getLectureAvailability(l, nowMs) === 'released'),
-    [lectures, nowMs]
+    () => levelLectures.filter((l) => getLectureAvailability(l, nowMs) === 'released'),
+    [levelLectures, nowMs]
   );
 
   const thisWeekLectures = useMemo(
-    () => lectures.filter((l) => isLectureReleasedThisWeek(l, nowMs)),
-    [lectures, nowMs]
+    () => levelLectures.filter((l) => isLectureReleasedThisWeek(l, nowMs)),
+    [levelLectures, nowMs]
+  );
+
+  const activeCustomLevelSchedule = useMemo(
+    () => (activeLevelName && levelSchedules ? levelSchedules[activeLevelName] || null : null),
+    [activeLevelName, levelSchedules]
+  );
+
+  const weeklySchedule = useMemo(
+    () => buildCohortWeeklySchedule(levelLectures, levelQuizzes, activeCustomLevelSchedule),
+    [levelLectures, levelQuizzes, activeCustomLevelSchedule]
   );
 
   const quickJumpSubjects = useMemo(() => {
-    const introCoreSubjects = SUBJECT_OPTIONS.slice(0, 4);
-    const activeSubjectsList = SUBJECT_OPTIONS.filter(
-      (subj, idx) => idx < 4 || releasedLectures.some((l) => l.subject === subj)
-    );
-    return activeSubjectsList.length > 0 ? activeSubjectsList : [...introCoreSubjects];
-  }, [releasedLectures]);
+    const present = new Set<string>();
+    for (const lec of levelLectures) {
+      if (lec.subject) present.add(lec.subject);
+    }
+    const ordered: string[] = [];
+    for (const subj of SUBJECT_OPTIONS) {
+      if (present.has(subj)) {
+        ordered.push(subj);
+        present.delete(subj);
+      }
+    }
+    present.forEach((subj) => ordered.push(subj));
+    return ordered;
+  }, [levelLectures]);
 
   const subjectCountsMap = useMemo(() => {
     const map = new Map<string, { released: number; thisWeek: number }>();
@@ -276,7 +333,9 @@ export function StudentDashboard({
   const subjectAllLectures = useMemo(
     () =>
       selectedSubjectPage
-        ? releasedLectures.filter((l) => l.subject === selectedSubjectPage)
+        ? releasedLectures
+            .filter((l) => l.subject === selectedSubjectPage)
+            .sort((a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt))
         : [],
     [releasedLectures, selectedSubjectPage]
   );
@@ -284,15 +343,17 @@ export function StudentDashboard({
   const subjectQuizzes = useMemo(() => {
     if (!selectedSubjectPage) return [];
     const subjectLectureIds = new Set(subjectAllLectures.map((l) => l.id));
-    return quizzes.filter((q) => subjectLectureIds.has(q.lectureId));
-  }, [selectedSubjectPage, subjectAllLectures, quizzes]);
+    return levelQuizzes.filter((q) => subjectLectureIds.has(q.lectureId));
+  }, [selectedSubjectPage, subjectAllLectures, levelQuizzes]);
 
   const avgScore = useMemo(
     () =>
-      submissions.length > 0
-        ? Math.round(submissions.reduce((sum, s) => sum + s.score, 0) / submissions.length)
+      activeSubmissions.length > 0
+        ? Math.round(
+            activeSubmissions.reduce((sum, s) => sum + s.score, 0) / activeSubmissions.length
+          )
         : 0,
-    [submissions]
+    [activeSubmissions]
   );
 
   const twoPartStudentName = useMemo(
@@ -316,14 +377,38 @@ export function StudentDashboard({
     );
   }, [normalizedSubjectSearch, subjectAllLectures]);
 
-  const subjectGroupsToShow = useMemo(
-    () =>
-      SUBJECT_OPTIONS.map((subj) => ({
-        subject: subj,
-        items: thisWeekLectures.filter((l) => l.subject === subj),
-      })).filter((g) => g.items.length > 0),
-    [thisWeekLectures]
-  );
+  const subjectGroupsToShow = useMemo(() => {
+    const groupsMap = new Map<string, Lecture[]>();
+    for (const lec of thisWeekLectures) {
+      const arr = groupsMap.get(lec.subject) || [];
+      arr.push(lec);
+      groupsMap.set(lec.subject, arr);
+    }
+    const groups: Array<{ subject: string; items: Lecture[] }> = [];
+    for (const subj of SUBJECT_OPTIONS) {
+      const items = groupsMap.get(subj);
+      if (items && items.length > 0) {
+        groups.push({
+          subject: subj,
+          items: items.sort(
+            (a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt)
+          ),
+        });
+        groupsMap.delete(subj);
+      }
+    }
+    groupsMap.forEach((items, subj) => {
+      if (items.length > 0) {
+        groups.push({
+          subject: subj,
+          items: items.sort(
+            (a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt)
+          ),
+        });
+      }
+    });
+    return groups;
+  }, [thisWeekLectures]);
 
   // Trigger memo/render refresh when offline media changes
   void offlineTick;
@@ -368,9 +453,9 @@ export function StudentDashboard({
 
   if (selectedLecture) {
     const linkedQuiz = quizByLectureId.get(selectedLecture.id);
-    const sameSubjectLectures = releasedLectures.filter(
-      (l) => l.subject === selectedLecture.subject
-    );
+    const sameSubjectLectures = releasedLectures
+      .filter((l) => l.subject === selectedLecture.subject)
+      .sort((a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt));
     return (
       <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8">
         <Suspense fallback={<LoadingPortalScreen variant="lecture" />}>
@@ -415,8 +500,12 @@ export function StudentDashboard({
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 tabular-nums">
             <span>
-              {String(indexInGroup + 1).padStart(2, '0')} · {lecture.subject} ·{' '}
-              {lecture.durationMinutes} دقيقة · {lecture.materials.length} مرفقات
+              {String(lecture.orderIndex > 0 ? lecture.orderIndex : indexInGroup + 1).padStart(
+                2,
+                '0'
+              )}{' '}
+              · {lecture.subject} · {lecture.durationMinutes} دقيقة · {lecture.materials.length}{' '}
+              مرفقات
             </span>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               {hasOfflineSaved && (
@@ -500,6 +589,10 @@ export function StudentDashboard({
   // DEDICATED SUBJECT DETAIL PAGE
   if (activeSection === 'lectures' && selectedSubjectPage) {
     const subjectInfo = getSubjectDetailInfo(selectedSubjectPage);
+    const dynamicLectureDay =
+      weeklySchedule.subjectLectureScheduleMap.get(selectedSubjectPage) || subjectInfo.lectureDay;
+    const dynamicQuizDay =
+      weeklySchedule.subjectQuizScheduleMap.get(selectedSubjectPage) || subjectInfo.quizDay;
     const visibleSubjectLectures = subjectFilteredLectures.slice(0, subjectVisibleCount);
     const hasMoreSubjectLectures = subjectFilteredLectures.length > subjectVisibleCount;
 
@@ -540,20 +633,21 @@ export function StudentDashboard({
               مادة {subjectInfo.title}
             </h1>
             <span className="text-xs font-medium text-[#9E6B0D]">
-              {student.cohortName} · {subjectInfo.subtitle}
+              {student.cohortName}
+              {cohort?.termLabel ? ` · ${cohort.termLabel}` : ''} · {subjectInfo.subtitle}
             </span>
           </div>
 
-          {(subjectInfo.lectureDay || subjectInfo.quizDay || subjectInfo.bookOrReference) && (
+          {(dynamicLectureDay || dynamicQuizDay || subjectInfo.bookOrReference) && (
             <div className="pt-2 border-t border-[#EFE8D5] flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-              {subjectInfo.lectureDay && (
+              {dynamicLectureDay && (
                 <span>
-                  <strong className="text-[#0F5A45]">المحاضرة:</strong> {subjectInfo.lectureDay}
+                  <strong className="text-[#0F5A45]">موعد المحاضرة:</strong> {dynamicLectureDay}
                 </span>
               )}
-              {subjectInfo.quizDay && (
+              {dynamicQuizDay && (
                 <span>
-                  <strong className="text-[#9E6B0D]">الاختبار:</strong> {subjectInfo.quizDay}
+                  <strong className="text-[#9E6B0D]">موعد الاختبار:</strong> {dynamicQuizDay}
                 </span>
               )}
               {subjectInfo.bookOrReference && (
@@ -725,8 +819,8 @@ export function StudentDashboard({
     );
   }
 
-  const visibleQuizzes = quizzes.slice(0, quizzesVisibleCount);
-  const hasMoreQuizzes = quizzes.length > quizzesVisibleCount;
+  const visibleQuizzes = levelQuizzes.slice(0, quizzesVisibleCount);
+  const hasMoreQuizzes = levelQuizzes.length > quizzesVisibleCount;
 
   return (
     <main
@@ -788,7 +882,8 @@ export function StudentDashboard({
       <section className="bg-white border border-[#E8DFC8] rounded-xl px-5 py-4 sm:px-6 sm:py-5 flex items-center justify-between gap-4">
         <div className="space-y-1 min-w-0">
           <p className="text-xs font-medium text-[#9E6B0D] truncate">
-            {student.cohortName} · {student.email}
+            {student.cohortName}
+            {cohort?.termLabel ? ` · ${cohort.termLabel}` : ''} · {student.email}
           </p>
           <h1 className="text-xl sm:text-2xl font-bold text-[#082E23] truncate">
             أهلاً بك يا {twoPartStudentName}
@@ -798,7 +893,7 @@ export function StudentDashboard({
         <div className="border-r border-[#E8DFC8] pr-4 sm:pr-6 text-center shrink-0">
           <p className="text-[11px] text-slate-500 whitespace-nowrap">متوسط الدرجات</p>
           <p className="text-xl sm:text-2xl font-bold text-[#0F5A45] tabular-nums mt-0.5">
-            {submissions.length > 0 ? `${avgScore}%` : '—'}
+            {activeSubmissions.length > 0 ? `${avgScore}%` : '—'}
           </p>
         </div>
       </section>
@@ -828,41 +923,47 @@ export function StudentDashboard({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-              {quickJumpSubjects.map((subj) => {
-                const counts = subjectCountsMap.get(subj) || { released: 0, thisWeek: 0 };
-                const info = getSubjectDetailInfo(subj);
-                return (
-                  <button
-                    key={subj}
-                    type="button"
-                    onClick={() => onSelectSubjectPage(subj)}
-                    className="group text-right rounded-xl border border-[#E8DFC8] bg-white hover:border-[#0F5A45] hover:bg-[#FFFDF8] p-4 transition-colors cursor-pointer flex flex-col justify-between gap-3"
-                  >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-base font-bold text-[#082E23] group-hover:text-[#0F5A45]">
-                          {subj}
-                        </span>
-                        <BookOpen className="w-4 h-4 text-[#C89020] shrink-0" />
+            {quickJumpSubjects.length === 0 ? (
+              <div className="bg-white border border-[#E8DFC8] rounded-xl p-6 text-center text-xs text-slate-500">
+                لم تُضف مواد دراسية لهذه الدفعة أو المستوى بعد.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                {quickJumpSubjects.map((subj) => {
+                  const counts = subjectCountsMap.get(subj) || { released: 0, thisWeek: 0 };
+                  const info = getSubjectDetailInfo(subj);
+                  return (
+                    <button
+                      key={subj}
+                      type="button"
+                      onClick={() => onSelectSubjectPage(subj)}
+                      className="group text-right rounded-xl border border-[#E8DFC8] bg-white hover:border-[#0F5A45] hover:bg-[#FFFDF8] p-4 transition-colors cursor-pointer flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-base font-bold text-[#082E23] group-hover:text-[#0F5A45]">
+                            {subj}
+                          </span>
+                          <BookOpen className="w-4 h-4 text-[#C89020] shrink-0" />
+                        </div>
+                        <p className="text-[11px] text-slate-500 line-clamp-1">{info.subtitle}</p>
                       </div>
-                      <p className="text-[11px] text-slate-500 line-clamp-1">{info.subtitle}</p>
-                    </div>
 
-                    <div className="pt-2.5 border-t border-[#EFE8D5] flex items-center justify-between gap-2 text-xs">
-                      <span className="text-slate-600 tabular-nums">
-                        هذا الأسبوع: <strong className="text-[#0F5A45]">{counts.thisWeek}</strong> · الكل:{' '}
-                        {counts.released}
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-[#0F5A45] font-semibold shrink-0">
-                        <span>عرض المادة</span>
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+                      <div className="pt-2.5 border-t border-[#EFE8D5] flex items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-600 tabular-nums">
+                          هذا الأسبوع: <strong className="text-[#0F5A45]">{counts.thisWeek}</strong> · الكل:{' '}
+                          {counts.released}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[#0F5A45] font-semibold shrink-0">
+                          <span>عرض المادة</span>
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Current Week Lectures — Unified directly with weekly subject groups */}
@@ -941,10 +1042,12 @@ export function StudentDashboard({
             </button>
           </div>
 
-          {quizzes.length === 0 ? (
+          {levelQuizzes.length === 0 ? (
             <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center space-y-2">
               <ClipboardCheck className="w-8 h-8 text-[#C89020] mx-auto" />
-              <p className="text-slate-700 font-medium">لا توجد اختبارات مجدولة لدفعتك حالياً.</p>
+              <p className="text-slate-700 font-medium">
+                لا توجد اختبارات مجدولة لهذا المستوى حالياً.
+              </p>
             </div>
           ) : (
             <div className="space-y-6">
@@ -1050,14 +1153,14 @@ export function StudentDashboard({
                     onClick={() => setQuizzesVisibleCount((prev) => prev + 24)}
                     className="px-5 py-2.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] transition-colors cursor-pointer"
                   >
-                    عرض المزيد ({Math.min(24, quizzes.length - quizzesVisibleCount)} إضافية)
+                    عرض المزيد ({Math.min(24, levelQuizzes.length - quizzesVisibleCount)} إضافية)
                   </button>
                   <button
                     type="button"
-                    onClick={() => setQuizzesVisibleCount(quizzes.length)}
+                    onClick={() => setQuizzesVisibleCount(levelQuizzes.length)}
                     className="px-4 py-2.5 border border-[#DDD2B5] bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] transition-colors cursor-pointer tabular-nums"
                   >
-                    عرض الكل ({quizzes.length})
+                    عرض الكل ({levelQuizzes.length})
                   </button>
                 </div>
               )}
@@ -1071,7 +1174,7 @@ export function StudentDashboard({
         <section className="space-y-6">
           <h2 className="text-2xl font-bold text-[#082E23]">سجل الدرجات والاختبارات المنجزة</h2>
 
-          {submissions.length === 0 ? (
+          {activeSubmissions.length === 0 ? (
             <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center space-y-3">
               <CheckCircle2 className="w-8 h-8 text-[#C89020] mx-auto" />
               <p className="text-slate-700 font-medium">لم تقم بتسليم أي اختبار بعد.</p>
@@ -1091,14 +1194,12 @@ export function StudentDashboard({
                     <th className="py-3.5 px-5 font-semibold">الاختبار</th>
                     <th className="py-3.5 px-5 font-semibold">الإجابات الصحيحة</th>
                     <th className="py-3.5 px-5 font-semibold">النسبة</th>
-                    <th className="py-3.5 px-5 font-semibold">التقييم</th>
                     <th className="py-3.5 px-5 font-semibold">المراجعة</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE8D5]">
-                  {submissions.map((sub) => {
-                    const quiz = quizzes.find((q) => q.id === sub.quizId);
-                    const passed = quiz ? sub.score >= quiz.passingScore : sub.score >= 60;
+                  {activeSubmissions.map((sub) => {
+                    const quiz = quizById.get(sub.quizId);
                     return (
                       <tr key={sub.id} className="hover:bg-[#FBF9F4]/70">
                         <td className="py-4 px-5 font-medium text-[#082E23]">
@@ -1107,17 +1208,8 @@ export function StudentDashboard({
                         <td className="py-4 px-5 tabular-nums text-slate-700">
                           {sub.correctCount} / {sub.totalQuestions}
                         </td>
-                        <td className="py-4 px-5 tabular-nums font-bold text-[#082E23]">
+                        <td className="py-4 px-5 tabular-nums font-bold text-[#0F5A45]">
                           {sub.score}%
-                        </td>
-                        <td className="py-4 px-5">
-                          <span
-                            className={`text-xs font-medium ${
-                              passed ? 'text-[#0F5A45]' : 'text-[#9E6B0D]'
-                            }`}
-                          >
-                            {passed ? 'ناجح' : 'يحتاج مراجعة'}
-                          </span>
                         </td>
                         <td className="py-4 px-5">
                           {quiz && (
@@ -1140,7 +1232,7 @@ export function StudentDashboard({
         </section>
       )}
 
-      {/* Weekly Schedule Modal (section-specific: lectures only or quizzes only) */}
+      {/* Weekly Schedule Modal (section-specific & dynamically derived per cohort/level) */}
       {showWeeklySchedule && (
         <div
           className="fixed inset-0 z-50 bg-[#082E23]/60 backdrop-blur-xs flex items-center justify-center p-4"
@@ -1148,8 +1240,8 @@ export function StudentDashboard({
           aria-modal="true"
           aria-label={
             activeSection === 'quizzes'
-              ? 'جدول اختبارات المستوى التمهيدي'
-              : 'جدول محاضرات المستوى التمهيدي'
+              ? 'جدول الاختبارات الأسبوعي'
+              : 'جدول المحاضرات الأسبوعي'
           }
           onClick={closeWeeklyScheduleModal}
         >
@@ -1163,10 +1255,13 @@ export function StudentDashboard({
                 <div>
                   <h2 className="text-lg font-bold text-[#082E23]">
                     {activeSection === 'quizzes'
-                      ? 'جدول اختبارات المستوى التمهيدي'
-                      : 'جدول محاضرات المستوى التمهيدي'}
+                      ? 'جدول الاختبارات الأسبوعي'
+                      : 'جدول المحاضرات الأسبوعي'}
                   </h2>
-                  <p className="text-xs text-slate-500">{ACADEMY_INFO.broadcastTime}</p>
+                  <p className="text-xs text-slate-500">
+                    {student.cohortName}
+                    {cohort?.termLabel ? ` — ${cohort.termLabel}` : ''}
+                  </p>
                 </div>
               </div>
               <button
@@ -1184,50 +1279,66 @@ export function StudentDashboard({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm font-bold text-[#0F5A45]">{ACADEMY_INFO.openingPhrase}</p>
                   <span className="text-xs font-medium text-[#9E6B0D]">
-                    {ACADEMY_INFO.quizzesBroadcastNote}
+                    مواعيد الاختبارات حسب جدول هذه الدفعة
                   </span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {INTRO_QUIZZES_SCHEDULE.map((item) => (
-                    <div
-                      key={item.day}
-                      className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-2"
-                    >
-                      <span className="text-xs font-bold text-[#082E23]">{item.day}</span>
-                      <span className="text-xs font-semibold text-[#9E6B0D]">{item.subject}</span>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="bg-[#FFFDF8] border border-[#C89020]/50 rounded-lg p-3.5 space-y-1.5">
-                  <div className="flex items-center gap-2 text-xs font-bold text-[#9E6B0D]">
-                    <Bell className="w-4 h-4 shrink-0" />
-                    <span>{ACADEMY_INFO.combinedExamTitle}:</span>
-                  </div>
-                  <p className="text-xs text-[#082E23] leading-relaxed">
-                    {ACADEMY_INFO.combinedExamNote}
+                {weeklySchedule.quizSchedule.length === 0 ? (
+                  <p className="text-xs text-slate-500 bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-4 text-center">
+                    لا توجد اختبارات مجدولة لهذه الدفعة حالياً.
                   </p>
-                </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {weeklySchedule.quizSchedule.map((item) => (
+                      <div
+                        key={`${item.day}-${item.label}`}
+                        className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <p className="text-xs font-bold text-[#082E23]">{item.day}</p>
+                          {item.time && (
+                            <p className="text-[11px] text-slate-500 tabular-nums">{item.time}</p>
+                          )}
+                        </div>
+                        <span className="text-xs font-semibold text-[#9E6B0D] text-left">
+                          {item.label}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm font-bold text-[#0F5A45]">{ACADEMY_INFO.openingPhrase}</p>
                   <span className="text-xs font-medium text-[#9E6B0D]">
-                    {ACADEMY_INFO.lecturesBroadcastNote}
+                    مواعيد المحاضرات حسب جدول هذه الدفعة
                   </span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {INTRO_LECTURES_SCHEDULE.map((item) => (
-                    <div
-                      key={item.day}
-                      className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-4 py-2.5 flex items-center justify-between gap-2"
-                    >
-                      <span className="text-xs font-bold text-[#082E23]">{item.day}</span>
-                      <span className="text-xs font-semibold text-[#0F5A45]">{item.subject}</span>
-                    </div>
-                  ))}
-                </div>
+                {weeklySchedule.lectureSchedule.length === 0 ? (
+                  <p className="text-xs text-slate-500 bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-4 text-center">
+                    لا توجد محاضرات مجدولة لهذه الدفعة حالياً.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {weeklySchedule.lectureSchedule.map((item) => (
+                      <div
+                        key={`${item.day}-${item.label}`}
+                        className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-4 py-2.5 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <p className="text-xs font-bold text-[#082E23]">{item.day}</p>
+                          {item.time && (
+                            <p className="text-[11px] text-slate-500 tabular-nums">{item.time}</p>
+                          )}
+                        </div>
+                        <span className="text-xs font-semibold text-[#0F5A45] text-left">
+                          {item.label}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 

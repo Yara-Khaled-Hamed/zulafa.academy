@@ -53,6 +53,7 @@ export interface Cohort {
   name: string;
   description: string;
   termLabel: string;
+  levels?: string[];
   isActive: boolean;
   requiresCode: boolean;
   accessCodeHash: string;
@@ -94,6 +95,7 @@ export interface PreEnrolledStudent {
 export interface Lecture {
   id: string;
   cohortId: string;
+  levelName?: string;
   title: string;
   subject: SubjectName;
   lecturerName: string;
@@ -151,6 +153,19 @@ export interface QuizSubmission {
   totalQuestions: number;
   submittedAt?: Timestamp;
 }
+
+export interface LevelScheduleSlot {
+  day: string;
+  label: string;
+  time?: string;
+}
+
+export interface LevelWeeklySchedule {
+  lectureItems: LevelScheduleSlot[];
+  quizItems: LevelScheduleSlot[];
+}
+
+export type CohortLevelSchedulesMap = Record<string, LevelWeeklySchedule>;
 
 export const FIELD_LIMITS = {
   idPattern: /^[a-zA-Z0-9_-]+$/,

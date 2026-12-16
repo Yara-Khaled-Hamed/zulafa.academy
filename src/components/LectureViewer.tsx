@@ -93,19 +93,14 @@ export function LectureViewer({
   const [savingMaterialUrl, setSavingMaterialUrl] = useState<string | null>(null);
   const [savingAllMaterials, setSavingAllMaterials] = useState(false);
   const [materialError, setMaterialError] = useState('');
-  const [autoCompletedNotice, setAutoCompletedNotice] = useState(false);
 
   const handleAutoCompletedByMedia = useCallback(() => {
-    if (!isCompleted) {
-      setAutoCompletedNotice(true);
-    }
     onToggleCompleted(lecture.id, true);
-  }, [isCompleted, lecture.id, onToggleCompleted]);
+  }, [lecture.id, onToggleCompleted]);
 
   useEffect(() => {
     videoCompletedFiredRef.current = false;
     setMaterialError('');
-    setAutoCompletedNotice(false);
   }, [lecture.id]);
 
   // Sync PDF modal with browser/PWA History API so mobile Back closes the PDF instead of leaving the lecture
@@ -467,7 +462,6 @@ export function LectureViewer({
               <button
                 type="button"
                 onClick={() => {
-                  setAutoCompletedNotice(false);
                   onToggleCompleted(lecture.id, !isCompleted);
                 }}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer shrink-0 ${
@@ -480,13 +474,6 @@ export function LectureViewer({
                 <span>{isCompleted ? 'مكتملة ✓' : 'تمييز كمكتملة'}</span>
               </button>
             </div>
-
-            {autoCompletedNotice && isCompleted && (
-              <div className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#0F5A45]/10 border border-[#0F5A45]/25 text-xs font-medium text-[#0F5A45]">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>تم تمييز المحاضرة كمكتملة تلقائياً بعد إتمام التسجيل.</span>
-              </div>
-            )}
 
             {/* Video / Media Stage */}
             {(hasVideo || !hasAudio) && (
@@ -820,7 +807,7 @@ export function LectureViewer({
                   <div className="space-y-1">
                     <h3 className="text-sm font-semibold text-[#082E23]">{linkedQuiz.title}</h3>
                     <p className="text-xs text-slate-500 tabular-nums">
-                      {linkedQuiz.questions.length} أسئلة · {linkedQuiz.durationMinutes} دقيقة · النجاح من {linkedQuiz.passingScore}%
+                      {linkedQuiz.questions.length} أسئلة · {linkedQuiz.durationMinutes} دقيقة
                     </p>
                   </div>
 

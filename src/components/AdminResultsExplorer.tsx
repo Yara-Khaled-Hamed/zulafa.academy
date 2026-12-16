@@ -2,12 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
-  Award,
   BarChart3,
   BookOpen,
   CalendarClock,
   CheckCircle2,
-  ClipboardCheck,
   Copy,
   Download,
   FileSpreadsheet,
@@ -17,9 +15,9 @@ import {
   Search,
   Trophy,
   UserX,
-  Users,
   X,
 } from 'lucide-react';
+import { getCohortLevels, resolveLectureLevel } from '../lib/academyService';
 import { formatArabicDateShort } from '../lib/scheduleUtils';
 import {
   SUBJECT_OPTIONS,
@@ -69,6 +67,9 @@ export function AdminResultsExplorer({
   unifiedStudents,
 }: AdminResultsExplorerProps) {
   const [selectedCohortId, setSelectedCohortId] = useState<string>(cohorts[0]?.id || '');
+  const [selectedLevelFilter, setSelectedLevelFilter] = useState<string>(
+    cohorts[0]?.termLabel || 'all'
+  );
   const [viewMode, setViewMode] = useState<ResultsViewMode>('subjects');
   const [selectedSubject, setSelectedSubject] = useState<string | null>(null);
   const [selectedQuizId, setSelectedQuizId] = useState<string | null>(null);
@@ -92,6 +93,7 @@ export function AdminResultsExplorer({
     if (cohorts.length === 0) return;
     if (!selectedCohortId || !cohorts.some((c) => c.id === selectedCohortId)) {
       setSelectedCohortId(cohorts[0].id);
+      setSelectedLevelFilter(cohorts[0].termLabel || 'all');
       setSelectedSubject(null);
       setSelectedQuizId(null);
       setShowQuizNonSubmitters(false);
@@ -109,6 +111,18 @@ export function AdminResultsExplorer({
     [cohorts, selectedCohortId]
   );
 
+  const selectedCohortLevels = useMemo(
+    () => getCohortLevels(selectedCohort),
+    [selectedCohort]
+  );
+
+  const effectiveLevelFilter =
+    selectedCohortLevels.length <= 1
+      ? 'all'
+      : selectedLevelFilter === 'all' || selectedCohortLevels.includes(selectedLevelFilter)
+      ? selectedLevelFilter
+      : selectedCohort?.termLabel || 'all';
+
   const lectureById = useMemo(() => {
     const map = new Map<string, Lecture>();
     lectures.forEach((l) => map.set(l.id, l));
@@ -124,13 +138,28 @@ export function AdminResultsExplorer({
   );
 
   const cohortLectures = useMemo(
-    () => lectures.filter((l) => l.cohortId === selectedCohortId),
-    [lectures, selectedCohortId]
+    () =>
+      lectures.filter((l) => {
+        if (l.cohortId !== selectedCohortId) return false;
+        if (effectiveLevelFilter !== 'all') {
+          return resolveLectureLevel(l, selectedCohort) === effectiveLevelFilter;
+        }
+        return true;
+      }),
+    [lectures, selectedCohortId, effectiveLevelFilter, selectedCohort]
   );
 
   const cohortQuizzes = useMemo(
-    () => quizzes.filter((q) => q.cohortId === selectedCohortId),
-    [quizzes, selectedCohortId]
+    () =>
+      quizzes.filter((q) => {
+        if (q.cohortId !== selectedCohortId) return false;
+        if (effectiveLevelFilter !== 'all') {
+          const linkedLec = lectureById.get(q.lectureId);
+          return resolveLectureLevel(linkedLec, selectedCohort) === effectiveLevelFilter;
+        }
+        return true;
+      }),
+    [quizzes, selectedCohortId, effectiveLevelFilter, lectureById, selectedCohort]
   );
 
   const submissionsByQuizId = useMemo(() => {
@@ -179,14 +208,6 @@ export function AdminResultsExplorer({
                 subjectSubmissions.length
             )
           : 0;
-      const passedCount = subjectSubmissions.filter((s) => {
-        const q = subjectQuizzes.find((item) => item.id === s.quizId);
-        return s.score >= (q?.passingScore ?? 60);
-      }).length;
-      const passRate =
-        subjectSubmissions.length > 0
-          ? Math.round((passedCount / subjectSubmissions.length) * 100)
-          : 0;
       const highestSub =
         subjectSubmissions.length > 0
           ? [...subjectSubmissions].sort((a, b) => b.score - a.score)[0]
@@ -199,8 +220,6 @@ export function AdminResultsExplorer({
         expectedSubmissions,
         participationRate,
         avgScore,
-        passedCount,
-        passRate,
         highestScore: highestSub?.score ?? 0,
         highestStudentName: highestSub?.studentName || '',
       };
@@ -277,34 +296,6 @@ export function AdminResultsExplorer({
     const submittedRows = allRows.filter((r) => r.submission !== null);
     const notSubmittedRows = allRows.filter((r) => r.submission === null);
 
-    const scores = submittedRows.map((r) => r.submission!.score);
-    const avgScore =
-      scores.length > 0 ? Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length) : 0;
-    const highestRow =
-      submittedRows.length > 0
-        ? [...submittedRows].sort((a, b) => b.submission!.score - a.submission!.score)[0]
-        : null;
-    const highestScore = highestRow?.submission?.score ?? 0;
-    const passedCount = submittedRows.filter(
-      (r) => r.submission!.score >= selectedQuiz.passingScore
-    ).length;
-    const passRate =
-      submittedRows.length > 0 ? Math.round((passedCount / submittedRows.length) * 100) : 0;
-    const participationRate =
-      allRows.length > 0 ? Math.round((submittedRows.length / allRows.length) * 100) : 0;
-
-    const tiers = {
-      excellent: submittedRows.filter((r) => r.submission!.score >= 90).length,
-      veryGood: submittedRows.filter(
-        (r) => r.submission!.score >= 75 && r.submission!.score < 90
-      ).length,
-      pass: submittedRows.filter(
-        (r) => r.submission!.score >= 60 && r.submission!.score < 75
-      ).length,
-      below60: submittedRows.filter((r) => r.submission!.score < 60).length,
-      notSubmitted: notSubmittedRows.length,
-    };
-
     const top85Count = submittedRows.filter((r) => r.submission!.score >= 85).length;
 
     const queryText = studentSearch.trim().toLowerCase();
@@ -370,13 +361,6 @@ export function AdminResultsExplorer({
       submittedCount: submittedRows.length,
       notSubmittedCount: notSubmittedRows.length,
       top85Count,
-      avgScore,
-      highestScore,
-      highestStudentName: highestRow?.fullName || '',
-      passedCount,
-      passRate,
-      participationRate,
-      tiers,
     };
   }, [
     selectedQuiz,
@@ -729,14 +713,6 @@ export function AdminResultsExplorer({
 
       const excelRows = rows.map((r, idx) => {
         const sub = r.submission;
-        const evalLabel = !sub
-          ? 'لم يختبر'
-          : sub.score >= 90
-          ? 'ممتاز'
-          : sub.score >= quiz.passingScore
-          ? 'ناجح'
-          : 'يحتاج مراجعة';
-
         return {
           م: idx + 1,
           'اسم الطالب': r.fullName,
@@ -746,7 +722,6 @@ export function AdminResultsExplorer({
           الحالة: sub ? 'تم التسليم' : 'لم يختبر بعد',
           'الإجابات الصحيحة': sub ? `${sub.correctCount} / ${sub.totalQuestions}` : '—',
           'الدرجة (%)': sub ? sub.score : '—',
-          التقييم: evalLabel,
         };
       });
 
@@ -761,7 +736,6 @@ export function AdminResultsExplorer({
         { wch: 16 },
         { wch: 18 },
         { wch: 14 },
-        { wch: 16 },
       ];
 
       const workbook = XLSX.utils.book_new();
@@ -972,30 +946,63 @@ export function AdminResultsExplorer({
           )}
 
           {cohorts.length > 0 && (
-            <div className="flex items-center gap-2">
-              <label htmlFor="results-cohort-select" className="text-xs font-medium text-slate-600">
-                الدفعة:
-              </label>
-              <select
-                id="results-cohort-select"
-                value={selectedCohortId}
-                onChange={(e) => {
-                  setSelectedCohortId(e.target.value);
-                  setSelectedSubject(null);
-                  setSelectedQuizId(null);
-                  setShowQuizNonSubmitters(false);
-                  setStudentSearch('');
-                  setGradeFilter('all');
-                  setLeaderboardSubject('all');
-                }}
-                className="px-3.5 py-2 border border-[#DDD2B5] rounded-lg bg-[#FFFDF8] text-xs font-medium text-[#082E23]"
-              >
-                {cohorts.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-2">
+                <label htmlFor="results-cohort-select" className="text-xs font-medium text-slate-600">
+                  الدفعة:
+                </label>
+                <select
+                  id="results-cohort-select"
+                  value={selectedCohortId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    const nextCohort = cohorts.find((c) => c.id === nextId);
+                    setSelectedCohortId(nextId);
+                    setSelectedLevelFilter(nextCohort?.termLabel || 'all');
+                    setSelectedSubject(null);
+                    setSelectedQuizId(null);
+                    setShowQuizNonSubmitters(false);
+                    setStudentSearch('');
+                    setGradeFilter('all');
+                    setLeaderboardSubject('all');
+                  }}
+                  className="px-3.5 py-2 border border-[#DDD2B5] rounded-lg bg-[#FFFDF8] text-xs font-medium text-[#082E23]"
+                >
+                  {cohorts.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {selectedCohortLevels.length > 1 && (
+                <div className="flex items-center gap-2">
+                  <label htmlFor="results-level-select" className="text-xs font-medium text-slate-600">
+                    المستوى:
+                  </label>
+                  <select
+                    id="results-level-select"
+                    value={effectiveLevelFilter}
+                    onChange={(e) => {
+                      setSelectedLevelFilter(e.target.value);
+                      setSelectedSubject(null);
+                      setSelectedQuizId(null);
+                      setShowQuizNonSubmitters(false);
+                      setLeaderboardSubject('all');
+                    }}
+                    className="px-3 py-2 border border-[#DDD2B5] rounded-lg bg-[#FFFDF8] text-xs font-medium text-[#082E23]"
+                  >
+                    <option value="all">جميع المستويات</option>
+                    {selectedCohortLevels.map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {lvl}
+                        {lvl === selectedCohort?.termLabel ? ' (الحالي)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1068,8 +1075,8 @@ export function AdminResultsExplorer({
             </div>
           </div>
 
-          {/* Non-Submitters Details & Phone Numbers Panel (inside this specific exam only) */}
-          {showQuizNonSubmitters && (
+          {showQuizNonSubmitters ? (
+            /* Non-Submitters Details & Phone Numbers Panel ONLY */
             <div className="bg-[#FBF9F4] border border-[#C89020]/50 rounded-xl p-5 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#E8DFC8] pb-3.5">
                 <div className="space-y-0.5">
@@ -1098,10 +1105,10 @@ export function AdminResultsExplorer({
                   <button
                     type="button"
                     onClick={() => setShowQuizNonSubmitters(false)}
-                    className="p-1.5 text-slate-500 hover:text-[#082E23] cursor-pointer"
-                    aria-label="إغلاق قائمة غير المسلّمين"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#DDD2B5] bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] cursor-pointer"
                   >
-                    <X className="w-4 h-4" />
+                    <X className="w-3.5 h-3.5" />
+                    <span>عرض الدرجات</span>
                   </button>
                 </div>
               </div>
@@ -1174,284 +1181,139 @@ export function AdminResultsExplorer({
                 )}
               </div>
             </div>
-          )}
+          ) : (
+            <>
+              {/* Clean Single-Row Filter, Sort & Search */}
+              <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                  <div className="sm:col-span-5 relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={studentSearch}
+                      onChange={(e) => setStudentSearch(e.target.value)}
+                      placeholder="بحث بالاسم أو الهاتف أو البريد..."
+                      className="w-full pr-8 pl-7 py-2 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                    />
+                    {studentSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setStudentSearch('')}
+                        aria-label="مسح البحث"
+                        className="absolute left-2.5 top-2.5 text-slate-400 hover:text-[#082E23] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
 
-          {/* Quick Grades Dashboard */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>إجمالي المسجلين</span>
-                <Users className="w-4 h-4 text-[#0F5A45]" />
-              </div>
-              <p className="text-2xl font-bold text-[#082E23] tabular-nums">
-                {selectedQuizData.allRows.length}
-              </p>
-              <p className="text-[11px] text-slate-500 tabular-nums">
-                اختبر {selectedQuizData.submittedCount} · لم يختبر{' '}
-                {selectedQuizData.notSubmittedCount}
-              </p>
-            </div>
-
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>نسبة المشاركة</span>
-                <ClipboardCheck className="w-4 h-4 text-[#0F5A45]" />
-              </div>
-              <p className="text-2xl font-bold text-[#0F5A45] tabular-nums">
-                {selectedQuizData.participationRate}%
-              </p>
-              <p className="text-[11px] text-slate-500">من طلبة الدفعة</p>
-            </div>
-
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>متوسط الدرجات</span>
-                <BarChart3 className="w-4 h-4 text-[#C89020]" />
-              </div>
-              <p className="text-2xl font-bold text-[#082E23] tabular-nums">
-                {selectedQuizData.submittedCount > 0 ? `${selectedQuizData.avgScore}%` : '—'}
-              </p>
-              <p className="text-[11px] text-slate-500">درجة النجاح: {selectedQuiz.passingScore}%</p>
-            </div>
-
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>أعلى درجة</span>
-                <Trophy className="w-4 h-4 text-[#C89020]" />
-              </div>
-              <p className="text-2xl font-bold text-[#9E6B0D] tabular-nums">
-                {selectedQuizData.submittedCount > 0 ? `${selectedQuizData.highestScore}%` : '—'}
-              </p>
-              <p className="text-[11px] text-slate-600 truncate">
-                {selectedQuizData.highestStudentName || 'لا توجد تسليمات بعد'}
-              </p>
-            </div>
-
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>نسبة النجاح</span>
-                <Award className="w-4 h-4 text-[#0F5A45]" />
-              </div>
-              <p className="text-2xl font-bold text-[#0F5A45] tabular-nums">
-                {selectedQuizData.submittedCount > 0 ? `${selectedQuizData.passRate}%` : '—'}
-              </p>
-              <p className="text-[11px] text-slate-500 tabular-nums">
-                ناجح: {selectedQuizData.passedCount} من {selectedQuizData.submittedCount}
-              </p>
-            </div>
-          </div>
-
-          {/* Quick Grade Distribution Bar */}
-          {selectedQuizData.allRows.length > 0 && (
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-3">
-              <p className="text-xs font-bold text-[#082E23]">توزيع مستويات الدرجات</p>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
-                {[
-                  {
-                    label: 'ممتاز (٩٠%+)',
-                    count: selectedQuizData.tiers.excellent,
-                    color: 'bg-[#0F5A45]',
-                  },
-                  {
-                    label: 'جيد جداً (٧٥–٨٩%)',
-                    count: selectedQuizData.tiers.veryGood,
-                    color: 'bg-[#2E856E]',
-                  },
-                  {
-                    label: 'مقبول (٦٠–٧٤%)',
-                    count: selectedQuizData.tiers.pass,
-                    color: 'bg-[#C89020]',
-                  },
-                  {
-                    label: 'أقل من ٦٠%',
-                    count: selectedQuizData.tiers.below60,
-                    color: 'bg-red-600',
-                  },
-                  {
-                    label: 'لم يختبر بعد',
-                    count: selectedQuizData.tiers.notSubmitted,
-                    color: 'bg-slate-400',
-                  },
-                ].map((tier) => {
-                  const pct = Math.round(
-                    (tier.count / Math.max(1, selectedQuizData.allRows.length)) * 100
-                  );
-                  return (
-                    <div
-                      key={tier.label}
-                      className="bg-white border border-[#E8DFC8] rounded-lg p-3 space-y-1.5"
+                  <div className="sm:col-span-4">
+                    <select
+                      aria-label="تصفية الطلبة"
+                      value={gradeFilter}
+                      onChange={(e) => setGradeFilter(e.target.value as QuizGradeFilter)}
+                      className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg bg-white text-xs font-medium text-[#082E23]"
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-[11px] text-slate-600">{tier.label}</span>
-                        <span className="font-bold text-[#082E23] tabular-nums">{tier.count}</span>
-                      </div>
-                      <div className="h-1.5 bg-[#EFE8D5] rounded-sm overflow-hidden">
-                        <div className={`h-full ${tier.color}`} style={{ width: `${pct}%` }} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+                      <option value="all">فلتر: الكل ({selectedQuizData.allRows.length})</option>
+                      <option value="submitted">
+                        الذين اختبروا ({selectedQuizData.submittedCount})
+                      </option>
+                      <option value="not_submitted">
+                        لم يختبروا ({selectedQuizData.notSubmittedCount})
+                      </option>
+                      <option value="top_85">
+                        أعلى الدرجات ٨٥%+ ({selectedQuizData.top85Count})
+                      </option>
+                      <option value="top_10">
+                        أعلى ١٠ طلاب ({Math.min(10, selectedQuizData.submittedCount)})
+                      </option>
+                    </select>
+                  </div>
 
-          {/* Filters, Top Grades Filter, Sorting, & Search */}
-          <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#082E23] ml-1">
-                  <Filter className="w-3.5 h-3.5 text-[#C89020]" />
-                  <span>فلتر:</span>
-                </span>
-                {(
-                  [
-                    { id: 'all', label: `الكل (${selectedQuizData.allRows.length})` },
-                    {
-                      id: 'top_85',
-                      label: `أعلى الدرجات ٨٥%+ (${selectedQuizData.top85Count})`,
-                    },
-                    {
-                      id: 'top_10',
-                      label: `أعلى ١٠ طلاب (${Math.min(10, selectedQuizData.submittedCount)})`,
-                    },
-                    {
-                      id: 'submitted',
-                      label: `الذين اختبروا (${selectedQuizData.submittedCount})`,
-                    },
-                    {
-                      id: 'not_submitted',
-                      label: `لم يختبروا (${selectedQuizData.notSubmittedCount})`,
-                    },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setGradeFilter(item.id)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
-                      gradeFilter === item.id
-                        ? 'bg-[#0F5A45] border-[#0F5A45] text-white'
-                        : 'bg-white border-[#DDD2B5] text-[#082E23] hover:bg-[#F5EFE0]'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {gradeFilter !== 'top_10' && (
-                  <select
-                    aria-label="ترتيب الدرجات"
-                    value={gradeSort}
-                    onChange={(e) => setGradeSort(e.target.value as QuizGradeSort)}
-                    className="px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
-                  >
-                    <option value="score_desc">ترتيب: الأعلى درجة أولاً</option>
-                    <option value="score_asc">ترتيب: الأقل درجة أولاً</option>
-                    <option value="name_asc">ترتيب: حسب الاسم</option>
-                  </select>
-                )}
-
-                <div className="relative min-w-[200px]">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={studentSearch}
-                    onChange={(e) => setStudentSearch(e.target.value)}
-                    placeholder="بحث بالاسم أو الهاتف أو البريد..."
-                    className="w-full pr-8 pl-7 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
-                  />
-                  {studentSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setStudentSearch('')}
-                      className="absolute left-2 top-2 text-slate-400 hover:text-[#082E23] cursor-pointer"
+                  <div className="sm:col-span-3">
+                    <select
+                      aria-label="ترتيب الدرجات"
+                      disabled={gradeFilter === 'top_10'}
+                      value={gradeSort}
+                      onChange={(e) => setGradeSort(e.target.value as QuizGradeSort)}
+                      className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23] disabled:opacity-60"
                     >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                      <option value="score_desc">ترتيب: الأعلى درجة</option>
+                      <option value="score_asc">ترتيب: الأقل درجة</option>
+                      <option value="name_asc">ترتيب: حسب الاسم</option>
+                    </select>
+                  </div>
                 </div>
               </div>
-            </div>
-          </div>
 
-          {/* All Registered Students & Their Quiz Results Table */}
-          <div className="border border-[#E8DFC8] rounded-xl overflow-x-auto">
-            {selectedQuizData.filtered.length === 0 ? (
-              <p className="p-8 text-center text-sm text-slate-500">
-                لا يوجد طلبة مطابقون للفلتر المختار حالياً.
-              </p>
-            ) : (
-              <table className="w-full text-right text-sm">
-                <thead className="bg-[#FBF9F4] border-b border-[#E8DFC8] text-xs text-slate-600">
-                  <tr>
-                    <th className="py-3 px-4 font-semibold">#</th>
-                    <th className="py-3 px-4 font-semibold">اسم الطالب</th>
-                    <th className="py-3 px-4 font-semibold">رقم الهاتف</th>
-                    <th className="py-3 px-4 font-semibold">البريد الإلكتروني</th>
-                    <th className="py-3 px-4 font-semibold">حالة الاختبار</th>
-                    <th className="py-3 px-4 font-semibold">الإجابات الصحيحة</th>
-                    <th className="py-3 px-4 font-semibold">الدرجة</th>
-                    <th className="py-3 px-4 font-semibold">التقييم</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EFE8D5]">
-                  {selectedQuizData.filtered.map((row, idx) => {
-                    const sub = row.submission;
-                    const passed = sub ? sub.score >= selectedQuiz.passingScore : false;
-                    return (
-                      <tr key={row.key} className="hover:bg-[#FBF9F4]/60">
-                        <td className="py-3.5 px-4 text-xs text-slate-500 tabular-nums">
-                          {idx + 1}
-                        </td>
-                        <td className="py-3.5 px-4 font-medium text-[#082E23]">{row.fullName}</td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-slate-600 tabular-nums" dir="ltr">
-                          {row.phone || '—'}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-slate-600" dir="ltr">
-                          {row.email}
-                        </td>
-                        <td className="py-3.5 px-4 text-xs">
-                          {sub ? (
-                            <span className="inline-flex items-center gap-1 text-[#0F5A45] font-medium">
-                              <CheckCircle2 className="w-3.5 h-3.5 text-[#C89020]" />
-                              <span>تم التسليم</span>
-                            </span>
-                          ) : (
-                            <span className="text-slate-500">لم يختبر بعد</span>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 text-xs tabular-nums text-slate-700">
-                          {sub ? `${sub.correctCount} / ${sub.totalQuestions}` : '—'}
-                        </td>
-                        <td className="py-3.5 px-4 tabular-nums font-bold">
-                          {sub ? (
-                            <span className={passed ? 'text-[#0F5A45]' : 'text-red-700'}>
-                              {sub.score}%
-                            </span>
-                          ) : (
-                            <span className="text-slate-400 font-normal">—</span>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 text-xs font-medium">
-                          {!sub ? (
-                            <span className="text-slate-400">—</span>
-                          ) : sub.score >= 90 ? (
-                            <span className="text-[#0F5A45]">ممتاز</span>
-                          ) : passed ? (
-                            <span className="text-[#0F5A45]">ناجح</span>
-                          ) : (
-                            <span className="text-[#9E6B0D]">يحتاج مراجعة</span>
-                          )}
-                        </td>
+              {/* All Registered Students & Their Quiz Results Table */}
+              <div className="border border-[#E8DFC8] rounded-xl overflow-x-auto">
+                {selectedQuizData.filtered.length === 0 ? (
+                  <p className="p-8 text-center text-sm text-slate-500">
+                    لا يوجد طلبة مطابقون للفلتر المختار حالياً.
+                  </p>
+                ) : (
+                  <table className="w-full text-right text-sm">
+                    <thead className="bg-[#FBF9F4] border-b border-[#E8DFC8] text-xs text-slate-600">
+                      <tr>
+                        <th className="py-3 px-4 font-semibold">#</th>
+                        <th className="py-3 px-4 font-semibold">اسم الطالب</th>
+                        <th className="py-3 px-4 font-semibold">رقم الهاتف</th>
+                        <th className="py-3 px-4 font-semibold">البريد الإلكتروني</th>
+                        <th className="py-3 px-4 font-semibold">حالة الاختبار</th>
+                        <th className="py-3 px-4 font-semibold">الإجابات الصحيحة</th>
+                        <th className="py-3 px-4 font-semibold">الدرجة</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
+                    </thead>
+                    <tbody className="divide-y divide-[#EFE8D5]">
+                      {selectedQuizData.filtered.map((row, idx) => {
+                        const sub = row.submission;
+                        return (
+                          <tr key={row.key} className="hover:bg-[#FBF9F4]/60">
+                            <td className="py-3.5 px-4 text-xs text-slate-500 tabular-nums">
+                              {idx + 1}
+                            </td>
+                            <td className="py-3.5 px-4 font-medium text-[#082E23]">
+                              {row.fullName}
+                            </td>
+                            <td
+                              className="py-3.5 px-4 font-mono text-xs text-slate-600 tabular-nums"
+                              dir="ltr"
+                            >
+                              {row.phone || '—'}
+                            </td>
+                            <td className="py-3.5 px-4 font-mono text-xs text-slate-600" dir="ltr">
+                              {row.email}
+                            </td>
+                            <td className="py-3.5 px-4 text-xs">
+                              {sub ? (
+                                <span className="inline-flex items-center gap-1 text-[#0F5A45] font-medium">
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-[#C89020]" />
+                                  <span>تم التسليم</span>
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">لم يختبر بعد</span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4 text-xs tabular-nums text-slate-700">
+                              {sub ? `${sub.correctCount} / ${sub.totalQuestions}` : '—'}
+                            </td>
+                            <td className="py-3.5 px-4 tabular-nums font-bold">
+                              {sub ? (
+                                <span className="text-[#0F5A45]">{sub.score}%</span>
+                              ) : (
+                                <span className="text-slate-400 font-normal">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </>
+          )}
         </div>
       ) : selectedSubject && selectedSubjectSummary ? (
         /* LEVEL 2: SUBJECT QUICK DASHBOARD + CLICKABLE QUIZ CARDS (NO BULKY BUTTON) */
@@ -1484,81 +1346,6 @@ export function AdminResultsExplorer({
             </button>
           </div>
 
-          {/* Subject-Level Quick Dashboard */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>طلبة الدفعة</span>
-                <Users className="w-4 h-4 text-[#0F5A45]" />
-              </div>
-              <p className="text-2xl font-bold text-[#082E23] tabular-nums">
-                {cohortStudents.length}
-              </p>
-              <p className="text-[11px] text-slate-500 tabular-nums">
-                اختبارات المادة: {selectedSubjectSummary.quizzes.length}
-              </p>
-            </div>
-
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>عدد التسليمات</span>
-                <ClipboardCheck className="w-4 h-4 text-[#0F5A45]" />
-              </div>
-              <p className="text-2xl font-bold text-[#082E23] tabular-nums">
-                {selectedSubjectSummary.submissionsCount}
-              </p>
-              <p className="text-[11px] text-slate-500 tabular-nums">
-                من أصل {selectedSubjectSummary.expectedSubmissions} تسليم متوقع
-              </p>
-            </div>
-
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>نسبة التسليم (المشاركة)</span>
-                <BarChart3 className="w-4 h-4 text-[#C89020]" />
-              </div>
-              <p className="text-2xl font-bold text-[#0F5A45] tabular-nums">
-                {selectedSubjectSummary.expectedSubmissions > 0
-                  ? `${selectedSubjectSummary.participationRate}%`
-                  : '—'}
-              </p>
-              <p className="text-[11px] text-slate-500">إجمالي مشاركة الطلبة بالمادة</p>
-            </div>
-
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>متوسط الدرجات</span>
-                <Trophy className="w-4 h-4 text-[#C89020]" />
-              </div>
-              <p className="text-2xl font-bold text-[#9E6B0D] tabular-nums">
-                {selectedSubjectSummary.submissionsCount > 0
-                  ? `${selectedSubjectSummary.avgScore}%`
-                  : '—'}
-              </p>
-              <p className="text-[11px] text-slate-600 truncate">
-                {selectedSubjectSummary.submissionsCount > 0
-                  ? `أعلى درجة: ${selectedSubjectSummary.highestScore}%`
-                  : 'لا توجد تسليمات بعد'}
-              </p>
-            </div>
-
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>نسبة النجاح</span>
-                <Award className="w-4 h-4 text-[#0F5A45]" />
-              </div>
-              <p className="text-2xl font-bold text-[#0F5A45] tabular-nums">
-                {selectedSubjectSummary.submissionsCount > 0
-                  ? `${selectedSubjectSummary.passRate}%`
-                  : '—'}
-              </p>
-              <p className="text-[11px] text-slate-500 tabular-nums">
-                ناجح: {selectedSubjectSummary.passedCount} من{' '}
-                {selectedSubjectSummary.submissionsCount}
-              </p>
-            </div>
-          </div>
-
           {selectedSubjectSummary.quizzes.length === 0 ? (
             <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-10 text-center space-y-2">
               <CalendarClock className="w-8 h-8 text-[#C89020] mx-auto" />
@@ -1570,12 +1357,14 @@ export function AdminResultsExplorer({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {selectedSubjectSummary.quizzes.map((quiz) => {
                 const quizSubs = submissionsByQuizId.get(quiz.id) || [];
+                const participationRate =
+                  cohortStudents.length > 0
+                    ? Math.min(100, Math.round((quizSubs.length / cohortStudents.length) * 100))
+                    : 0;
                 const avg =
                   quizSubs.length > 0
                     ? Math.round(quizSubs.reduce((s, item) => s + item.score, 0) / quizSubs.length)
                     : 0;
-                const passed = quizSubs.filter((s) => s.score >= quiz.passingScore).length;
-                const passPct = quizSubs.length > 0 ? Math.round((passed / quizSubs.length) * 100) : 0;
 
                 return (
                   <div
@@ -1596,7 +1385,6 @@ export function AdminResultsExplorer({
                         <span>
                           {quiz.questions.length} أسئلة · {quiz.durationMinutes} دقيقة
                         </span>
-                        <span>النجاح من {quiz.passingScore}%</span>
                       </div>
                       <h3 className="text-base font-bold text-[#082E23] group-hover:text-[#0F5A45] transition-colors">
                         {quiz.title}
@@ -1617,15 +1405,15 @@ export function AdminResultsExplorer({
                           </p>
                         </div>
                         <div className="border-r border-[#E8DFC8]">
-                          <p className="text-[10px] text-slate-500">المتوسط</p>
+                          <p className="text-[10px] text-slate-500">نسبة المشاركة</p>
                           <p className="font-bold text-[#0F5A45]">
-                            {quizSubs.length > 0 ? `${avg}%` : '—'}
+                            {cohortStudents.length > 0 ? `${participationRate}%` : '—'}
                           </p>
                         </div>
                         <div className="border-r border-[#E8DFC8]">
-                          <p className="text-[10px] text-slate-500">نسبة النجاح</p>
+                          <p className="text-[10px] text-slate-500">المتوسط</p>
                           <p className="font-bold text-[#9E6B0D]">
-                            {quizSubs.length > 0 ? `${passPct}%` : '—'}
+                            {quizSubs.length > 0 ? `${avg}%` : '—'}
                           </p>
                         </div>
                       </div>
@@ -1863,34 +1651,6 @@ export function AdminResultsExplorer({
       ) : (
         /* LEVEL 1: SUBJECT CARDS FOR THE SELECTED COHORT */
         <div className="space-y-5">
-          {/* Quick Cohort Overview Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3.5">
-              <p className="text-slate-500">طلبة الدفعة</p>
-              <p className="text-xl font-bold text-[#082E23] tabular-nums mt-0.5">
-                {cohortStudents.length}
-              </p>
-            </div>
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3.5">
-              <p className="text-slate-500">المواد بالدفعة</p>
-              <p className="text-xl font-bold text-[#0F5A45] tabular-nums mt-0.5">
-                {subjectSummaries.length}
-              </p>
-            </div>
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3.5">
-              <p className="text-slate-500">اختبارات الدفعة</p>
-              <p className="text-xl font-bold text-[#082E23] tabular-nums mt-0.5">
-                {cohortQuizzes.length}
-              </p>
-            </div>
-            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3.5">
-              <p className="text-slate-500">إجمالي التسليمات</p>
-              <p className="text-xl font-bold text-[#9E6B0D] tabular-nums mt-0.5">
-                {subjectSummaries.reduce((sum, s) => sum + s.submissionsCount, 0)}
-              </p>
-            </div>
-          </div>
-
           {subjectSummaries.length === 0 ? (
             <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-10 text-center space-y-2">
               <BookOpen className="w-8 h-8 text-[#C89020] mx-auto" />
@@ -1933,12 +1693,6 @@ export function AdminResultsExplorer({
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 tabular-nums">
                       <span>الاختبارات: {item.quizzes.length}</span>
-                      {item.submissionsCount > 0 && (
-                        <>
-                          <span>·</span>
-                          <span>نسبة النجاح: {item.passRate}%</span>
-                        </>
-                      )}
                     </div>
                   </div>
 

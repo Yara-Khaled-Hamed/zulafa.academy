@@ -13,11 +13,13 @@ import {
   BarChart3,
   BookOpen,
   CalendarClock,
+  CheckCircle2,
   ClipboardCheck,
   Edit3,
   FileSpreadsheet,
   FileText,
   KeyRound,
+  Layers,
   Plus,
   RefreshCw,
   Search,
@@ -40,6 +42,8 @@ import {
   deleteStudentRecord,
   extractAdminDisplayInfo,
   flagStudentMustChangePassword,
+  getAllCachedLevelSchedules,
+  getCohortLevels,
   getFriendlyFirestoreErrorMessage,
   listAdminEmails,
   listAdminRecords,
@@ -50,18 +54,24 @@ import {
   listCohorts,
   listPreEnrolledStudents,
   removeAdminEmail,
+  renameCohortLevel,
   resetPreEnrolledStudentPassword,
+  resolveLectureLevel,
   saveAdminDisplayName,
   saveCohort,
+  saveCohortLevelSchedule,
   saveLecture,
   saveQuiz,
   updateAdminEmailInfo,
   updateAdminEmailPassword,
+  updateCohortLevels,
   updateStudentProfileAdmin,
   updateStudentStatus,
 } from '../lib/academyService';
 import { parseQuizFromWordFile } from '../lib/wordQuizParser';
 import {
+  ARABIC_WEEKDAYS,
+  buildCohortWeeklySchedule,
   formatArabicDateShort,
   fromLocalDateTimeInput,
   normalizeExternalUrl,
@@ -74,8 +84,10 @@ import {
   type AdminEmailEntry,
   type AdminRecord,
   type Cohort,
+  type CohortLevelSchedulesMap,
   type Lecture,
   type LectureMaterial,
+  type LevelScheduleSlot,
   type MaterialType,
   type PreEnrolledStudent,
   type Quiz,
@@ -86,7 +98,7 @@ import {
 } from '../types/academy';
 
 interface AdminConsoleProps {
-  onDataChanged: (scope?: 'cohorts' | 'lectures' | 'quizzes' | 'admins') => void;
+  onDataChanged: (scope?: 'cohorts' | 'lectures' | 'quizzes' | 'admins' | 'schedules') => void;
 }
 
 type AdminTab = 'cohorts' | 'lectures' | 'quizzes' | 'students' | 'results' | 'admins';
@@ -151,27 +163,45 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
   // Lectures & Quizzes Filter State
   const [lecFilterCohortId, setLecFilterCohortId] = useState<string>('all');
+  const [lecFilterLevel, setLecFilterLevel] = useState<string>('all');
   const [lecFilterSubject, setLecFilterSubject] = useState<string>('all');
   const [lecFilterDate, setLecFilterDate] = useState<string>('');
   const [lecFilterSearch, setLecFilterSearch] = useState<string>('');
 
   const [quizFilterCohortId, setQuizFilterCohortId] = useState<string>('all');
+  const [quizFilterLevel, setQuizFilterLevel] = useState<string>('all');
   const [quizFilterSubject, setQuizFilterSubject] = useState<string>('all');
   const [quizFilterDate, setQuizFilterDate] = useState<string>('');
   const [quizFilterSearch, setQuizFilterSearch] = useState<string>('');
 
-  // Cohort Form State
+  // Cohort Form & Per-Cohort Multi-Level State
   const [editingCohortId, setEditingCohortId] = useState<string | undefined>();
   const [cohortName, setCohortName] = useState('');
   const [cohortDesc, setCohortDesc] = useState('');
-  const [cohortTerm, setCohortTerm] = useState('العام الدراسي ١٤٤٨ هـ');
+  const [cohortTerm, setCohortTerm] = useState('المستوى التمهيدي — ١٤٤٨ هـ');
   const [cohortActive, setCohortActive] = useState(true);
   const [cohortRequiresCode, setCohortRequiresCode] = useState(false);
   const [cohortCodePlain, setCohortCodePlain] = useState('');
+  const [newLevelDrafts, setNewLevelDrafts] = useState<Record<string, string>>({});
+  const [confirmDeleteLevelKey, setConfirmDeleteLevelKey] = useState<string | null>(null);
+  const [renamingLevelKey, setRenamingLevelKey] = useState<string | null>(null);
+  const [renameLevelInput, setRenameLevelInput] = useState('');
+
+  // Per-Level Weekly Schedule Editor State
+  const [levelSchedulesMap, setLevelSchedulesMap] = useState<Record<string, CohortLevelSchedulesMap>>({});
+  const [editingScheduleTarget, setEditingScheduleTarget] = useState<{
+    cohort: Cohort;
+    levelName: string;
+  } | null>(null);
+  const [scheduleLectureDraft, setScheduleLectureDraft] = useState<LevelScheduleSlot[]>([]);
+  const [scheduleQuizDraft, setScheduleQuizDraft] = useState<LevelScheduleSlot[]>([]);
+  const [schedulePreviewAutoFilled, setSchedulePreviewAutoFilled] = useState(false);
+  const [scheduleSaving, setScheduleSaving] = useState(false);
 
   // Lecture Form State
   const [editingLectureId, setEditingLectureId] = useState<string | undefined>();
   const [lecCohortId, setLecCohortId] = useState('');
+  const [lecLevelName, setLecLevelName] = useState('');
   const [lecTitle, setLecTitle] = useState('');
   const [lecSubject, setLecSubject] = useState<SubjectName>('العقيدة');
   const [lecLecturer, setLecLecturer] = useState('');
@@ -190,6 +220,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   // Quiz Form State
   const [editingQuizId, setEditingQuizId] = useState<string | undefined>();
   const [quizCohortId, setQuizCohortId] = useState('');
+  const [quizFormLevel, setQuizFormLevel] = useState('');
   const [quizFormSubject, setQuizFormSubject] = useState<string>('all');
   const [quizLectureId, setQuizLectureId] = useState('');
   const [quizInstructions, setQuizInstructions] = useState(
@@ -202,7 +233,6 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     toLocalDateTimeInput(new Date(Date.now() + 2 * 86_400_000).toISOString())
   );
   const [quizDuration, setQuizDuration] = useState(20);
-  const [quizPassing, setQuizPassing] = useState(60);
   const [quizPublished, setQuizPublished] = useState(true);
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([
     { prompt: '', options: ['', '', '', ''], correctIndex: 0 },
@@ -223,6 +253,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const refreshLectures = async () => {
     const lList = await listAllLectures(true);
     setLectures(lList);
+    setLevelSchedulesMap(getAllCachedLevelSchedules());
+    return lList;
   };
 
   const refreshQuizzes = async () => {
@@ -290,15 +322,45 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       ]);
       setCohorts(cList);
       setLectures(lList);
+      setLevelSchedulesMap(getAllCachedLevelSchedules());
       setQuizzes(qList);
       setAdminEmails(adminList);
       setAdminRecords(adminRecs);
-      if (!lecCohortId && cList[0]) setLecCohortId(cList[0].id);
-      if (!quizCohortId && cList[0]) setQuizCohortId(cList[0].id);
+      if (!lecCohortId && cList[0]) {
+        setLecCohortId(cList[0].id);
+        setLecLevelName(cList[0].termLabel);
+      }
+      if (!quizCohortId && cList[0]) {
+        setQuizCohortId(cList[0].id);
+        setQuizFormLevel(cList[0].termLabel);
+      }
       if (!importCohortId && cList[0]) setImportCohortId(cList[0].id);
+      if (!editingLectureId && cList[0]) {
+        const targetCId = lecCohortId || cList[0].id;
+        const targetCohortObj = cList.find((c) => c.id === targetCId) || cList[0];
+        const targetLvl = lecLevelName || targetCohortObj.termLabel;
+        const maxOrd = lList
+          .filter(
+            (l) =>
+              l.cohortId === targetCId &&
+              l.subject === lecSubject &&
+              resolveLectureLevel(l, targetCohortObj) === targetLvl
+          )
+          .reduce((m, l) => Math.max(m, l.orderIndex || 0), 0);
+        setLecOrder(maxOrd + 1);
+      }
       if (!quizLectureId && lList[0]) {
         const firstCohortId = quizCohortId || cList[0]?.id;
-        const firstCohortLec = lList.find((l) => l.cohortId === firstCohortId) || lList[0];
+        const firstCohortObj = cList.find((c) => c.id === firstCohortId) || cList[0] || null;
+        const firstLevel = firstCohortObj?.termLabel || '';
+        const firstCohortLec =
+          lList.find(
+            (l) =>
+              l.cohortId === firstCohortId &&
+              (!firstLevel || resolveLectureLevel(l, firstCohortObj) === firstLevel)
+          ) ||
+          lList.find((l) => l.cohortId === firstCohortId) ||
+          lList[0];
         if (firstCohortLec) {
           setQuizFormSubject(firstCohortLec.subject);
           setQuizLectureId(firstCohortLec.id);
@@ -337,7 +399,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     setEditingCohortId(undefined);
     setCohortName('');
     setCohortDesc('');
-    setCohortTerm('العام الدراسي ١٤٤٨ هـ');
+    setCohortTerm('المستوى التمهيدي — ١٤٤٨ هـ');
     setCohortActive(true);
     setCohortRequiresCode(false);
     setCohortCodePlain('');
@@ -349,11 +411,30 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     setFeedback(null);
     try {
       const existing = cohorts.find((c) => c.id === editingCohortId);
+      const cleanTerm = cohortTerm.trim();
+      const termRenamed = Boolean(
+        editingCohortId && existing && cleanTerm && existing.termLabel !== cleanTerm
+      );
+
+      if (termRenamed && existing) {
+        await renameCohortLevel({
+          cohort: existing,
+          oldLevel: existing.termLabel,
+          newLevel: cleanTerm,
+        });
+      }
+
+      const nextLevels = existing
+        ? getCohortLevels(existing).map((lvl) => (lvl === existing.termLabel ? cleanTerm : lvl))
+        : cleanTerm
+        ? [cleanTerm]
+        : [];
       await saveCohort({
         id: editingCohortId,
         name: cohortName,
         description: cohortDesc,
         termLabel: cohortTerm,
+        levels: nextLevels,
         isActive: cohortActive,
         requiresCode: cohortRequiresCode,
         plainAccessCode: cohortCodePlain,
@@ -362,6 +443,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       setFeedback({ type: 'ok', text: editingCohortId ? 'تم تحديث بيانات الدفعة.' : 'تمت إضافة الدفعة بنجاح.' });
       resetCohortForm();
       await refreshCohorts();
+      if (termRenamed) {
+        await refreshLectures();
+        onDataChanged('lectures');
+      }
       onDataChanged('cohorts');
     } catch (err) {
       setFeedback({
@@ -373,13 +458,272 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     }
   };
 
+  const handleRenameCohortLevel = async (cohort: Cohort, oldLevel: string) => {
+    const cleanNew = renameLevelInput.trim();
+    if (cleanNew.length < 2) {
+      setFeedback({ type: 'err', text: 'يجب أن يتكون اسم المستوى من حرفين على الأقل.' });
+      return;
+    }
+    if (cleanNew === oldLevel) {
+      setRenamingLevelKey(null);
+      setRenameLevelInput('');
+      return;
+    }
+
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await renameCohortLevel({
+        cohort,
+        oldLevel,
+        newLevel: cleanNew,
+      });
+      setRenamingLevelKey(null);
+      setRenameLevelInput('');
+      if (lecCohortId === cohort.id && lecLevelName === oldLevel) setLecLevelName(cleanNew);
+      if (quizCohortId === cohort.id && quizFormLevel === oldLevel) setQuizFormLevel(cleanNew);
+      if (lecFilterCohortId === cohort.id && lecFilterLevel === oldLevel) setLecFilterLevel(cleanNew);
+      if (quizFilterCohortId === cohort.id && quizFilterLevel === oldLevel) setQuizFilterLevel(cleanNew);
+
+      await Promise.all([refreshCohorts(), refreshLectures()]);
+      setFeedback({
+        type: 'ok',
+        text: `تم تعديل اسم المستوى إلى "${cleanNew}" وربط محاضراته وجدوله بالاسم الجديد.`,
+      });
+      onDataChanged('cohorts');
+      onDataChanged('lectures');
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: getFriendlyFirestoreErrorMessage(
+          err,
+          err instanceof Error ? err.message : 'تعذر تعديل اسم المستوى.'
+        ),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const buildAutoScheduleFromLevelContent = useCallback(
+    (cohort: Cohort, levelName: string): { lectureItems: LevelScheduleSlot[]; quizItems: LevelScheduleSlot[] } => {
+      const lvlLectures = lectures.filter(
+        (l) => l.cohortId === cohort.id && resolveLectureLevel(l, cohort) === levelName
+      );
+      const lvlLectureIds = new Set(lvlLectures.map((l) => l.id));
+      const lvlQuizzes = quizzes.filter(
+        (q) => q.cohortId === cohort.id && lvlLectureIds.has(q.lectureId)
+      );
+      const derived = buildCohortWeeklySchedule(lvlLectures, lvlQuizzes);
+      return {
+        lectureItems: derived.lectureSchedule.map((item) => ({
+          day: item.day,
+          label: item.label.replace(/^مادة\s+/, '').trim(),
+          time: item.time || '٠٨:٠٠ م',
+        })),
+        quizItems: derived.quizSchedule.map((item) => ({
+          day: item.day,
+          label: item.label,
+          time: item.time || '٠٩:٠٠ م',
+        })),
+      };
+    },
+    [lectures, quizzes]
+  );
+
+  const openLevelScheduleModal = (cohort: Cohort, levelName: string) => {
+    const saved = levelSchedulesMap[cohort.id]?.[levelName];
+    if (saved && (saved.lectureItems.length > 0 || saved.quizItems.length > 0)) {
+      setScheduleLectureDraft(saved.lectureItems.map((i) => ({ ...i })));
+      setScheduleQuizDraft(saved.quizItems.map((i) => ({ ...i })));
+      setSchedulePreviewAutoFilled(false);
+    } else {
+      const derived = buildAutoScheduleFromLevelContent(cohort, levelName);
+      setScheduleLectureDraft(derived.lectureItems);
+      setScheduleQuizDraft(derived.quizItems);
+      setSchedulePreviewAutoFilled(
+        derived.lectureItems.length > 0 || derived.quizItems.length > 0
+      );
+    }
+    setEditingScheduleTarget({ cohort, levelName });
+  };
+
+  const handleSaveLevelScheduleModal = async (clearCustom = false) => {
+    if (!editingScheduleTarget) return;
+    setScheduleSaving(true);
+    setFeedback(null);
+    try {
+      const { cohort, levelName } = editingScheduleTarget;
+      const nextCohortMap = await saveCohortLevelSchedule({
+        cohort,
+        levelName,
+        schedule: clearCustom
+          ? { lectureItems: [], quizItems: [] }
+          : {
+              lectureItems: scheduleLectureDraft,
+              quizItems: scheduleQuizDraft,
+            },
+      });
+      setLevelSchedulesMap((prev) => ({
+        ...prev,
+        [cohort.id]: nextCohortMap,
+      }));
+      setEditingScheduleTarget(null);
+      setFeedback({
+        type: 'ok',
+        text: clearCustom
+          ? `تم مسح الجدول المخصص لـ "${levelName}"؛ وسيُبنى تلقائياً من مواعيد محاضراته واختباراته.`
+          : `تم حفظ الجدول الأسبوعي لمستوى "${levelName}" (${cohort.name}) بنجاح.`,
+      });
+      onDataChanged('schedules');
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: getFriendlyFirestoreErrorMessage(err, 'تعذر حفظ الجدول الأسبوعي للمستوى.'),
+      });
+    } finally {
+      setScheduleSaving(false);
+    }
+  };
+
+  const handleAddCohortLevel = async (cohort: Cohort, activateImmediately: boolean) => {
+    const rawDraft = (newLevelDrafts[cohort.id] || '').trim();
+    if (rawDraft.length < 2) {
+      setFeedback({ type: 'err', text: 'اكتب اسم المستوى الجديد أولاً (مثل: المستوى الثاني).' });
+      return;
+    }
+    const existingLevels = getCohortLevels(cohort);
+    if (existingLevels.includes(rawDraft)) {
+      setFeedback({
+        type: 'err',
+        text: `المستوى "${rawDraft}" موجود بالفعل داخل "${cohort.name}".`,
+      });
+      return;
+    }
+
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const nextLevels = [...existingLevels, rawDraft];
+      const nextActive = activateImmediately ? rawDraft : cohort.termLabel || rawDraft;
+      await updateCohortLevels({
+        cohort,
+        levels: nextLevels,
+        activeLevel: nextActive,
+      });
+      setNewLevelDrafts((prev) => ({ ...prev, [cohort.id]: '' }));
+      setFeedback({
+        type: 'ok',
+        text: activateImmediately
+          ? `تمت إضافة "${rawDraft}" وتفعيله كمستوى حالي لطلبة "${cohort.name}". يمكنك الآن إضافة مواده ومحاضراته وجدوله.`
+          : `تمت إضافة "${rawDraft}" إلى "${cohort.name}". يمكنك تجهيز محاضراته الآن ثم تفعيله للطلبة لاحقاً.`,
+      });
+      await refreshCohorts();
+      onDataChanged('cohorts');
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: getFriendlyFirestoreErrorMessage(err, 'تعذر إضافة المستوى للدفعة.'),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleActivateCohortLevel = async (cohort: Cohort, targetLevel: string) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const levels = getCohortLevels(cohort);
+      await updateCohortLevels({
+        cohort,
+        levels,
+        activeLevel: targetLevel,
+      });
+      setConfirmDeleteLevelKey(null);
+      setFeedback({
+        type: 'ok',
+        text: `تم تحويل طلبة "${cohort.name}" إلى "${targetLevel}". أضف الآن مواد ومحاضرات وجدول هذا المستوى.`,
+      });
+      await refreshCohorts();
+      onDataChanged('cohorts');
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: getFriendlyFirestoreErrorMessage(err, 'تعذر تفعيل المستوى المختار.'),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteCohortLevel = async (cohort: Cohort, targetLevel: string) => {
+    const levels = getCohortLevels(cohort);
+    if (levels.length <= 1 || targetLevel === cohort.termLabel) {
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const remaining = levels.filter((l) => l !== targetLevel);
+      await updateCohortLevels({
+        cohort,
+        levels: remaining,
+        activeLevel: cohort.termLabel,
+      });
+      setConfirmDeleteLevelKey(null);
+      setFeedback({ type: 'ok', text: `تم حذف "${targetLevel}" من مستويات "${cohort.name}".` });
+      await refreshCohorts();
+      onDataChanged('cohorts');
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: getFriendlyFirestoreErrorMessage(err, 'تعذر حذف المستوى.'),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // --- Lecture Handlers ---
-  const resetLectureForm = () => {
+  const getNextOrderForSubject = useCallback(
+    (
+      cohortId: string,
+      subject: SubjectName,
+      levelName?: string,
+      sourceLectures = lectures
+    ): number => {
+      const targetCId = cohortId || cohorts[0]?.id || '';
+      const cohortObj = cohorts.find((c) => c.id === targetCId) || null;
+      const targetLvl = levelName || cohortObj?.termLabel || '';
+      const maxOrder = sourceLectures
+        .filter((l) => {
+          if (l.cohortId !== targetCId || l.subject !== subject) return false;
+          if (!targetLvl) return true;
+          return resolveLectureLevel(l, cohortObj) === targetLvl;
+        })
+        .reduce((max, l) => Math.max(max, l.orderIndex || 0), 0);
+      return maxOrder + 1;
+    },
+    [lectures, cohorts]
+  );
+
+  const resetLectureForm = (
+    overrideLectures?: Lecture[],
+    nextCohortId?: string,
+    nextSubject?: SubjectName,
+    nextLevelName?: string
+  ) => {
+    const targetCId = nextCohortId || lecCohortId || cohorts[0]?.id || '';
+    const targetCohortObj = cohorts.find((c) => c.id === targetCId) || null;
+    const targetLvl = nextLevelName || lecLevelName || targetCohortObj?.termLabel || '';
+    const targetSubj = nextSubject || 'العقيدة';
     setEditingLectureId(undefined);
     setLecTitle('');
-    setLecSubject('العقيدة');
+    setLecSubject(targetSubj);
+    if (targetLvl) setLecLevelName(targetLvl);
     setLecLecturer('');
-    setLecOrder(lectures.length + 1);
+    setLecOrder(getNextOrderForSubject(targetCId, targetSubj, targetLvl, overrideLectures || lectures));
     setLecReleaseLocal(toLocalDateTimeInput(new Date().toISOString()));
     setLecDuration(45);
     setLecVideoUrl('');
@@ -390,17 +734,24 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
   const handleSaveLecture = async (e: FormEvent) => {
     e.preventDefault();
-    const targetCohort = lecCohortId || cohorts[0]?.id;
-    if (!targetCohort) {
+    const targetCohortId = lecCohortId || cohorts[0]?.id;
+    if (!targetCohortId) {
       setFeedback({ type: 'err', text: 'أنشئ دفعة أولاً قبل إضافة المحاضرات.' });
       return;
     }
+    const targetCohortObj = cohorts.find((c) => c.id === targetCohortId) || null;
+    const availableLevels = getCohortLevels(targetCohortObj);
+    const resolvedLevel = availableLevels.includes(lecLevelName)
+      ? lecLevelName
+      : targetCohortObj?.termLabel || availableLevels[0] || '';
+
     setBusy(true);
     setFeedback(null);
     try {
       await saveLecture({
         id: editingLectureId,
-        cohortId: targetCohort,
+        cohortId: targetCohortId,
+        levelName: resolvedLevel,
         title: lecTitle,
         subject: lecSubject,
         lecturerName: lecLecturer,
@@ -416,9 +767,12 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         })),
         isPublished: lecPublished,
       });
-      setFeedback({ type: 'ok', text: editingLectureId ? 'تم تحديث المحاضرة.' : 'تمت إضافة المحاضرة والمرفقات العلمية.' });
-      resetLectureForm();
-      await refreshLectures();
+      setFeedback({
+        type: 'ok',
+        text: editingLectureId ? 'تم تحديث المحاضرة.' : 'تمت إضافة المحاضرة والمرفقات العلمية.',
+      });
+      const freshLectures = await refreshLectures();
+      resetLectureForm(freshLectures, targetCohortId, lecSubject, resolvedLevel);
       onDataChanged('lectures');
     } catch (err) {
       setFeedback({
@@ -697,7 +1051,6 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     setQuizOpenLocal(toLocalDateTimeInput(new Date().toISOString()));
     setQuizCloseLocal(toLocalDateTimeInput(new Date(Date.now() + 2 * 86_400_000).toISOString()));
     setQuizDuration(20);
-    setQuizPassing(60);
     setQuizPublished(true);
     setQuizQuestions([{ prompt: '', options: ['', '', '', ''], correctIndex: 0 }]);
     setWordFileName('');
@@ -788,7 +1141,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         openAt: fromLocalDateTimeInput(quizOpenLocal),
         closeAt: fromLocalDateTimeInput(quizCloseLocal),
         durationMinutes: Number(quizDuration) || 20,
-        passingScore: Number(quizPassing) || 60,
+        passingScore: 0,
         questions: validQuestions.map((q) => ({
           prompt: q.prompt,
           options: q.options.filter((o) => o.trim()),
@@ -818,6 +1171,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     }
   };
 
+  const cohortById = useMemo(() => new Map(cohorts.map((c) => [c.id, c])), [cohorts]);
   const cohortMap = new Map(cohorts.map((c) => [c.id, c.name]));
 
   const adminRecordByEmail = useMemo(() => {
@@ -850,13 +1204,37 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     return map;
   }, [lectures]);
 
+  const activeLecCohortId = lecCohortId || cohorts[0]?.id || '';
+  const selectedLecCohort = cohortById.get(activeLecCohortId) || null;
+  const lecCohortLevels = useMemo(
+    () => getCohortLevels(selectedLecCohort),
+    [selectedLecCohort]
+  );
+  const effectiveLecLevel = lecCohortLevels.includes(lecLevelName)
+    ? lecLevelName
+    : selectedLecCohort?.termLabel || lecCohortLevels[0] || '';
+
   const activeQuizCohortId = quizCohortId || cohorts[0]?.id || '';
+  const selectedQuizCohort = cohortById.get(activeQuizCohortId) || null;
+  const quizCohortLevels = useMemo(
+    () => getCohortLevels(selectedQuizCohort),
+    [selectedQuizCohort]
+  );
+  const effectiveQuizFormLevel = quizCohortLevels.includes(quizFormLevel)
+    ? quizFormLevel
+    : selectedQuizCohort?.termLabel || quizCohortLevels[0] || '';
 
   const quizCohortLectures = useMemo(() => {
     return lectures
-      .filter((l) => l.cohortId === activeQuizCohortId)
+      .filter((l) => {
+        if (l.cohortId !== activeQuizCohortId) return false;
+        if (quizCohortLevels.length > 1 && effectiveQuizFormLevel) {
+          return resolveLectureLevel(l, selectedQuizCohort) === effectiveQuizFormLevel;
+        }
+        return true;
+      })
       .sort((a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt));
-  }, [lectures, activeQuizCohortId]);
+  }, [lectures, activeQuizCohortId, quizCohortLevels.length, effectiveQuizFormLevel, selectedQuizCohort]);
 
   const quizSubjectStats = useMemo(() => {
     const counts = new Map<string, number>();
@@ -882,10 +1260,28 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     return matches.length > 0 ? matches : quizCohortLectures;
   }, [quizCohortLectures, quizFormSubject]);
 
+  const lecFilterCohortLevels = useMemo(() => {
+    if (lecFilterCohortId === 'all') return [];
+    return getCohortLevels(cohortById.get(lecFilterCohortId) || null);
+  }, [lecFilterCohortId, cohortById]);
+
+  const quizFilterCohortLevels = useMemo(() => {
+    if (quizFilterCohortId === 'all') return [];
+    return getCohortLevels(cohortById.get(quizFilterCohortId) || null);
+  }, [quizFilterCohortId, cohortById]);
+
   const filteredAdminLectures = useMemo(() => {
     const q = lecFilterSearch.trim().toLowerCase();
     return lectures.filter((lec) => {
       if (lecFilterCohortId !== 'all' && lec.cohortId !== lecFilterCohortId) return false;
+      if (
+        lecFilterCohortId !== 'all' &&
+        lecFilterLevel !== 'all' &&
+        lecFilterCohortLevels.length > 1
+      ) {
+        const cObj = cohortById.get(lec.cohortId) || null;
+        if (resolveLectureLevel(lec, cObj) !== lecFilterLevel) return false;
+      }
       if (lecFilterSubject !== 'all' && lec.subject !== lecFilterSubject) return false;
       if (lecFilterDate) {
         const localDate = toLocalDateTimeInput(lec.releaseAt).slice(0, 10);
@@ -900,13 +1296,30 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       }
       return true;
     });
-  }, [lectures, lecFilterCohortId, lecFilterSubject, lecFilterDate, lecFilterSearch]);
+  }, [
+    lectures,
+    cohortById,
+    lecFilterCohortId,
+    lecFilterLevel,
+    lecFilterCohortLevels.length,
+    lecFilterSubject,
+    lecFilterDate,
+    lecFilterSearch,
+  ]);
 
   const filteredAdminQuizzes = useMemo(() => {
     const q = quizFilterSearch.trim().toLowerCase();
     return quizzes.filter((quiz) => {
       if (quizFilterCohortId !== 'all' && quiz.cohortId !== quizFilterCohortId) return false;
       const linkedLec = lectureById.get(quiz.lectureId);
+      if (
+        quizFilterCohortId !== 'all' &&
+        quizFilterLevel !== 'all' &&
+        quizFilterCohortLevels.length > 1
+      ) {
+        const cObj = cohortById.get(quiz.cohortId) || null;
+        if (resolveLectureLevel(linkedLec, cObj) !== quizFilterLevel) return false;
+      }
       const quizSubject = linkedLec?.subject || '';
       if (quizFilterSubject !== 'all' && quizSubject !== quizFilterSubject) return false;
       if (quizFilterDate) {
@@ -923,7 +1336,17 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       }
       return true;
     });
-  }, [quizzes, lectureById, quizFilterCohortId, quizFilterSubject, quizFilterDate, quizFilterSearch]);
+  }, [
+    quizzes,
+    lectureById,
+    cohortById,
+    quizFilterCohortId,
+    quizFilterLevel,
+    quizFilterCohortLevels.length,
+    quizFilterSubject,
+    quizFilterDate,
+    quizFilterSearch,
+  ]);
 
   const unifiedStudents = useMemo<UnifiedStudentRow[]>(() => {
     const byEmail = new Map<string, UnifiedStudentRow>();
@@ -1115,18 +1538,21 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     type="text"
                     value={cohortName}
                     onChange={(e) => setCohortName(e.target.value)}
-                    placeholder="مثال: الدفعة الرابعة — العلوم الشرعية"
+                    placeholder="مثال: الدفعة السادسة عشر — أكاديمية زلفى"
                     className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
                     required
                   />
                 </div>
 
                 <div className="space-y-1">
-                  <label className="block text-xs font-medium text-slate-700">الفصل / العام الدراسي</label>
+                  <label className="block text-xs font-medium text-slate-700">
+                    {editingCohortId ? 'المستوى الحالي النشط للدفعة' : 'المستوى الابتدائي للدفعة'}
+                  </label>
                   <input
                     type="text"
                     value={cohortTerm}
                     onChange={(e) => setCohortTerm(e.target.value)}
+                    placeholder="مثال: المستوى التمهيدي — ١٤٤٨ هـ"
                     className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
                     required
                   />
@@ -1138,7 +1564,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     rows={3}
                     value={cohortDesc}
                     onChange={(e) => setCohortDesc(e.target.value)}
-                    placeholder="نبذة مختصرة عن منهج الدفعة"
+                    placeholder="نبذة مختصرة عن الدفعة"
                     className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
                   />
                 </div>
@@ -1165,7 +1591,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                 {cohortRequiresCode && (
                   <div className="space-y-1">
                     <label className="block text-xs font-medium text-slate-700">
-                      كود الانضمام للدفعة {editingCohortId ? '(اتركه فارغاً للإبقاء على الكود الحالي)' : ''}
+                      كود الانضمام للدفعة{' '}
+                      {editingCohortId ? '(اتركه فارغاً للإبقاء على الكود الحالي)' : ''}
                     </label>
                     <input
                       type="text"
@@ -1187,74 +1614,292 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                 </button>
               </form>
 
-              <div className="lg:col-span-7 bg-white border border-[#E8DFC8] rounded-xl divide-y divide-[#E8DFC8]">
-                {cohorts.length === 0 ? (
-                  <p className="p-8 text-center text-sm text-slate-500">
-                    لا توجد دفعات بعد. أنشئ دفعة جديدة من النموذج المجاور.
-                  </p>
-                ) : (
-                  cohorts.map((cohort) => (
-                    <div key={cohort.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 text-xs text-slate-500">
-                          <span>{cohort.termLabel}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className={cohort.isActive ? 'text-[#0F5A45] font-medium' : 'text-slate-400'}>
-                            {cohort.isActive ? 'نشطة' : 'مؤرشفة'}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{cohort.requiresCode ? 'بكود انضمام' : 'تسجيل مفتوح'}</span>
-                        </div>
-                        <h3 className="text-base font-bold text-[#082E23]">{cohort.name}</h3>
-                        {cohort.description && (
-                          <p className="text-xs text-slate-600">{cohort.description}</p>
-                        )}
-                      </div>
+              <div className="lg:col-span-7 space-y-6">
+                <div className="bg-white border border-[#E8DFC8] rounded-xl divide-y divide-[#E8DFC8]">
+                  {cohorts.length === 0 ? (
+                    <p className="p-8 text-center text-sm text-slate-500">
+                      لا توجد دفعات بعد. أنشئ دفعة جديدة من النموذج المجاور.
+                    </p>
+                  ) : (
+                    cohorts.map((cohort) => {
+                      const cohortLevels = getCohortLevels(cohort);
+                      const levelDraft = newLevelDrafts[cohort.id] || '';
+                      return (
+                        <div key={cohort.id} className="p-5 space-y-4">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                                <span className="font-semibold text-[#9E6B0D]">
+                                  المستوى الحالي: {cohort.termLabel}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  className={
+                                    cohort.isActive ? 'text-[#0F5A45] font-medium' : 'text-slate-400'
+                                  }
+                                >
+                                  {cohort.isActive ? 'نشطة' : 'مؤرشفة'}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>{cohort.requiresCode ? 'بكود انضمام' : 'تسجيل مفتوح'}</span>
+                              </div>
+                              <h3 className="text-base font-bold text-[#082E23]">{cohort.name}</h3>
+                              {cohort.description && (
+                                <p className="text-xs text-slate-600">{cohort.description}</p>
+                              )}
+                            </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingCohortId(cohort.id);
-                            setCohortName(cohort.name);
-                            setCohortDesc(cohort.description);
-                            setCohortTerm(cohort.termLabel);
-                            setCohortActive(cohort.isActive);
-                            setCohortRequiresCode(cohort.requiresCode);
-                            setCohortCodePlain('');
-                          }}
-                          className="p-2 border border-[#E8DFC8] rounded-lg text-slate-600 hover:text-[#0F5A45] hover:bg-[#F5EFE0] cursor-pointer"
-                          title="تعديل"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        {confirmDeleteId === cohort.id ? (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await deleteCohort(cohort.id);
-                              setConfirmDeleteId(null);
-                              await refreshCohorts();
-                              onDataChanged('cohorts');
-                            }}
-                            className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
-                          >
-                            تأكيد الحذف
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(cohort.id)}
-                            className="p-2 border border-[#E8DFC8] rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
-                            title="حذف"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))
-                )}
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCohortId(cohort.id);
+                                  setCohortName(cohort.name);
+                                  setCohortDesc(cohort.description);
+                                  setCohortTerm(cohort.termLabel);
+                                  setCohortActive(cohort.isActive);
+                                  setCohortRequiresCode(cohort.requiresCode);
+                                  setCohortCodePlain('');
+                                }}
+                                className="p-2 border border-[#E8DFC8] rounded-lg text-slate-600 hover:text-[#0F5A45] hover:bg-[#F5EFE0] cursor-pointer"
+                                title="تعديل"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              {confirmDeleteId === cohort.id ? (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await deleteCohort(cohort.id);
+                                    setConfirmDeleteId(null);
+                                    await refreshCohorts();
+                                    onDataChanged('cohorts');
+                                  }}
+                                  className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
+                                >
+                                  تأكيد الحذف
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(cohort.id)}
+                                  className="p-2 border border-[#E8DFC8] rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                  title="حذف"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Per-Cohort Levels Manager */}
+                          <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 text-xs font-bold text-[#082E23]">
+                                <Layers className="w-4 h-4 text-[#C89020]" />
+                                <span>مستويات هذه الدفعة ({cohortLevels.length})</span>
+                              </div>
+                              <span className="text-[11px] text-slate-500">
+                                الطلبة يبقون في الدفعة؛ فعّل أي مستوى لعرض مواده وجدوله لهم
+                              </span>
+                            </div>
+
+                            <div className="space-y-2">
+                              {cohortLevels.map((lvl, idx) => {
+                                const isCurrent = lvl === cohort.termLabel;
+                                const levelKey = `${cohort.id}::${lvl}`;
+                                const isRenaming = renamingLevelKey === levelKey;
+                                const levelLecCount = lectures.filter(
+                                  (l) =>
+                                    l.cohortId === cohort.id &&
+                                    resolveLectureLevel(l, cohort) === lvl
+                                ).length;
+                                const customSched = levelSchedulesMap[cohort.id]?.[lvl];
+                                const customSlotsCount =
+                                  (customSched?.lectureItems.length || 0) +
+                                  (customSched?.quizItems.length || 0);
+
+                                return (
+                                  <div
+                                    key={lvl}
+                                    className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border text-xs ${
+                                      isCurrent
+                                        ? 'bg-white border-[#0F5A45]/50'
+                                        : 'bg-white/70 border-[#E8DFC8]'
+                                    }`}
+                                  >
+                                    {isRenaming ? (
+                                      <div className="flex flex-wrap items-center gap-2 w-full">
+                                        <span className="text-[11px] font-bold text-slate-400 tabular-nums">
+                                          {idx + 1}.
+                                        </span>
+                                        <input
+                                          type="text"
+                                          value={renameLevelInput}
+                                          onChange={(e) => setRenameLevelInput(e.target.value)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              void handleRenameCohortLevel(cohort, lvl);
+                                            } else if (e.key === 'Escape') {
+                                              setRenamingLevelKey(null);
+                                              setRenameLevelInput('');
+                                            }
+                                          }}
+                                          className="flex-1 min-w-[180px] px-3 py-1.5 border border-[#0F5A45] rounded-md bg-white text-xs text-[#082E23]"
+                                          placeholder="اكتب اسم المستوى الجديد"
+                                          autoFocus
+                                        />
+                                        <button
+                                          type="button"
+                                          disabled={busy || renameLevelInput.trim().length < 2}
+                                          onClick={() => void handleRenameCohortLevel(cohort, lvl)}
+                                          className="px-3 py-1.5 bg-[#0F5A45] text-white text-[11px] font-semibold rounded-md hover:bg-[#0B4635] disabled:opacity-50 cursor-pointer"
+                                        >
+                                          حفظ
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() => {
+                                            setRenamingLevelKey(null);
+                                            setRenameLevelInput('');
+                                          }}
+                                          className="px-2.5 py-1.5 border border-[#DDD2B5] bg-white text-slate-600 text-[11px] rounded-md hover:bg-[#F5EFE0] cursor-pointer"
+                                        >
+                                          إلغاء
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <>
+                                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                          <span className="text-[11px] font-bold text-slate-400 tabular-nums">
+                                            {idx + 1}.
+                                          </span>
+                                          <span className="font-bold text-[#082E23]">{lvl}</span>
+                                          <span className="text-[11px] text-slate-500 tabular-nums">
+                                            ({levelLecCount} محاضرة)
+                                          </span>
+                                          {isCurrent && (
+                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0F5A45]/10 text-[#0F5A45] text-[11px] font-semibold">
+                                              <CheckCircle2 className="w-3 h-3" />
+                                              <span>المستوى الحالي للطلبة</span>
+                                            </span>
+                                          )}
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => openLevelScheduleModal(cohort, lvl)}
+                                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                                              customSlotsCount > 0
+                                                ? 'border-[#C89020]/60 bg-[#FBF6EA] text-[#8E5B08] hover:bg-[#F5EBD4]'
+                                                : 'border-[#DDD2B5] bg-white text-[#082E23] hover:bg-[#F5EFE0]'
+                                            }`}
+                                            title="إعداد الجدول الأسبوعي للمستوى"
+                                          >
+                                            <CalendarClock className="w-3.5 h-3.5" />
+                                            <span>
+                                              {customSlotsCount > 0
+                                                ? `الجدول (${customSlotsCount})`
+                                                : 'الجدول الأسبوعي'}
+                                            </span>
+                                          </button>
+
+                                          <button
+                                            type="button"
+                                            disabled={busy}
+                                            onClick={() => {
+                                              setConfirmDeleteLevelKey(null);
+                                              setRenamingLevelKey(levelKey);
+                                              setRenameLevelInput(lvl);
+                                            }}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#E8DFC8] bg-white rounded-md text-slate-700 hover:text-[#0F5A45] hover:bg-[#F5EFE0] text-[11px] font-medium cursor-pointer"
+                                            title="تعديل اسم المستوى"
+                                          >
+                                            <Edit3 className="w-3 h-3" />
+                                            <span>تعديل الاسم</span>
+                                          </button>
+
+                                          {!isCurrent && (
+                                            <>
+                                              <button
+                                                type="button"
+                                                disabled={busy}
+                                                onClick={() => void handleActivateCohortLevel(cohort, lvl)}
+                                                className="px-3 py-1 bg-[#0F5A45] text-white text-[11px] font-semibold rounded-md hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer"
+                                              >
+                                                تفعيل للطلبة
+                                              </button>
+                                              {cohortLevels.length > 1 &&
+                                                (confirmDeleteLevelKey === levelKey ? (
+                                                  <button
+                                                    type="button"
+                                                    disabled={busy}
+                                                    onClick={() => void handleDeleteCohortLevel(cohort, lvl)}
+                                                    className="px-2.5 py-1 bg-red-600 text-white text-[11px] rounded-md cursor-pointer"
+                                                  >
+                                                    تأكيد
+                                                  </button>
+                                                ) : (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setConfirmDeleteLevelKey(levelKey)}
+                                                    className="p-1 border border-[#E8DFC8] rounded-md text-red-600 hover:bg-red-50 cursor-pointer"
+                                                    title="حذف المستوى"
+                                                  >
+                                                    <Trash2 className="w-3.5 h-3.5" />
+                                                  </button>
+                                                ))}
+                                            </>
+                                          )}
+                                        </div>
+                                      </>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                              <input
+                                type="text"
+                                value={levelDraft}
+                                onChange={(e) =>
+                                  setNewLevelDrafts((prev) => ({
+                                    ...prev,
+                                    [cohort.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="اسم المستوى التالي (مثال: المستوى الثاني)"
+                                className="flex-1 px-3 py-2 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                              />
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={busy || levelDraft.trim().length < 2}
+                                  onClick={() => void handleAddCohortLevel(cohort, false)}
+                                  className="px-3 py-2 border border-[#DDD2B5] bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] disabled:opacity-50 cursor-pointer"
+                                >
+                                  إضافة مستوى
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy || levelDraft.trim().length < 2}
+                                  onClick={() => void handleAddCohortLevel(cohort, true)}
+                                  className="px-3 py-2 bg-[#0F5A45] text-white text-xs font-semibold rounded-lg hover:bg-[#0B4635] disabled:opacity-50 cursor-pointer"
+                                >
+                                  إضافة وتفعيل للطلبة
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -1264,10 +1909,20 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
             <div className="space-y-8">
               <AdminLecturesExcelImport
                 cohorts={cohorts}
-                existingLecturesCount={lectures.length}
+                existingLectures={lectures}
                 onImported={async (msg) => {
                   setFeedback({ type: 'ok', text: msg });
-                  await refreshLectures();
+                  const freshLectures = await refreshLectures();
+                  if (!editingLectureId) {
+                    setLecOrder(
+                      getNextOrderForSubject(
+                        activeLecCohortId,
+                        lecSubject,
+                        effectiveLecLevel,
+                        freshLectures
+                      )
+                    );
+                  }
                   onDataChanged('lectures');
                 }}
                 onError={(msg) => setFeedback({ type: 'err', text: msg })}
@@ -1285,7 +1940,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   {editingLectureId && (
                     <button
                       type="button"
-                      onClick={resetLectureForm}
+                      onClick={() => resetLectureForm()}
                       className="text-xs text-slate-500 hover:text-[#0F5A45] cursor-pointer"
                     >
                       إلغاء التعديل
@@ -1293,12 +1948,21 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="space-y-1">
                     <label className="block text-xs font-medium text-slate-700">الدفعة</label>
                     <select
-                      value={lecCohortId || cohorts[0]?.id || ''}
-                      onChange={(e) => setLecCohortId(e.target.value)}
+                      value={activeLecCohortId}
+                      onChange={(e) => {
+                        const nextCId = e.target.value;
+                        const nextCohort = cohorts.find((c) => c.id === nextCId) || null;
+                        const nextLvl = nextCohort?.termLabel || '';
+                        setLecCohortId(nextCId);
+                        setLecLevelName(nextLvl);
+                        if (!editingLectureId) {
+                          setLecOrder(getNextOrderForSubject(nextCId, lecSubject, nextLvl));
+                        }
+                      }}
                       className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg bg-white text-sm"
                     >
                       {cohorts.map((c) => (
@@ -1310,10 +1974,58 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   </div>
 
                   <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-medium text-slate-700">المستوى</label>
+                      {selectedLecCohort && effectiveLecLevel && (
+                        <button
+                          type="button"
+                          onClick={() => openLevelScheduleModal(selectedLecCohort, effectiveLecLevel)}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F5A45] hover:underline cursor-pointer"
+                        >
+                          <CalendarClock className="w-3 h-3" />
+                          <span>جدول المستوى</span>
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      value={effectiveLecLevel}
+                      onChange={(e) => {
+                        const nextLvl = e.target.value;
+                        setLecLevelName(nextLvl);
+                        if (!editingLectureId) {
+                          setLecOrder(
+                            getNextOrderForSubject(activeLecCohortId, lecSubject, nextLvl)
+                          );
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg bg-white text-sm"
+                    >
+                      {lecCohortLevels.length === 0 ? (
+                        <option value="">المستوى الافتراضي</option>
+                      ) : (
+                        lecCohortLevels.map((lvl) => (
+                          <option key={lvl} value={lvl}>
+                            {lvl}
+                            {lvl === selectedLecCohort?.termLabel ? ' (الحالي)' : ''}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
                     <label className="block text-xs font-medium text-slate-700">المادة الشرعية</label>
                     <select
                       value={lecSubject}
-                      onChange={(e) => setLecSubject(e.target.value as SubjectName)}
+                      onChange={(e) => {
+                        const nextSubj = e.target.value as SubjectName;
+                        setLecSubject(nextSubj);
+                        if (!editingLectureId) {
+                          setLecOrder(
+                            getNextOrderForSubject(activeLecCohortId, nextSubj, effectiveLecLevel)
+                          );
+                        }
+                      }}
                       className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg bg-white text-sm"
                     >
                       {SUBJECT_OPTIONS.map((s) => (
@@ -1350,7 +2062,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700">الترتيب</label>
+                    <label className="block text-xs font-medium text-slate-700">الترتيب بالمادة</label>
                     <input
                       type="number"
                       min={1}
@@ -1510,11 +2222,12 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
               <div className="lg:col-span-6 bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
                 {/* Filter Bar for Lectures */}
                 <div className="p-4 bg-[#FBF9F4] border-b border-[#E8DFC8] space-y-3">
-                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2">
                     <h3 className="text-sm font-bold text-[#082E23]">
                       المحاضرات المضافة ({filteredAdminLectures.length} من {lectures.length})
                     </h3>
                     {(lecFilterCohortId !== 'all' ||
+                      lecFilterLevel !== 'all' ||
                       lecFilterSubject !== 'all' ||
                       lecFilterDate ||
                       lecFilterSearch) && (
@@ -1522,6 +2235,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         type="button"
                         onClick={() => {
                           setLecFilterCohortId('all');
+                          setLecFilterLevel('all');
                           setLecFilterSubject('all');
                           setLecFilterDate('');
                           setLecFilterSearch('');
@@ -1559,7 +2273,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     <select
                       aria-label="تصفية المحاضرات حسب الدفعة"
                       value={lecFilterCohortId}
-                      onChange={(e) => setLecFilterCohortId(e.target.value)}
+                      onChange={(e) => {
+                        setLecFilterCohortId(e.target.value);
+                        setLecFilterLevel('all');
+                      }}
                       className="px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
                     >
                       <option value="all">جميع الدفعات</option>
@@ -1569,6 +2286,22 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         </option>
                       ))}
                     </select>
+
+                    {lecFilterCohortId !== 'all' && lecFilterCohortLevels.length > 1 && (
+                      <select
+                        aria-label="تصفية المحاضرات حسب المستوى"
+                        value={lecFilterLevel}
+                        onChange={(e) => setLecFilterLevel(e.target.value)}
+                        className="px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                      >
+                        <option value="all">جميع المستويات</option>
+                        {lecFilterCohortLevels.map((lvl) => (
+                          <option key={lvl} value={lvl}>
+                            {lvl}
+                          </option>
+                        ))}
+                      </select>
+                    )}
 
                     <div className="relative">
                       <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-2 pointer-events-none" />
@@ -1600,13 +2333,17 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         : 'لا توجد محاضرات مطابقة للفلتر المختار.'}
                     </p>
                   ) : (
-                    filteredAdminLectures.map((lec) => (
+                    filteredAdminLectures.map((lec) => {
+                      const lecCohortObj = cohortById.get(lec.cohortId) || null;
+                      const lecLvl = resolveLectureLevel(lec, lecCohortObj);
+                      return (
                       <div key={lec.id} className="p-5 flex items-start justify-between gap-4">
                         <div className="space-y-1">
                           <p className="text-xs text-slate-500 tabular-nums">
-                            {cohortMap.get(lec.cohortId) || lec.cohortId} ·{' '}
+                            {cohortMap.get(lec.cohortId) || lec.cohortId}
+                            {lecLvl ? ` (${lecLvl})` : ''} ·{' '}
                             <span className="font-semibold text-[#0F5A45]">{lec.subject}</span> ·{' '}
-                            {lec.materials.length} مرفقات
+                            المحاضرة {lec.orderIndex || 1} · {lec.materials.length} مرفقات
                           </p>
                           <h3 className="text-sm font-bold text-[#082E23]">{lec.title}</h3>
                           <p className="text-xs text-slate-600 tabular-nums">
@@ -1619,6 +2356,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                             onClick={() => {
                               setEditingLectureId(lec.id);
                               setLecCohortId(lec.cohortId);
+                              setLecLevelName(resolveLectureLevel(lec, lecCohortObj));
                               setLecTitle(lec.title);
                               setLecSubject(lec.subject);
                               setLecLecturer(lec.lecturerName);
@@ -1665,7 +2403,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                           )}
                         </div>
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -1696,37 +2435,90 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                 </div>
 
                 <div className="space-y-3">
-                  <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700">1. الدفعة</label>
-                    <select
-                      value={activeQuizCohortId}
-                      onChange={(e) => {
-                        const nextCohortId = e.target.value;
-                        setQuizCohortId(nextCohortId);
-                        const cohortLecs = lectures
-                          .filter((l) => l.cohortId === nextCohortId)
-                          .sort((a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt));
-                        const sameSubjLec =
-                          quizFormSubject !== 'all'
-                            ? cohortLecs.find((l) => l.subject === quizFormSubject)
-                            : undefined;
-                        const target = sameSubjLec || cohortLecs[0];
-                        if (target) {
-                          setQuizFormSubject(target.subject);
-                          setQuizLectureId(target.id);
-                        } else {
-                          setQuizFormSubject('all');
-                          setQuizLectureId('');
-                        }
-                      }}
-                      className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg bg-white text-sm"
-                    >
-                      {cohorts.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block text-xs font-medium text-slate-700">1. الدفعة</label>
+                      <select
+                        value={activeQuizCohortId}
+                        onChange={(e) => {
+                          const nextCohortId = e.target.value;
+                          const nextCohort = cohorts.find((c) => c.id === nextCohortId) || null;
+                          const nextLevel = nextCohort?.termLabel || '';
+                          setQuizCohortId(nextCohortId);
+                          setQuizFormLevel(nextLevel);
+                          const cohortLecs = lectures
+                            .filter(
+                              (l) =>
+                                l.cohortId === nextCohortId &&
+                                (!nextLevel || resolveLectureLevel(l, nextCohort) === nextLevel)
+                            )
+                            .sort(
+                              (a, b) =>
+                                a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt)
+                            );
+                          const sameSubjLec =
+                            quizFormSubject !== 'all'
+                              ? cohortLecs.find((l) => l.subject === quizFormSubject)
+                              : undefined;
+                          const target = sameSubjLec || cohortLecs[0];
+                          if (target) {
+                            setQuizFormSubject(target.subject);
+                            setQuizLectureId(target.id);
+                          } else {
+                            setQuizFormSubject('all');
+                            setQuizLectureId('');
+                          }
+                        }}
+                        className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg bg-white text-sm"
+                      >
+                        {cohorts.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-xs font-medium text-slate-700">المستوى</label>
+                      <select
+                        value={effectiveQuizFormLevel}
+                        onChange={(e) => {
+                          const nextLvl = e.target.value;
+                          setQuizFormLevel(nextLvl);
+                          const lvlLecs = lectures
+                            .filter(
+                              (l) =>
+                                l.cohortId === activeQuizCohortId &&
+                                resolveLectureLevel(l, selectedQuizCohort) === nextLvl
+                            )
+                            .sort(
+                              (a, b) =>
+                                a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt)
+                            );
+                          const firstLec = lvlLecs[0];
+                          if (firstLec) {
+                            setQuizFormSubject(firstLec.subject);
+                            setQuizLectureId(firstLec.id);
+                          } else {
+                            setQuizFormSubject('all');
+                            setQuizLectureId('');
+                          }
+                        }}
+                        className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg bg-white text-sm"
+                      >
+                        {quizCohortLevels.length === 0 ? (
+                          <option value="">المستوى الافتراضي</option>
+                        ) : (
+                          quizCohortLevels.map((lvl) => (
+                            <option key={lvl} value={lvl}>
+                              {lvl}
+                              {lvl === selectedQuizCohort?.termLabel ? ' (الحالي)' : ''}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
                   </div>
 
                   {quizSubjectStats.length > 0 && (
@@ -1822,29 +2614,16 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700">مدة الحل (دقيقة)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={300}
-                      value={quizDuration}
-                      onChange={(e) => setQuizDuration(Number(e.target.value))}
-                      className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg text-sm tabular-nums"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700">درجة النجاح (%)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={quizPassing}
-                      onChange={(e) => setQuizPassing(Number(e.target.value))}
-                      className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg text-sm tabular-nums"
-                    />
-                  </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-700">مدة الحل (دقيقة)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={300}
+                    value={quizDuration}
+                    onChange={(e) => setQuizDuration(Number(e.target.value))}
+                    className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg text-sm tabular-nums"
+                  />
                 </div>
 
                 <div className="space-y-1">
@@ -2052,6 +2831,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                       الاختبارات المضافة ({filteredAdminQuizzes.length} من {quizzes.length})
                     </h3>
                     {(quizFilterCohortId !== 'all' ||
+                      quizFilterLevel !== 'all' ||
                       quizFilterSubject !== 'all' ||
                       quizFilterDate ||
                       quizFilterSearch) && (
@@ -2059,6 +2839,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         type="button"
                         onClick={() => {
                           setQuizFilterCohortId('all');
+                          setQuizFilterLevel('all');
                           setQuizFilterSubject('all');
                           setQuizFilterDate('');
                           setQuizFilterSearch('');
@@ -2096,7 +2877,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     <select
                       aria-label="تصفية الاختبارات حسب الدفعة"
                       value={quizFilterCohortId}
-                      onChange={(e) => setQuizFilterCohortId(e.target.value)}
+                      onChange={(e) => {
+                        setQuizFilterCohortId(e.target.value);
+                        setQuizFilterLevel('all');
+                      }}
                       className="px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
                     >
                       <option value="all">جميع الدفعات</option>
@@ -2106,6 +2890,22 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         </option>
                       ))}
                     </select>
+
+                    {quizFilterCohortId !== 'all' && quizFilterCohortLevels.length > 1 && (
+                      <select
+                        aria-label="تصفية الاختبارات حسب المستوى"
+                        value={quizFilterLevel}
+                        onChange={(e) => setQuizFilterLevel(e.target.value)}
+                        className="px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                      >
+                        <option value="all">جميع المستويات</option>
+                        {quizFilterCohortLevels.map((lvl) => (
+                          <option key={lvl} value={lvl}>
+                            {lvl}
+                          </option>
+                        ))}
+                      </select>
+                    )}
 
                     <div className="relative">
                       <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-2 pointer-events-none" />
@@ -2138,12 +2938,18 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     </p>
                   ) : (
                     filteredAdminQuizzes.map((q) => {
-                      const linkedSubject = lectureById.get(q.lectureId)?.subject;
+                      const linkedLec = lectureById.get(q.lectureId);
+                      const linkedSubject = linkedLec?.subject;
+                      const qCohortObj = cohortById.get(q.cohortId) || null;
+                      const linkedLvl = linkedLec
+                        ? resolveLectureLevel(linkedLec, qCohortObj)
+                        : '';
                       return (
                         <div key={q.id} className="p-5 flex items-start justify-between gap-4">
                           <div className="space-y-1">
                             <p className="text-xs text-slate-500 tabular-nums">
                               {cohortMap.get(q.cohortId) || q.cohortId}
+                              {linkedLvl ? ` (${linkedLvl})` : ''}
                               {linkedSubject ? (
                                 <>
                                   {' · '}
@@ -2165,16 +2971,20 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                             <button
                               type="button"
                               onClick={() => {
-                                const linkedLec = lectureById.get(q.lectureId);
+                                const editCohortObj = cohortById.get(q.cohortId) || null;
                                 setEditingQuizId(q.id);
                                 setQuizCohortId(q.cohortId);
+                                setQuizFormLevel(
+                                  linkedLec
+                                    ? resolveLectureLevel(linkedLec, editCohortObj)
+                                    : editCohortObj?.termLabel || ''
+                                );
                                 setQuizFormSubject(linkedLec?.subject || 'all');
                                 setQuizLectureId(q.lectureId);
                                 setQuizInstructions(q.instructions);
                                 setQuizOpenLocal(toLocalDateTimeInput(q.openAt));
                                 setQuizCloseLocal(toLocalDateTimeInput(q.closeAt));
                                 setQuizDuration(q.durationMinutes);
-                                setQuizPassing(q.passingScore);
                                 setQuizPublished(q.isPublished);
                                 setQuizQuestions(q.questions);
                                 setWordFileName('');
@@ -2192,6 +3002,11 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                 onClick={async () => {
                                   await deleteQuiz(q.id);
                                   setConfirmDeleteId(null);
+                                  setSubmissions((prev) => prev.filter((s) => s.quizId !== q.id));
+                                  setFeedback({
+                                    type: 'ok',
+                                    text: 'تم حذف الاختبار وجميع نتائجه المسجلة.',
+                                  });
                                   await refreshQuizzes();
                                   onDataChanged('quizzes');
                                 }}
@@ -3409,6 +4224,325 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
             </div>
           )}
         </>
+      )}
+
+      {/* Per-Level Weekly Schedule Editor Modal */}
+      {editingScheduleTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-[#082E23]/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="إعداد الجدول الأسبوعي للمستوى"
+          onClick={() => !scheduleSaving && setEditingScheduleTarget(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-[#E8DFC8] rounded-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-5"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#E8DFC8] pb-3.5">
+              <div className="flex items-center gap-2.5">
+                <CalendarClock className="w-5 h-5 text-[#C89020] shrink-0" />
+                <div>
+                  <h2 className="text-lg font-bold text-[#082E23]">
+                    الجدول الأسبوعي للمستوى
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    {editingScheduleTarget.cohort.name} —{' '}
+                    <span className="font-semibold text-[#0F5A45]">
+                      {editingScheduleTarget.levelName}
+                    </span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={scheduleSaving}
+                onClick={() => setEditingScheduleTarget(null)}
+                aria-label="إغلاق"
+                className="p-2 border border-[#E8DFC8] rounded-lg text-slate-500 hover:text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+              <span>
+                {schedulePreviewAutoFilled
+                  ? 'تمت تعبئة هذا النموذج مبدئياً من مواعيد المحاضرات والاختبارات الحالية في هذا المستوى. عدّله كما تشاء ثم اضغط حفظ.'
+                  : 'حدد أيام ومواعيد المحاضرات والاختبارات الأسبوعية لهذا المستوى. يظهر للطلبة فور تفعيل المستوى.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const derived = buildAutoScheduleFromLevelContent(
+                    editingScheduleTarget.cohort,
+                    editingScheduleTarget.levelName
+                  );
+                  setScheduleLectureDraft(derived.lectureItems);
+                  setScheduleQuizDraft(derived.quizItems);
+                  setSchedulePreviewAutoFilled(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#DDD2B5] bg-white text-[#082E23] font-medium rounded-lg hover:bg-[#F5EFE0] cursor-pointer shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>تعبئة من مواعيد المحاضرات والاختبارات</span>
+              </button>
+            </div>
+
+            {/* Lectures Schedule Rows */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#082E23]">جدول المحاضرات الأسبوعي</h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setScheduleLectureDraft((prev) => [
+                      ...prev,
+                      { day: 'السبت', label: SUBJECT_OPTIONS[0], time: '٠٨:٠٠ م' },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#0F5A45]/10 text-[#0F5A45] text-xs font-semibold rounded-lg hover:bg-[#0F5A45]/15 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>إضافة موعد محاضرة</span>
+                </button>
+              </div>
+
+              {scheduleLectureDraft.length === 0 ? (
+                <p className="text-xs text-slate-500 bg-[#FBF9F4] border border-dashed border-[#DDD2B5] rounded-lg p-4 text-center">
+                  لا توجد مواعيد محاضرات مخصصة بعد. اضغط «إضافة موعد محاضرة» لتحديد الأيام والمواد.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {scheduleLectureDraft.map((slot, idx) => {
+                    const isKnownSubject = (SUBJECT_OPTIONS as readonly string[]).includes(slot.label);
+                    return (
+                      <div
+                        key={`lec-slot-${idx}`}
+                        className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-2.5"
+                      >
+                        <select
+                          value={slot.day}
+                          onChange={(e) =>
+                            setScheduleLectureDraft((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, day: e.target.value } : item
+                              )
+                            )
+                          }
+                          className="sm:col-span-3 px-2.5 py-1.5 border border-[#DDD2B5] rounded-md bg-white text-xs text-[#082E23]"
+                        >
+                          {ARABIC_WEEKDAYS.map((day) => (
+                            <option key={day} value={day}>
+                              {day}
+                            </option>
+                          ))}
+                        </select>
+
+                        <select
+                          value={isKnownSubject ? slot.label : '__custom__'}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setScheduleLectureDraft((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, label: val === '__custom__' ? '' : val }
+                                  : item
+                              )
+                            );
+                          }}
+                          className="sm:col-span-4 px-2.5 py-1.5 border border-[#DDD2B5] rounded-md bg-white text-xs text-[#082E23]"
+                        >
+                          {SUBJECT_OPTIONS.map((subj) => (
+                            <option key={subj} value={subj}>
+                              مادة {subj}
+                            </option>
+                          ))}
+                          <option value="__custom__">عنوان مخصص...</option>
+                        </select>
+
+                        {!isKnownSubject ? (
+                          <input
+                            type="text"
+                            value={slot.label}
+                            onChange={(e) =>
+                              setScheduleLectureDraft((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, label: e.target.value } : item
+                                )
+                              )
+                            }
+                            placeholder="اسم المادة أو البيان"
+                            className="sm:col-span-2 px-2.5 py-1.5 border border-[#DDD2B5] rounded-md bg-white text-xs"
+                          />
+                        ) : null}
+
+                        <input
+                          type="text"
+                          value={slot.time || ''}
+                          onChange={(e) =>
+                            setScheduleLectureDraft((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, time: e.target.value } : item
+                              )
+                            )
+                          }
+                          placeholder="الساعة (مثال: 08:00 م)"
+                          className={`${
+                            isKnownSubject ? 'sm:col-span-4' : 'sm:col-span-2'
+                          } px-2.5 py-1.5 border border-[#DDD2B5] rounded-md bg-white text-xs`}
+                        />
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setScheduleLectureDraft((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="sm:col-span-1 justify-self-end p-1.5 border border-[#E8DFC8] bg-white rounded-md text-red-600 hover:bg-red-50 cursor-pointer"
+                          title="حذف الموعد"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Quizzes Schedule Rows */}
+            <div className="space-y-3 pt-2 border-t border-[#EFE8D5]">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#9E6B0D]">جدول الاختبارات الأسبوعي</h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setScheduleQuizDraft((prev) => [
+                      ...prev,
+                      {
+                        day: 'الخميس',
+                        label: `اختبار مادة ${SUBJECT_OPTIONS[0]}`,
+                        time: '٠٩:٠٠ م',
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#C89020]/15 text-[#8E5B08] text-xs font-semibold rounded-lg hover:bg-[#C89020]/25 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>إضافة موعد اختبار</span>
+                </button>
+              </div>
+
+              {scheduleQuizDraft.length === 0 ? (
+                <p className="text-xs text-slate-500 bg-[#FBF9F4] border border-dashed border-[#DDD2B5] rounded-lg p-4 text-center">
+                  لا توجد مواعيد اختبارات مخصصة بعد. اضغط «إضافة موعد اختبار» أو اتركه ليُستخرج تلقائياً.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {scheduleQuizDraft.map((slot, idx) => (
+                    <div
+                      key={`quiz-slot-${idx}`}
+                      className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-2.5"
+                    >
+                      <select
+                        value={slot.day}
+                        onChange={(e) =>
+                          setScheduleQuizDraft((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, day: e.target.value } : item
+                            )
+                          )
+                        }
+                        className="sm:col-span-3 px-2.5 py-1.5 border border-[#DDD2B5] rounded-md bg-white text-xs text-[#082E23]"
+                      >
+                        {ARABIC_WEEKDAYS.map((day) => (
+                          <option key={day} value={day}>
+                            {day}
+                          </option>
+                        ))}
+                      </select>
+
+                      <input
+                        type="text"
+                        list="zulfi-quiz-schedule-subjects"
+                        value={slot.label}
+                        onChange={(e) =>
+                          setScheduleQuizDraft((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, label: e.target.value } : item
+                            )
+                          )
+                        }
+                        placeholder="مثال: اختبار مادة العقيدة"
+                        className="sm:col-span-5 px-2.5 py-1.5 border border-[#DDD2B5] rounded-md bg-white text-xs text-[#082E23]"
+                      />
+
+                      <input
+                        type="text"
+                        value={slot.time || ''}
+                        onChange={(e) =>
+                          setScheduleQuizDraft((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, time: e.target.value } : item
+                            )
+                          )
+                        }
+                        placeholder="الساعة (مثال: 09:00 م)"
+                        className="sm:col-span-3 px-2.5 py-1.5 border border-[#DDD2B5] rounded-md bg-white text-xs"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setScheduleQuizDraft((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="sm:col-span-1 justify-self-end p-1.5 border border-[#E8DFC8] bg-white rounded-md text-red-600 hover:bg-red-50 cursor-pointer"
+                        title="حذف الموعد"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                  <datalist id="zulfi-quiz-schedule-subjects">
+                    {SUBJECT_OPTIONS.map((subj) => (
+                      <option key={subj} value={`اختبار مادة ${subj}`} />
+                    ))}
+                  </datalist>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-[#E8DFC8] flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                disabled={scheduleSaving}
+                onClick={() => void handleSaveLevelScheduleModal(true)}
+                className="px-3.5 py-2 border border-[#DDD2B5] text-slate-600 text-xs font-medium rounded-lg hover:bg-red-50 hover:text-red-700 disabled:opacity-50 cursor-pointer"
+              >
+                استخدام الجدول التلقائي من المواعيد
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={scheduleSaving}
+                  onClick={() => setEditingScheduleTarget(null)}
+                  className="px-4 py-2 border border-[#DDD2B5] bg-white text-slate-700 text-xs font-medium rounded-lg hover:bg-[#F5EFE0] cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={scheduleSaving}
+                  onClick={() => void handleSaveLevelScheduleModal(false)}
+                  className="px-5 py-2 bg-[#0F5A45] text-white text-xs font-semibold rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer"
+                >
+                  {scheduleSaving ? 'جارٍ الحفظ...' : 'حفظ الجدول الأسبوعي'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </main>
   );

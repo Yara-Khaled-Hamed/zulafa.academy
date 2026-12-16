@@ -7,7 +7,14 @@ import {
   normalizeExternalUrl,
   resolveTelegramMediaClient,
 } from './scheduleUtils';
-import type { Lecture, Quiz, QuizSubmission, StudentProfile } from '../types/academy';
+import type {
+  Cohort,
+  CohortLevelSchedulesMap,
+  Lecture,
+  Quiz,
+  QuizSubmission,
+  StudentProfile,
+} from '../types/academy';
 
 const OFFLINE_CACHE_NAME = 'zulfi-offline-media-v1';
 const OFFLINE_INDEX_KEY = 'zulfi_offline_media_index_v1';
@@ -346,24 +353,32 @@ interface SerializedSubmission extends Omit<QuizSubmission, 'submittedAt'> {
 
 interface SerializedStudentProfile extends Omit<StudentProfile, 'createdAt' | 'updatedAt'> {}
 
+interface SerializedCohort extends Omit<Cohort, 'createdAt' | 'updatedAt'> {}
+
 export interface CohortCatalogSnapshot {
   cohortId: string;
+  cohort?: Cohort | null;
   lectures: Lecture[];
   quizzes: Quiz[];
+  levelSchedules?: CohortLevelSchedulesMap;
   cachedAt: number;
 }
 
 interface StoredCohortCatalog {
   cohortId: string;
+  cohort?: SerializedCohort | null;
   lectures: SerializedLecture[];
   quizzes: SerializedQuiz[];
+  levelSchedules?: CohortLevelSchedulesMap;
   cachedAt: number;
 }
 
 export interface WorkspaceSnapshot {
   studentProfile: StudentProfile | null;
+  cohort?: Cohort | null;
   lectures: Lecture[];
   quizzes: Quiz[];
+  levelSchedules?: CohortLevelSchedulesMap;
   submissions: QuizSubmission[];
   isAdmin: boolean;
   adminName: string | null;
@@ -375,14 +390,23 @@ export interface WorkspaceSnapshot {
 
 interface StoredWorkspaceSnapshot {
   studentProfile: SerializedStudentProfile | null;
+  cohort?: SerializedCohort | null;
   lectures?: SerializedLecture[];
   quizzes?: SerializedQuiz[];
+  levelSchedules?: CohortLevelSchedulesMap;
   submissions: SerializedSubmission[];
   isAdmin: boolean;
   adminName: string | null;
   adminCheckedAt?: number;
   supervisorCohortId?: string;
   cachedAt: number;
+}
+
+function serializeCohort(cohort?: Cohort | null): SerializedCohort | null | undefined {
+  if (cohort === undefined) return undefined;
+  if (cohort === null) return null;
+  const { createdAt: _c, updatedAt: _u, ...rest } = cohort;
+  return rest;
 }
 
 function serializeLectures(lectures: Lecture[]): SerializedLecture[] {
@@ -429,14 +453,25 @@ function deserializeQuizzes(quizzes: SerializedQuiz[] | undefined): Quiz[] {
 
 export function saveCohortCatalog(
   cohortId: string,
-  catalog: { lectures: Lecture[]; quizzes: Quiz[] }
+  catalog: {
+    cohort?: Cohort | null;
+    lectures: Lecture[];
+    quizzes: Quiz[];
+    levelSchedules?: CohortLevelSchedulesMap;
+  }
 ): void {
   if (!cohortId) return;
   try {
+    const prevCatalog = loadCohortCatalog(cohortId);
+    const existingCohort = catalog.cohort !== undefined ? catalog.cohort : prevCatalog?.cohort;
+    const existingSchedules =
+      catalog.levelSchedules !== undefined ? catalog.levelSchedules : prevCatalog?.levelSchedules;
     const payload: StoredCohortCatalog = {
       cohortId,
+      cohort: serializeCohort(existingCohort),
       lectures: serializeLectures(catalog.lectures),
       quizzes: serializeQuizzes(catalog.quizzes),
+      ...(existingSchedules ? { levelSchedules: existingSchedules } : {}),
       cachedAt: Date.now(),
     };
     localStorage.setItem(`${COHORT_CATALOG_PREFIX}${cohortId}`, JSON.stringify(payload));
@@ -453,8 +488,10 @@ export function loadCohortCatalog(cohortId: string): CohortCatalogSnapshot | nul
     const parsed = JSON.parse(raw) as StoredCohortCatalog;
     return {
       cohortId: parsed.cohortId || cohortId,
+      cohort: parsed.cohort ?? null,
       lectures: deserializeLectures(parsed.lectures),
       quizzes: deserializeQuizzes(parsed.quizzes),
+      levelSchedules: parsed.levelSchedules,
       cachedAt: parsed.cachedAt || 0,
     };
   } catch {
@@ -495,8 +532,10 @@ export function saveWorkspaceSnapshot(
 
     if (targetCohortId && !snapshot.skipCatalogSave) {
       saveCohortCatalog(targetCohortId, {
+        cohort: snapshot.cohort,
         lectures: snapshot.lectures,
         quizzes: snapshot.quizzes,
+        levelSchedules: snapshot.levelSchedules,
       });
     }
 
@@ -517,12 +556,14 @@ export function saveWorkspaceSnapshot(
     const now = Date.now();
     const payload: StoredWorkspaceSnapshot = {
       studentProfile: serializedProfile,
+      ...(snapshot.cohort !== undefined ? { cohort: serializeCohort(snapshot.cohort) } : {}),
       // Store lectures/quizzes inline only if no cohortId exists; otherwise cohort catalog holds them cleanly
       ...(targetCohortId
         ? {}
         : {
             lectures: serializeLectures(snapshot.lectures),
             quizzes: serializeQuizzes(snapshot.quizzes),
+            ...(snapshot.levelSchedules ? { levelSchedules: snapshot.levelSchedules } : {}),
           }),
       submissions: snapshot.submissions.map((s) => {
         const { submittedAt, ...rest } = s;
@@ -563,8 +604,10 @@ export function loadWorkspaceSnapshot(uid: string): WorkspaceSnapshot | null {
 
     return {
       studentProfile: parsed.studentProfile,
+      cohort: cohortCatalog?.cohort ?? parsed.cohort ?? null,
       lectures,
       quizzes,
+      levelSchedules: cohortCatalog?.levelSchedules ?? parsed.levelSchedules,
       submissions: (parsed.submissions || []).map(({ submittedAtMs, ...rest }) => ({
         ...rest,
         ...(typeof submittedAtMs === 'number'

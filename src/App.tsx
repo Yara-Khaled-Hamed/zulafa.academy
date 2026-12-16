@@ -5,6 +5,8 @@ import { lazyWithRetry } from './lib/lazyWithRetry';
 import {
   clearAcademyMemoryCache,
   createOrUpdateStudentProfile,
+  getCachedCohortLevelSchedules,
+  getCohortById,
   getPreEnrolledStudent,
   getStudentProfile,
   listCohorts,
@@ -46,6 +48,7 @@ const AccountSettingsModal = lazyWithRetry(loadAccountSettingsModal);
 
 import type {
   Cohort,
+  CohortLevelSchedulesMap,
   Lecture,
   PreEnrolledStudent,
   Quiz,
@@ -85,7 +88,6 @@ function buildNavHash(state: ZulfiNavState): string {
   return '#/';
 }
 
-const STUDENT_WORKSPACE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const CATALOG_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const ADMIN_CATALOG_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const ADMIN_ROLE_CHECK_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -99,6 +101,7 @@ function ZulfiAcademyApp() {
   const [adminName, setAdminName] = useState<string | null>(null);
 
   const [cohorts, setCohorts] = useState<Cohort[]>([]);
+  const [activeCohort, setActiveCohort] = useState<Cohort | null>(null);
   const [supervisorCohortId, setSupervisorCohortId] = useState('');
   const [studentProfile, setStudentProfile] = useState<StudentProfile | null>(null);
   const [preEnrolled, setPreEnrolled] = useState<PreEnrolledStudent | null>(null);
@@ -106,6 +109,7 @@ function ZulfiAcademyApp() {
 
   const [lectures, setLectures] = useState<Lecture[]>([]);
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
+  const [cohortLevelSchedules, setCohortLevelSchedules] = useState<CohortLevelSchedulesMap>({});
   const [submissions, setSubmissions] = useState<QuizSubmission[]>([]);
   const [completedLectureIds, setCompletedLectureIds] = useState<Set<string>>(() => new Set());
   const [dataLoading, setDataLoading] = useState(false);
@@ -309,15 +313,15 @@ function ZulfiAcademyApp() {
         const snapshot = options?.snapshotHint ?? loadWorkspaceSnapshot(currentUser.uid);
         const now = Date.now();
         const canTrustCachedNonAdmin =
-          !forceRefresh &&
           !isPendingFirstSignup &&
           (options?.skipAdminCheck ||
-            Boolean(
-              snapshot &&
-                !snapshot.isAdmin &&
-                snapshot.studentProfile &&
-                now - (snapshot.adminCheckedAt || 0) < ADMIN_ROLE_CHECK_TTL_MS
-            ));
+            (!forceRefresh &&
+              Boolean(
+                snapshot &&
+                  !snapshot.isAdmin &&
+                  snapshot.studentProfile &&
+                  now - (snapshot.adminCheckedAt || 0) < ADMIN_ROLE_CHECK_TTL_MS
+              )));
 
         // Hop 1: Resolve admin privileges (skipped for verified students within 24h) + student profile
         const [adminCtx, initialProfile] = await Promise.all([
@@ -480,7 +484,7 @@ function ZulfiAcademyApp() {
                 (adminFlag ? ADMIN_CATALOG_TTL_MS : CATALOG_TTL_MS)
           );
 
-          const [lecList, quizList, subList] = await Promise.all([
+          const [lecList, quizList, subList, cohortObj] = await Promise.all([
             catalogFresh && existingCatalog
               ? Promise.resolve(existingCatalog.lectures)
               : listLecturesForCohort(profile.cohortId, false, forceRefresh),
@@ -488,24 +492,37 @@ function ZulfiAcademyApp() {
               ? Promise.resolve(existingCatalog.quizzes)
               : listQuizzesForCohort(profile.cohortId, false, forceRefresh),
             listSubmissionsForStudent(currentUser.uid, forceRefresh),
+            catalogFresh && existingCatalog?.cohort
+              ? Promise.resolve(existingCatalog.cohort)
+              : activeCohorts.find((c) => c.id === profile.cohortId)
+              ? Promise.resolve(activeCohorts.find((c) => c.id === profile.cohortId)!)
+              : getCohortById(profile.cohortId, forceRefresh).catch(() => null),
           ]);
 
+          const nextSchedules =
+            (catalogFresh && existingCatalog?.levelSchedules) ||
+            getCachedCohortLevelSchedules(profile.cohortId);
+
+          setActiveCohort(cohortObj);
           setLectures(lecList);
           setQuizzes(quizList);
+          setCohortLevelSchedules(nextSchedules);
           setSubmissions(subList);
 
           if (verifiedSession && (!adminFlag || adminSession)) {
             saveWorkspaceSnapshot(currentUser.uid, {
               studentProfile: profile,
+              cohort: cohortObj,
               lectures: lecList,
               quizzes: quizList,
+              levelSchedules: nextSchedules,
               submissions: subList,
               isAdmin: adminFlag,
               adminName: adminCtx.adminName,
               adminCheckedAt: canTrustCachedNonAdmin
                 ? snapshot?.adminCheckedAt || now
                 : now,
-              skipCatalogSave: catalogFresh,
+              skipCatalogSave: catalogFresh && Boolean(existingCatalog?.cohort),
             });
             hydratedUidRef.current = currentUser.uid;
           }
@@ -543,14 +560,22 @@ function ZulfiAcademyApp() {
                 ? Promise.resolve(existingCatalog.quizzes)
                 : listQuizzesForCohort(targetCohortId, false, forceRefresh),
             ]);
+            const nextSchedules =
+              (catalogFresh && existingCatalog?.levelSchedules) ||
+              getCachedCohortLevelSchedules(targetCohortId);
             setLectures(lecList);
             setQuizzes(quizList);
+            setCohortLevelSchedules(nextSchedules);
             setSubmissions([]);
 
+            const targetCohortObj =
+              activeCohorts.find((c) => c.id === targetCohortId) || null;
             saveWorkspaceSnapshot(currentUser.uid, {
               studentProfile: null,
+              cohort: targetCohortObj,
               lectures: lecList,
               quizzes: quizList,
+              levelSchedules: nextSchedules,
               submissions: [],
               isAdmin: true,
               adminName: adminCtx.adminName,
@@ -569,6 +594,7 @@ function ZulfiAcademyApp() {
             if (hydratedUidRef.current !== currentUser.uid) {
               setLectures([]);
               setQuizzes([]);
+              setCohortLevelSchedules({});
               setSubmissions([]);
             }
             if (!silent && adminSession) {
@@ -622,9 +648,11 @@ function ZulfiAcademyApp() {
           setAdminName(snapshot.adminName);
           setAdminUnlocked(canHydrateAdmin);
           setStudentProfile(snapshot.studentProfile);
+          setActiveCohort(snapshot.cohort ?? null);
           setPinUnlocked(canHydrateStudent);
           setLectures(snapshot.lectures);
           setQuizzes(snapshot.quizzes);
+          setCohortLevelSchedules(snapshot.levelSchedules || {});
           setSubmissions(snapshot.submissions);
           if (snapshot.supervisorCohortId) {
             setSupervisorCohortId(snapshot.supervisorCohortId);
@@ -641,46 +669,26 @@ function ZulfiAcademyApp() {
           }
 
           const now = Date.now();
-          const workspaceAge = now - (snapshot.cachedAt || 0);
-          const catalogAge = now - (snapshot.catalogCachedAt ?? snapshot.cachedAt ?? 0);
 
           if (!snapshot.isAdmin && snapshot.studentProfile) {
-            const isWorkspaceStale = workspaceAge > STUDENT_WORKSPACE_TTL_MS;
-            const isCatalogStale = catalogAge > CATALOG_TTL_MS || snapshot.lectures.length === 0;
-
-            if (!isWorkspaceStale && !isCatalogStale) {
-              // Zero-read boot: cached profile, submissions, lectures & quizzes are fresh!
-              return;
-            }
-
-            if (!isWorkspaceStale && isCatalogStale) {
-              // Only refresh cohort lectures & quizzes — skip profile, submissions & admin check
-              const cohortId = snapshot.studentProfile.cohortId;
-              void Promise.all([
-                listLecturesForCohort(cohortId, false),
-                listQuizzesForCohort(cohortId, false),
-              ])
-                .then(([lecList, quizList]) => {
-                  setLectures(lecList);
-                  setQuizzes(quizList);
-                  saveCohortCatalog(cohortId, { lectures: lecList, quizzes: quizList });
-                })
-                .catch(() => {});
-              return;
-            }
-
-            void loadWorkspaceData(nextUser, { silent: true, snapshotHint: snapshot });
+            const skipAdminCheck =
+              now - (snapshot.adminCheckedAt || 0) < ADMIN_ROLE_CHECK_TTL_MS;
+            void loadWorkspaceData(nextUser, {
+              silent: true,
+              forceRefresh: true,
+              snapshotHint: snapshot,
+              skipAdminCheck,
+            });
             return;
           }
 
           if (snapshot.isAdmin) {
-            if (catalogAge > ADMIN_CATALOG_TTL_MS || workspaceAge > ADMIN_CATALOG_TTL_MS) {
-              void loadWorkspaceData(nextUser, {
-                preferredSupervisorCohortId: snapshot.supervisorCohortId,
-                silent: true,
-                snapshotHint: snapshot,
-              });
-            }
+            void loadWorkspaceData(nextUser, {
+              preferredSupervisorCohortId: snapshot.supervisorCohortId,
+              silent: true,
+              forceRefresh: true,
+              snapshotHint: snapshot,
+            });
           }
           return;
         }
@@ -701,10 +709,12 @@ function ZulfiAcademyApp() {
         setAdminPasswordHash(null);
         setAdminName(null);
         setStudentProfile(null);
+        setActiveCohort(null);
         setPreEnrolled(null);
         setPinUnlocked(false);
         setLectures([]);
         setQuizzes([]);
+        setCohortLevelSchedules({});
         setSubmissions([]);
         setDataLoading(false);
         setAuthReady(true);
@@ -714,18 +724,48 @@ function ZulfiAcademyApp() {
   }, [loadWorkspaceData, replaceNavState]);
 
   const handleAdminDataChanged = useCallback(
-    (scope?: 'cohorts' | 'lectures' | 'quizzes' | 'admins') => {
+    (scope?: 'cohorts' | 'lectures' | 'quizzes' | 'admins' | 'schedules') => {
       if (!user) return;
       const targetCohortId = studentProfile?.cohortId || supervisorCohortId || cohorts[0]?.id;
       if (scope === 'cohorts') {
-        void listCohorts(true, true).then(setCohorts).catch(() => {});
+        void listCohorts(true, true)
+          .then((list) => {
+            setCohorts(list);
+            const activeId = studentProfile?.cohortId || supervisorCohortId || list[0]?.id;
+            const updatedActive = activeId
+              ? list.find((c) => c.id === activeId) || null
+              : null;
+            if (studentProfile?.cohortId && updatedActive) {
+              setActiveCohort(updatedActive);
+            }
+            if (activeId && updatedActive) {
+              const latestSched = getCachedCohortLevelSchedules(activeId);
+              if (Object.keys(latestSched).length > 0) {
+                setCohortLevelSchedules(latestSched);
+              }
+              saveCohortCatalog(activeId, {
+                cohort: updatedActive,
+                lectures,
+                quizzes,
+                levelSchedules: latestSched,
+              });
+            }
+          })
+          .catch(() => {});
         return;
       }
-      if (scope === 'lectures' && targetCohortId) {
+      if ((scope === 'lectures' || scope === 'schedules') && targetCohortId) {
         void listLecturesForCohort(targetCohortId, false, true)
           .then((lecList) => {
+            const nextSchedules = getCachedCohortLevelSchedules(targetCohortId);
             setLectures(lecList);
-            saveCohortCatalog(targetCohortId, { lectures: lecList, quizzes });
+            setCohortLevelSchedules(nextSchedules);
+            saveCohortCatalog(targetCohortId, {
+              cohort: activeCohort,
+              lectures: lecList,
+              quizzes,
+              levelSchedules: nextSchedules,
+            });
           })
           .catch(() => {});
         return;
@@ -734,7 +774,12 @@ function ZulfiAcademyApp() {
         void listQuizzesForCohort(targetCohortId, false, true)
           .then((quizList) => {
             setQuizzes(quizList);
-            saveCohortCatalog(targetCohortId, { lectures, quizzes: quizList });
+            saveCohortCatalog(targetCohortId, {
+              cohort: activeCohort,
+              lectures,
+              quizzes: quizList,
+              levelSchedules: cohortLevelSchedules,
+            });
           })
           .catch(() => {});
         return;
@@ -745,24 +790,43 @@ function ZulfiAcademyApp() {
         forceRefresh: true,
       });
     },
-    [cohorts, lectures, loadWorkspaceData, quizzes, studentProfile?.cohortId, supervisorCohortId, user]
+    [
+      activeCohort,
+      cohortLevelSchedules,
+      cohorts,
+      lectures,
+      loadWorkspaceData,
+      quizzes,
+      studentProfile?.cohortId,
+      supervisorCohortId,
+      user,
+    ]
   );
 
   const handleSupervisorSelectCohort = async (nextCohortId: string) => {
     setSupervisorCohortId(nextCohortId);
+    const nextCohortObj = cohorts.find((c) => c.id === nextCohortId) || null;
     const cached = loadCohortCatalog(nextCohortId);
     if (cached && Date.now() - cached.cachedAt < ADMIN_CATALOG_TTL_MS) {
       setLectures(cached.lectures);
       setQuizzes(cached.quizzes);
+      setCohortLevelSchedules(cached.levelSchedules || {});
       return;
     }
     const [lecList, quizList] = await Promise.all([
       listLecturesForCohort(nextCohortId, false).catch(() => [] as Lecture[]),
       listQuizzesForCohort(nextCohortId, false).catch(() => [] as Quiz[]),
     ]);
+    const nextSchedules = getCachedCohortLevelSchedules(nextCohortId);
     setLectures(lecList);
     setQuizzes(quizList);
-    saveCohortCatalog(nextCohortId, { lectures: lecList, quizzes: quizList });
+    setCohortLevelSchedules(nextSchedules);
+    saveCohortCatalog(nextCohortId, {
+      cohort: nextCohortObj,
+      lectures: lecList,
+      quizzes: quizList,
+      levelSchedules: nextSchedules,
+    });
   };
 
   const handleSupervisorJoinCohort = async (cohortId: string) => {
@@ -929,6 +993,8 @@ function ZulfiAcademyApp() {
           <Suspense fallback={<LoadingPortalScreen variant="portal" />}>
             <StudentDashboard
               student={effectiveStudentViewProfile}
+              cohort={activeCohort || selectedSupervisorCohort}
+              levelSchedules={cohortLevelSchedules}
               lectures={lectures}
               quizzes={quizzes}
               submissions={submissions}

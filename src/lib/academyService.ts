@@ -35,8 +35,11 @@ import {
   type AdminEmailEntry,
   type AdminRecord,
   type Cohort,
+  type CohortLevelSchedulesMap,
   type Lecture,
   type LectureMaterial,
+  type LevelScheduleSlot,
+  type LevelWeeklySchedule,
   type PreEnrolledStudent,
   type Quiz,
   type QuizQuestion,
@@ -51,6 +54,252 @@ function clampString(val: string, max: number): string {
 
 function clampPhone(val?: string): string {
   return (val || '').trim().slice(0, FIELD_LIMITS.phoneMax);
+}
+
+const COHORT_LEVELS_MARKER = '[[ZULFI_LEVELS]]';
+const LECTURE_LEVEL_MARKER = '[[ZULFI_LEVEL]]';
+const SCHEDULE_META_TITLE = '__ZULFI_LEVEL_SCHEDULES__';
+const LEVEL_SCHEDULES_MARKER = '[[ZULFI_LEVEL_SCHEDULES]]';
+
+const cohortSchedulesCache = new Map<string, CohortLevelSchedulesMap>();
+const cohortScheduleDocIds = new Map<string, string>();
+
+function makeScheduleDocId(cohortId: string): string {
+  const safe = cohortId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `sched_${safe}`.slice(0, FIELD_LIMITS.maxIdLength);
+}
+
+function isScheduleMetaLecture(data: Pick<Lecture, 'title' | 'summary'>): boolean {
+  return (
+    data.title === SCHEDULE_META_TITLE ||
+    String(data.summary || '').startsWith(LEVEL_SCHEDULES_MARKER)
+  );
+}
+
+function normalizeScheduleSlots(rawSlots: unknown): LevelScheduleSlot[] {
+  if (!Array.isArray(rawSlots)) return [];
+  const result: LevelScheduleSlot[] = [];
+  for (const item of rawSlots) {
+    if (Array.isArray(item)) {
+      const day = clampString(String(item[0] || ''), 30);
+      const label = clampString(String(item[1] || ''), 120);
+      const time = clampString(String(item[2] || ''), 30);
+      if (day && label) {
+        result.push({ day, label, ...(time ? { time } : {}) });
+      }
+    } else if (item && typeof item === 'object') {
+      const rec = item as Record<string, unknown>;
+      const day = clampString(String(rec.day ?? rec.d ?? ''), 30);
+      const label = clampString(String(rec.label ?? rec.s ?? ''), 120);
+      const time = clampString(String(rec.time ?? rec.t ?? ''), 30);
+      if (day && label) {
+        result.push({ day, label, ...(time ? { time } : {}) });
+      }
+    }
+  }
+  return result;
+}
+
+function unpackLevelSchedulesSummary(rawSummary: string | undefined): CohortLevelSchedulesMap {
+  const raw = String(rawSummary || '');
+  const idx = raw.indexOf(LEVEL_SCHEDULES_MARKER);
+  if (idx === -1) return {};
+  const payload = raw.slice(idx + LEVEL_SCHEDULES_MARKER.length).trim();
+  try {
+    const parsed = JSON.parse(payload) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: CohortLevelSchedulesMap = {};
+    for (const [lvlKey, val] of Object.entries(parsed)) {
+      const cleanLevel = clampString(lvlKey, FIELD_LIMITS.termLabelMax);
+      if (!cleanLevel || !val || typeof val !== 'object') continue;
+      const obj = val as Record<string, unknown>;
+      const lectureItems = normalizeScheduleSlots(obj.l ?? obj.lectureItems);
+      const quizItems = normalizeScheduleSlots(obj.q ?? obj.quizItems);
+      if (lectureItems.length > 0 || quizItems.length > 0) {
+        out[cleanLevel] = { lectureItems, quizItems };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function packLevelSchedulesSummary(map: CohortLevelSchedulesMap): string {
+  const compact: Record<string, { l?: Array<[string, string, string?]>; q?: Array<[string, string, string?]> }> = {};
+  for (const [lvl, sched] of Object.entries(map)) {
+    const cleanLevel = clampString(lvl, FIELD_LIMITS.termLabelMax);
+    if (!cleanLevel || !sched) continue;
+    const l = (sched.lectureItems || [])
+      .filter((i) => i.day.trim() && i.label.trim())
+      .map((i): [string, string, string?] =>
+        i.time?.trim()
+          ? [i.day.trim(), i.label.trim(), i.time.trim()]
+          : [i.day.trim(), i.label.trim()]
+      );
+    const q = (sched.quizItems || [])
+      .filter((i) => i.day.trim() && i.label.trim())
+      .map((i): [string, string, string?] =>
+        i.time?.trim()
+          ? [i.day.trim(), i.label.trim(), i.time.trim()]
+          : [i.day.trim(), i.label.trim()]
+      );
+    if (l.length > 0 || q.length > 0) {
+      compact[cleanLevel] = {
+        ...(l.length > 0 ? { l } : {}),
+        ...(q.length > 0 ? { q } : {}),
+      };
+    }
+  }
+  const encoded = `${LEVEL_SCHEDULES_MARKER}${JSON.stringify(compact)}`;
+  if (encoded.length > FIELD_LIMITS.summaryMax) {
+    throw new Error('تجاوزت بيانات الجداول الأسبوعية للدفعة الحد الأقصى المسموح به.');
+  }
+  return encoded;
+}
+
+export function getCachedCohortLevelSchedules(cohortId: string): CohortLevelSchedulesMap {
+  if (!cohortId) return {};
+  return cohortSchedulesCache.get(cohortId) || {};
+}
+
+export function getAllCachedLevelSchedules(): Record<string, CohortLevelSchedulesMap> {
+  const out: Record<string, CohortLevelSchedulesMap> = {};
+  cohortSchedulesCache.forEach((value, key) => {
+    out[key] = value;
+  });
+  return out;
+}
+
+function normalizeLevelsList(levels: string[] | undefined, activeLevel: string): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of levels || []) {
+    const clean = clampString(String(raw || ''), FIELD_LIMITS.termLabelMax);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      result.push(clean);
+    }
+  }
+  const cleanActive = clampString(activeLevel || '', FIELD_LIMITS.termLabelMax);
+  if (cleanActive && !seen.has(cleanActive)) {
+    result.push(cleanActive);
+  }
+  return result;
+}
+
+export function getCohortLevels(cohort?: Pick<Cohort, 'termLabel' | 'levels'> | null): string[] {
+  if (!cohort) return [];
+  return normalizeLevelsList(cohort.levels, cohort.termLabel || '');
+}
+
+export function resolveLectureLevel(
+  lecture?: Pick<Lecture, 'levelName'> | null,
+  cohort?: Pick<Cohort, 'termLabel' | 'levels'> | null
+): string {
+  const explicit = (lecture?.levelName || '').trim();
+  if (explicit) return explicit;
+  const levels = getCohortLevels(cohort);
+  return levels[0] || (cohort?.termLabel || '').trim();
+}
+
+function unpackCohortDescription(
+  rawDesc: string | undefined,
+  termLabel: string
+): { description: string; levels: string[] } {
+  const raw = String(rawDesc || '');
+  const idx = raw.indexOf(COHORT_LEVELS_MARKER);
+  if (idx === -1) {
+    return {
+      description: raw.trim(),
+      levels: normalizeLevelsList(undefined, termLabel),
+    };
+  }
+  const visible = raw.slice(0, idx).trim();
+  const payload = raw.slice(idx + COHORT_LEVELS_MARKER.length).trim();
+  let parsed: string[] = [];
+  try {
+    const json = JSON.parse(payload);
+    if (Array.isArray(json)) {
+      parsed = json.filter((item): item is string => typeof item === 'string');
+    }
+  } catch {
+    parsed = [];
+  }
+  return {
+    description: visible,
+    levels: normalizeLevelsList(parsed, termLabel),
+  };
+}
+
+function packCohortDescription(
+  visibleDesc: string,
+  levels: string[] | undefined,
+  activeLevel: string
+): string {
+  const cleanVisible = (visibleDesc || '').replace(/\[\[ZULFI_LEVELS\]\][\s\S]*$/g, '').trim();
+  const normalizedLevels = normalizeLevelsList(levels, activeLevel);
+  if (normalizedLevels.length <= 1 && (!levels || levels.length <= 1)) {
+    return clampString(cleanVisible, FIELD_LIMITS.cohortDescMax);
+  }
+  const suffix = `${COHORT_LEVELS_MARKER}${JSON.stringify(normalizedLevels)}`;
+  if (suffix.length >= FIELD_LIMITS.cohortDescMax) {
+    throw new Error('تجاوزت أسماء المستويات الحد المسموح به للوصف.');
+  }
+  const separator = cleanVisible ? '\n' : '';
+  const maxVisibleLen = Math.max(0, FIELD_LIMITS.cohortDescMax - suffix.length - separator.length);
+  const clippedVisible = cleanVisible.slice(0, maxVisibleLen).trim();
+  return clippedVisible ? `${clippedVisible}\n${suffix}` : suffix;
+}
+
+function hydrateCohortDoc(id: string, data: Omit<Cohort, 'id'>): Cohort {
+  const { description, levels } = unpackCohortDescription(data.description, data.termLabel || '');
+  return {
+    ...data,
+    id,
+    description,
+    levels,
+  };
+}
+
+function unpackLectureSummary(rawSummary: string | undefined): {
+  summary: string;
+  levelName?: string;
+} {
+  const raw = String(rawSummary || '');
+  const idx = raw.indexOf(LECTURE_LEVEL_MARKER);
+  if (idx === -1) {
+    return { summary: raw };
+  }
+  const visible = raw.slice(0, idx).trim();
+  const levelName = raw.slice(idx + LECTURE_LEVEL_MARKER.length).trim();
+  return {
+    summary: visible,
+    levelName: levelName || undefined,
+  };
+}
+
+function packLectureSummary(visibleSummary: string, levelName?: string): string {
+  const cleanVisible = (visibleSummary || '').replace(/\[\[ZULFI_LEVEL\]\][\s\S]*$/g, '').trim();
+  const cleanLevel = clampString(levelName || '', FIELD_LIMITS.termLabelMax);
+  if (!cleanLevel) {
+    return clampString(cleanVisible, FIELD_LIMITS.summaryMax);
+  }
+  const suffix = `${LECTURE_LEVEL_MARKER}${cleanLevel}`;
+  const separator = cleanVisible ? '\n' : '';
+  const maxVisibleLen = Math.max(0, FIELD_LIMITS.summaryMax - suffix.length - separator.length);
+  const clippedVisible = cleanVisible.slice(0, maxVisibleLen).trim();
+  return clippedVisible ? `${clippedVisible}\n${suffix}` : suffix;
+}
+
+function hydrateLectureDoc(id: string, data: Omit<Lecture, 'id'>): Lecture {
+  const { summary, levelName } = unpackLectureSummary(data.summary);
+  return {
+    ...data,
+    id,
+    summary,
+    levelName,
+  };
 }
 
 export function isPermissionDeniedError(error: unknown): boolean {
@@ -564,9 +813,31 @@ export async function listCohorts(onlyActive = true, forceRefresh = false): Prom
           ? query(collection(db, path), where('isActive', '==', true), limit(100))
           : query(collection(db, path), limit(100));
         const snap = await withFirestoreRetry(() => getDocs(q));
-        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Cohort, 'id'>) }));
+        return snap.docs.map((d) => hydrateCohortDoc(d.id, d.data() as Omit<Cohort, 'id'>));
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
+}
+
+export async function getCohortById(
+  cohortId: string,
+  forceRefresh = false
+): Promise<Cohort | null> {
+  if (!cohortId) return null;
+  const path = `cohorts/${cohortId}`;
+  return cachedRead(
+    `cohort:${cohortId}`,
+    MEMORY_CACHE_CATALOG_MS,
+    async () => {
+      try {
+        const snap = await withFirestoreRetry(() => getDoc(doc(db, 'cohorts', cohortId)));
+        if (!snap.exists()) return null;
+        return hydrateCohortDoc(snap.id, snap.data() as Omit<Cohort, 'id'>);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, path);
       }
     },
     forceRefresh
@@ -578,6 +849,7 @@ export async function saveCohort(input: {
   name: string;
   description: string;
   termLabel: string;
+  levels?: string[];
   isActive: boolean;
   requiresCode: boolean;
   plainAccessCode?: string;
@@ -596,13 +868,16 @@ export async function saveCohort(input: {
     accessCodeHash = await sha256Hex(input.plainAccessCode.trim());
   }
 
+  const safeTermLabel = clampString(input.termLabel, FIELD_LIMITS.termLabelMax);
+  const packedDesc = packCohortDescription(input.description, input.levels, safeTermLabel);
+
   try {
     if (input.id) {
       await withFirestoreRetry(() =>
         updateDoc(doc(db, 'cohorts', cohortId), {
           name: clampString(input.name, FIELD_LIMITS.cohortNameMax),
-          description: clampString(input.description, FIELD_LIMITS.cohortDescMax),
-          termLabel: clampString(input.termLabel, FIELD_LIMITS.termLabelMax),
+          description: packedDesc,
+          termLabel: safeTermLabel,
           isActive: input.isActive,
           requiresCode: input.requiresCode,
           accessCodeHash,
@@ -613,8 +888,8 @@ export async function saveCohort(input: {
       await withFirestoreRetry(() =>
         setDoc(doc(db, 'cohorts', cohortId), {
           name: clampString(input.name, FIELD_LIMITS.cohortNameMax),
-          description: clampString(input.description, FIELD_LIMITS.cohortDescMax),
-          termLabel: clampString(input.termLabel, FIELD_LIMITS.termLabelMax),
+          description: packedDesc,
+          termLabel: safeTermLabel,
           isActive: input.isActive,
           requiresCode: input.requiresCode,
           accessCodeHash,
@@ -625,9 +900,214 @@ export async function saveCohort(input: {
       );
     }
     invalidateMemoryPrefix('cohorts:');
+    invalidateMemoryPrefix(`cohort:${cohortId}`);
+    invalidateCohortCatalog(cohortId);
     return cohortId;
   } catch (error) {
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function updateCohortLevels(input: {
+  cohort: Cohort;
+  levels: string[];
+  activeLevel: string;
+}): Promise<void> {
+  const safeActive = clampString(input.activeLevel, FIELD_LIMITS.termLabelMax);
+  if (!safeActive) {
+    throw new Error('أدخل اسم المستوى أولاً.');
+  }
+  const normalizedLevels = normalizeLevelsList(input.levels, safeActive);
+  const packedDesc = packCohortDescription(input.cohort.description, normalizedLevels, safeActive);
+  const path = `cohorts/${input.cohort.id}`;
+
+  try {
+    await withFirestoreRetry(() =>
+      updateDoc(doc(db, 'cohorts', input.cohort.id), {
+        termLabel: safeActive,
+        description: packedDesc,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    invalidateMemoryPrefix('cohorts:');
+    invalidateMemoryPrefix(`cohort:${input.cohort.id}`);
+    invalidateCohortCatalog(input.cohort.id);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function renameCohortLevel(input: {
+  cohort: Cohort;
+  oldLevel: string;
+  newLevel: string;
+}): Promise<void> {
+  const oldClean = clampString(input.oldLevel, FIELD_LIMITS.termLabelMax);
+  const newClean = clampString(input.newLevel, FIELD_LIMITS.termLabelMax);
+  if (newClean.length < 2) {
+    throw new Error('يجب أن يتكون اسم المستوى من حرفين على الأقل.');
+  }
+  if (oldClean === newClean) return;
+
+  const existingLevels = getCohortLevels(input.cohort);
+  if (existingLevels.some((l) => l === newClean && l !== oldClean)) {
+    throw new Error(`المستوى "${newClean}" موجود بالفعل في هذه الدفعة.`);
+  }
+
+  const nextLevels = existingLevels.some((l) => l === oldClean)
+    ? existingLevels.map((l) => (l === oldClean ? newClean : l))
+    : [...existingLevels, newClean];
+  const nextActive = input.cohort.termLabel === oldClean ? newClean : input.cohort.termLabel;
+  const packedDesc = packCohortDescription(input.cohort.description, nextLevels, nextActive);
+  const path = `cohorts/${input.cohort.id}`;
+
+  try {
+    await withFirestoreRetry(() =>
+      updateDoc(doc(db, 'cohorts', input.cohort.id), {
+        termLabel: nextActive,
+        description: packedDesc,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    const lecSnap = await withFirestoreRetry(() =>
+      getDocs(query(collection(db, 'lectures'), where('cohortId', '==', input.cohort.id), limit(1000)))
+    );
+
+    const updates: Array<{ ref: (typeof lecSnap.docs)[number]['ref']; summary: string }> = [];
+    for (const d of lecSnap.docs) {
+      const data = d.data() as Omit<Lecture, 'id'>;
+      if (isScheduleMetaLecture(data)) {
+        const schedMap = unpackLevelSchedulesSummary(data.summary);
+        if (schedMap[oldClean]) {
+          const moved: CohortLevelSchedulesMap = { ...schedMap };
+          moved[newClean] = moved[oldClean];
+          delete moved[oldClean];
+          cohortSchedulesCache.set(input.cohort.id, moved);
+          updates.push({
+            ref: d.ref,
+            summary: packLevelSchedulesSummary(moved),
+          });
+        }
+        continue;
+      }
+
+      const hydrated = hydrateLectureDoc(d.id, data);
+      if (resolveLectureLevel(hydrated, input.cohort) === oldClean) {
+        updates.push({
+          ref: d.ref,
+          summary: packLectureSummary(hydrated.summary, newClean),
+        });
+      }
+    }
+
+    for (let i = 0; i < updates.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const item of updates.slice(i, i + 400)) {
+        batch.update(item.ref, {
+          summary: item.summary,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await withFirestoreRetry(() => batch.commit());
+    }
+
+    invalidateMemoryPrefix('cohorts:');
+    invalidateMemoryPrefix(`cohort:${input.cohort.id}`);
+    invalidateMemoryPrefix('lectures:');
+    invalidateCohortCatalog(input.cohort.id);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveCohortLevelSchedule(input: {
+  cohort: Cohort;
+  levelName: string;
+  schedule: LevelWeeklySchedule;
+}): Promise<CohortLevelSchedulesMap> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
+
+  const cleanLevel = clampString(input.levelName, FIELD_LIMITS.termLabelMax);
+  if (!cleanLevel) {
+    throw new Error('حدد المستوى أولاً.');
+  }
+
+  const cleanSchedule: LevelWeeklySchedule = {
+    lectureItems: (input.schedule.lectureItems || [])
+      .map((s) => ({
+        day: clampString(s.day, 30),
+        label: clampString(s.label, 120),
+        ...(s.time?.trim() ? { time: clampString(s.time, 30) } : {}),
+      }))
+      .filter((s) => s.day && s.label),
+    quizItems: (input.schedule.quizItems || [])
+      .map((s) => ({
+        day: clampString(s.day, 30),
+        label: clampString(s.label, 120),
+        ...(s.time?.trim() ? { time: clampString(s.time, 30) } : {}),
+      }))
+      .filter((s) => s.day && s.label),
+  };
+
+  const docId = cohortScheduleDocIds.get(input.cohort.id) || makeScheduleDocId(input.cohort.id);
+  const docRef = doc(db, 'lectures', docId);
+  const path = `lectures/${docId}`;
+
+  try {
+    const existingSnap = await withFirestoreRetry(() => getDoc(docRef));
+    const baseMap: CohortLevelSchedulesMap = existingSnap.exists()
+      ? unpackLevelSchedulesSummary((existingSnap.data() as { summary?: string }).summary)
+      : { ...getCachedCohortLevelSchedules(input.cohort.id) };
+
+    const nextMap: CohortLevelSchedulesMap = { ...baseMap };
+    if (cleanSchedule.lectureItems.length === 0 && cleanSchedule.quizItems.length === 0) {
+      delete nextMap[cleanLevel];
+    } else {
+      nextMap[cleanLevel] = cleanSchedule;
+    }
+
+    const packedSummary = packLevelSchedulesSummary(nextMap);
+
+    if (existingSnap.exists()) {
+      await withFirestoreRetry(() =>
+        updateDoc(docRef, {
+          summary: packedSummary,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    } else {
+      const baseDate = new Date('2020-01-01T00:00:00.000Z');
+      await withFirestoreRetry(() =>
+        setDoc(docRef, {
+          cohortId: input.cohort.id,
+          title: SCHEDULE_META_TITLE,
+          subject: 'مادة المنهج',
+          lecturerName: 'جدول المستويات',
+          orderIndex: 0,
+          releaseAt: baseDate.toISOString(),
+          releaseTimestamp: Timestamp.fromDate(baseDate),
+          durationMinutes: 1,
+          videoUrl: '',
+          audioUrl: '',
+          summary: packedSummary,
+          materials: [],
+          isPublished: true,
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+
+    cohortScheduleDocIds.set(input.cohort.id, docId);
+    cohortSchedulesCache.set(input.cohort.id, nextMap);
+    invalidateMemoryPrefix('lectures:');
+    invalidateCohortCatalog(input.cohort.id);
+    return nextMap;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
@@ -635,7 +1115,12 @@ export async function deleteCohort(cohortId: string): Promise<void> {
   const path = `cohorts/${cohortId}`;
   try {
     await withFirestoreRetry(() => deleteDoc(doc(db, 'cohorts', cohortId)));
+    const schedDocId = cohortScheduleDocIds.get(cohortId) || makeScheduleDocId(cohortId);
+    await deleteDoc(doc(db, 'lectures', schedDocId)).catch(() => {});
+    cohortScheduleDocIds.delete(cohortId);
+    cohortSchedulesCache.delete(cohortId);
     invalidateMemoryPrefix('cohorts:');
+    invalidateMemoryPrefix(`cohort:${cohortId}`);
     invalidateCohortCatalog(cohortId);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -1133,8 +1618,21 @@ export async function listLecturesForCohort(
               limit(1000)
             );
         const snap = await withFirestoreRetry(() => getDocs(q));
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Lecture, 'id'>) }));
-        return list.sort((a, b) => a.orderIndex - b.orderIndex);
+        const list: Lecture[] = [];
+        let foundSchedules: CohortLevelSchedulesMap | null = null;
+        for (const d of snap.docs) {
+          const data = d.data() as Omit<Lecture, 'id'>;
+          if (isScheduleMetaLecture(data)) {
+            foundSchedules = unpackLevelSchedulesSummary(data.summary);
+            cohortScheduleDocIds.set(cohortId, d.id);
+            continue;
+          }
+          list.push(hydrateLectureDoc(d.id, data));
+        }
+        cohortSchedulesCache.set(cohortId, foundSchedules || {});
+        return list.sort(
+          (a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt)
+        );
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
       }
@@ -1150,8 +1648,24 @@ export async function listAllLectures(forceRefresh = false): Promise<Lecture[]> 
     MEMORY_CACHE_CATALOG_MS,
     async () => {
       try {
-        const list = await fetchAllCollectionDocsPaginated<Omit<Lecture, 'id'>>(path, 1500);
-        return list.sort((a, b) => a.orderIndex - b.orderIndex);
+        const rawList = await fetchAllCollectionDocsPaginated<Omit<Lecture, 'id'>>(path, 1500);
+        const list: Lecture[] = [];
+        const foundByCohort = new Map<string, CohortLevelSchedulesMap>();
+        for (const item of rawList) {
+          if (isScheduleMetaLecture(item)) {
+            foundByCohort.set(item.cohortId, unpackLevelSchedulesSummary(item.summary));
+            cohortScheduleDocIds.set(item.cohortId, item.id);
+            continue;
+          }
+          list.push(hydrateLectureDoc(item.id, item));
+        }
+        cohortSchedulesCache.clear();
+        foundByCohort.forEach((schedMap, cId) => {
+          cohortSchedulesCache.set(cId, schedMap);
+        });
+        return list.sort(
+          (a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt)
+        );
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
       }
@@ -1163,6 +1677,7 @@ export async function listAllLectures(forceRefresh = false): Promise<Lecture[]> 
 export async function saveLecture(input: {
   id?: string;
   cohortId: string;
+  levelName?: string;
   title: string;
   subject: SubjectName;
   lecturerName: string;
@@ -1195,6 +1710,7 @@ export async function saveLecture(input: {
     }));
 
   const safeAudioUrl = clampString(input.audioUrl || '', FIELD_LIMITS.videoUrlMax);
+  const packedSummary = packLectureSummary(input.summary, input.levelName);
 
   try {
     if (input.id) {
@@ -1209,7 +1725,7 @@ export async function saveLecture(input: {
         durationMinutes: Math.max(1, Math.min(600, Math.round(input.durationMinutes))),
         videoUrl: clampString(input.videoUrl, FIELD_LIMITS.videoUrlMax),
         audioUrl: safeAudioUrl,
-        summary: clampString(input.summary, FIELD_LIMITS.summaryMax),
+        summary: packedSummary,
         materials: sanitizedMaterials,
         isPublished: input.isPublished,
         updatedAt: serverTimestamp(),
@@ -1226,7 +1742,7 @@ export async function saveLecture(input: {
         durationMinutes: Math.max(1, Math.min(600, Math.round(input.durationMinutes))),
         videoUrl: clampString(input.videoUrl, FIELD_LIMITS.videoUrlMax),
         audioUrl: safeAudioUrl,
-        summary: clampString(input.summary, FIELD_LIMITS.summaryMax),
+        summary: packedSummary,
         materials: sanitizedMaterials,
         isPublished: input.isPublished,
         createdBy: uid,
@@ -1247,6 +1763,7 @@ export async function bulkImportLectures(input: {
   rows: Array<{
     title: string;
     subject: SubjectName;
+    levelName?: string;
     lecturerName: string;
     orderIndex: number;
     releaseAt: string;
@@ -1305,7 +1822,7 @@ export async function bulkImportLectures(input: {
           durationMinutes: Math.max(1, Math.min(600, Math.round(row.durationMinutes || 45))),
           videoUrl: clampString(row.videoUrl || '', FIELD_LIMITS.videoUrlMax),
           audioUrl: clampString(row.audioUrl || '', FIELD_LIMITS.videoUrlMax),
-          summary: clampString(row.summary || '', FIELD_LIMITS.summaryMax),
+          summary: packLectureSummary(row.summary || '', row.levelName),
           materials: sanitizedMaterials,
           isPublished: row.isPublished,
           createdBy: uid,
@@ -1465,7 +1982,24 @@ export async function deleteQuiz(quizId: string): Promise<void> {
   const path = `quizzes/${quizId}`;
   try {
     await withFirestoreRetry(() => deleteDoc(doc(db, 'quizzes', quizId)));
+
+    // Cascade-delete all student submissions belonging to the deleted quiz
+    const subsQuery = query(
+      collection(db, 'quizSubmissions'),
+      where('quizId', '==', quizId),
+      limit(400)
+    );
+    for (let page = 0; page < 100; page += 1) {
+      const snap = await withFirestoreRetry(() => getDocs(subsQuery));
+      if (snap.empty) break;
+      const batch = writeBatch(db);
+      snap.docs.forEach((d) => batch.delete(d.ref));
+      await withFirestoreRetry(() => batch.commit());
+      if (snap.docs.length < 400) break;
+    }
+
     invalidateMemoryPrefix('quizzes:');
+    invalidateMemoryPrefix('submissions:');
     invalidateCohortCatalog();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
