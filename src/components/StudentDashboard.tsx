@@ -11,7 +11,6 @@ import {
   HardDriveDownload,
   Lock,
   Play,
-  RefreshCw,
   Search,
   UserPlus,
   X,
@@ -70,8 +69,6 @@ interface StudentDashboardProps {
   onBack: () => void;
   onNavigate: (section: ActiveSection) => void;
   onSubmissionAdded: (sub: QuizSubmission) => void;
-  onRefreshData?: () => void;
-  refreshingData?: boolean;
   supervisorCohortMode?: {
     cohorts: Cohort[];
     selectedCohortId: string;
@@ -98,11 +95,8 @@ export function StudentDashboard({
   onBack,
   onNavigate,
   onSubmissionAdded,
-  onRefreshData,
-  refreshingData = false,
   supervisorCohortMode,
 }: StudentDashboardProps) {
-  const [lectureSearch, setLectureSearch] = useState('');
   const [subjectSearch, setSubjectSearch] = useState('');
   const [subjectVisibleCount, setSubjectVisibleCount] = useState(16);
   const [quizzesVisibleCount, setQuizzesVisibleCount] = useState(24);
@@ -322,31 +316,13 @@ export function StudentDashboard({
     );
   }, [normalizedSubjectSearch, subjectAllLectures]);
 
-  const normalizedSearch = lectureSearch.trim().toLowerCase();
-
-  const filteredLectures = useMemo(() => {
-    const base = normalizedSearch ? releasedLectures : thisWeekLectures;
-    if (!normalizedSearch) return base;
-    return base.filter(
-      (l) =>
-        l.title.toLowerCase().includes(normalizedSearch) ||
-        l.lecturerName.toLowerCase().includes(normalizedSearch) ||
-        l.subject.toLowerCase().includes(normalizedSearch) ||
-        l.materials.some(
-          (m) =>
-            m.title.toLowerCase().includes(normalizedSearch) ||
-            getMaterialTypeLabel(m.type).toLowerCase().includes(normalizedSearch)
-        )
-    );
-  }, [normalizedSearch, releasedLectures, thisWeekLectures]);
-
   const subjectGroupsToShow = useMemo(
     () =>
       SUBJECT_OPTIONS.map((subj) => ({
         subject: subj,
-        items: filteredLectures.filter((l) => l.subject === subj),
+        items: thisWeekLectures.filter((l) => l.subject === subj),
       })).filter((g) => g.items.length > 0),
-    [filteredLectures]
+    [thisWeekLectures]
   );
 
   // Trigger memo/render refresh when offline media changes
@@ -809,7 +785,7 @@ export function StudentDashboard({
       )}
 
       {/* Compact Student Greeting & Side Grade Average */}
-      <section className="bg-white border border-[#E8DFC8] rounded-xl px-5 py-4 sm:px-6 sm:py-5 flex flex-wrap items-center justify-between gap-4">
+      <section className="bg-white border border-[#E8DFC8] rounded-xl px-5 py-4 sm:px-6 sm:py-5 flex items-center justify-between gap-4">
         <div className="space-y-1 min-w-0">
           <p className="text-xs font-medium text-[#9E6B0D] truncate">
             {student.cohortName} · {student.email}
@@ -819,28 +795,11 @@ export function StudentDashboard({
           </h1>
         </div>
 
-        <div className="flex items-center gap-3 sm:gap-4 shrink-0">
-          {onRefreshData && (
-            <button
-              type="button"
-              onClick={onRefreshData}
-              disabled={refreshingData}
-              title="تحديث المحاضرات والاختبارات"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E8DFC8] bg-[#FFFDF8] hover:bg-[#F5EFE0] text-xs font-medium text-[#0F5A45] transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${refreshingData ? 'animate-spin' : ''}`}
-              />
-              <span>{refreshingData ? 'جارٍ التحديث...' : 'تحديث البيانات'}</span>
-            </button>
-          )}
-
-          <div className="border-r border-[#E8DFC8] pr-4 sm:pr-6 text-center shrink-0">
-            <p className="text-[11px] text-slate-500 whitespace-nowrap">متوسط الدرجات</p>
-            <p className="text-xl sm:text-2xl font-bold text-[#0F5A45] tabular-nums mt-0.5">
-              {submissions.length > 0 ? `${avgScore}%` : '—'}
-            </p>
-          </div>
+        <div className="border-r border-[#E8DFC8] pr-4 sm:pr-6 text-center shrink-0">
+          <p className="text-[11px] text-slate-500 whitespace-nowrap">متوسط الدرجات</p>
+          <p className="text-xl sm:text-2xl font-bold text-[#0F5A45] tabular-nums mt-0.5">
+            {submissions.length > 0 ? `${avgScore}%` : '—'}
+          </p>
         </div>
       </section>
 
@@ -906,72 +865,59 @@ export function StudentDashboard({
             </div>
           </div>
 
-          {/* Search Bar Across Subjects, Lectures, Lecturers & Materials */}
-          <div className="bg-white border border-[#E8DFC8] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-base sm:text-lg font-bold text-[#082E23]">
-              {normalizedSearch ? 'نتائج البحث' : 'المحاضرات خلال الأسبوع الحالي'}
-            </h2>
-
-            <div className="relative min-w-[240px] w-full sm:w-80">
-              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
-              <input
-                type="text"
-                value={lectureSearch}
-                onChange={(e) => setLectureSearch(e.target.value)}
-                placeholder="ابحث في المواد أو المحاضرات أو المرفقات..."
-                className="w-full pr-9 pl-8 py-2 border border-[#DDD2B5] rounded-lg text-xs text-[#082E23] bg-[#FFFDF8] focus:outline-none focus:border-[#0F5A45]"
-              />
-              {lectureSearch && (
-                <button
-                  type="button"
-                  onClick={() => setLectureSearch('')}
-                  aria-label="مسح البحث"
-                  className="absolute left-2.5 top-2.5 text-slate-400 hover:text-[#082E23] cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+          {/* Current Week Lectures — Unified directly with weekly subject groups */}
+          <div className="space-y-5 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8DFC8] pb-3">
+              <div className="space-y-0.5">
+                <h2 className="text-lg font-bold text-[#082E23]">
+                  المحاضرات خلال الأسبوع الحالي
+                </h2>
+                <p className="text-xs text-slate-500">
+                  أحدث المحاضرات المنشورة هذا الأسبوع مرتبة حسب المادة
+                </p>
+              </div>
+              <span className="text-xs font-medium text-[#0F5A45] tabular-nums">
+                {thisWeekLectures.length > 0
+                  ? `${thisWeekLectures.length} ${thisWeekLectures.length === 1 ? 'محاضرة' : 'محاضرات'}`
+                  : 'لا توجد محاضرات هذا الأسبوع'}
+              </span>
             </div>
-          </div>
 
-          {filteredLectures.length === 0 ? (
-            <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center space-y-2">
-              <BookOpen className="w-8 h-8 text-[#C89020] mx-auto" />
-              <p className="text-slate-700 font-medium">
-                {normalizedSearch
-                  ? 'لا توجد محاضرات مطابقة لبحثك حالياً.'
-                  : 'لم تنزل محاضرات جديدة خلال هذا الأسبوع بعد.'}
-              </p>
-              {!normalizedSearch && (
+            {thisWeekLectures.length === 0 ? (
+              <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center space-y-2">
+                <BookOpen className="w-8 h-8 text-[#C89020] mx-auto" />
+                <p className="text-slate-700 font-medium">
+                  لم تنزل محاضرات جديدة خلال هذا الأسبوع بعد.
+                </p>
                 <p className="text-xs text-slate-500">
                   اضغط على أي مادة بالأعلى للانتقال إلى صفحتها واستعراض جميع المحاضرات السابقة المتاحة.
                 </p>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-8">
-              {subjectGroupsToShow.map((group) => (
-                <div key={group.subject} className="space-y-4">
-                  <div className="flex items-center justify-between border-b border-[#E8DFC8] pb-2.5">
-                    <button
-                      type="button"
-                      onClick={() => onSelectSubjectPage(group.subject)}
-                      className="text-xl font-bold text-[#082E23] hover:text-[#0F5A45] inline-flex items-center gap-2 cursor-pointer"
-                    >
-                      <span>مادة {group.subject}</span>
-                      <ArrowLeft className="w-4 h-4 text-[#C89020]" />
-                    </button>
-                    <span className="text-xs text-slate-500 tabular-nums">
-                      {group.items.length} محاضرات {normalizedSearch ? '' : 'هذا الأسبوع'}
-                    </span>
+              </div>
+            ) : (
+              <div className="space-y-8">
+                {subjectGroupsToShow.map((group) => (
+                  <div key={group.subject} className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => onSelectSubjectPage(group.subject)}
+                        className="text-lg font-bold text-[#082E23] hover:text-[#0F5A45] inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <span>مادة {group.subject}</span>
+                        <ArrowLeft className="w-4 h-4 text-[#C89020]" />
+                      </button>
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        {group.items.length} محاضرات هذا الأسبوع
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      {group.items.map((lecture, idx) => renderLectureCard(lecture, idx))}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    {group.items.map((lecture, idx) => renderLectureCard(lecture, idx))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+                ))}
+              </div>
+            )}
+          </div>
         </section>
       )}
 

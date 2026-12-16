@@ -10,11 +10,13 @@ import {
 } from 'react';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import {
+  BarChart3,
   BookOpen,
   CalendarClock,
   ClipboardCheck,
   Edit3,
   FileSpreadsheet,
+  FileText,
   KeyRound,
   Plus,
   RefreshCw,
@@ -58,6 +60,7 @@ import {
   updateStudentProfileAdmin,
   updateStudentStatus,
 } from '../lib/academyService';
+import { parseQuizFromWordFile } from '../lib/wordQuizParser';
 import {
   formatArabicDateShort,
   fromLocalDateTimeInput,
@@ -86,7 +89,7 @@ interface AdminConsoleProps {
   onDataChanged: (scope?: 'cohorts' | 'lectures' | 'quizzes' | 'admins') => void;
 }
 
-type AdminTab = 'cohorts' | 'lectures' | 'quizzes' | 'students' | 'admins';
+type AdminTab = 'cohorts' | 'lectures' | 'quizzes' | 'students' | 'results' | 'admins';
 
 export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const isPrimaryAdmin =
@@ -128,10 +131,11 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [importCohortId, setImportCohortId] = useState('');
   const [singleStudentName, setSingleStudentName] = useState('');
   const [singleStudentEmail, setSingleStudentEmail] = useState('');
+  const [singleStudentPhone, setSingleStudentPhone] = useState('');
   const [singleStudentPassword, setSingleStudentPassword] = useState('123456');
   const [singleStudentMustChange, setSingleStudentMustChange] = useState(true);
   const [parsedExcelRows, setParsedExcelRows] = useState<
-    Array<{ fullName: string; email: string; password?: string }>
+    Array<{ fullName: string; email: string; phone?: string; password?: string }>
   >([]);
   const [excelInvalidCount, setExcelInvalidCount] = useState(0);
   const [excelFileName, setExcelFileName] = useState('');
@@ -139,6 +143,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [studentRosterSearch, setStudentRosterSearch] = useState('');
   const [editingStudentKey, setEditingStudentKey] = useState<string | null>(null);
   const [editStudentName, setEditStudentName] = useState('');
+  const [editStudentPhone, setEditStudentPhone] = useState('');
   const [editStudentCohortId, setEditStudentCohortId] = useState('');
   const [resettingStudentKey, setResettingStudentKey] = useState<string | null>(null);
   const [resetStudentPassInput, setResetStudentPassInput] = useState('123456');
@@ -185,6 +190,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   // Quiz Form State
   const [editingQuizId, setEditingQuizId] = useState<string | undefined>();
   const [quizCohortId, setQuizCohortId] = useState('');
+  const [quizFormSubject, setQuizFormSubject] = useState<string>('all');
   const [quizLectureId, setQuizLectureId] = useState('');
   const [quizInstructions, setQuizInstructions] = useState(
     'أجب عن جميع الأسئلة قبل انتهاء الوقت المحدد.'
@@ -201,6 +207,13 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([
     { prompt: '', options: ['', '', '', ''], correctIndex: 0 },
   ]);
+  const [wordFileName, setWordFileName] = useState('');
+  const [wordImporting, setWordImporting] = useState(false);
+  const [wordImportInfo, setWordImportInfo] = useState<{
+    count: number;
+    autoAnswers: number;
+    warnings: string[];
+  } | null>(null);
 
   const refreshCohorts = async () => {
     const cList = await listCohorts(false, true);
@@ -283,7 +296,14 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       if (!lecCohortId && cList[0]) setLecCohortId(cList[0].id);
       if (!quizCohortId && cList[0]) setQuizCohortId(cList[0].id);
       if (!importCohortId && cList[0]) setImportCohortId(cList[0].id);
-      if (!quizLectureId && lList[0]) setQuizLectureId(lList[0].id);
+      if (!quizLectureId && lList[0]) {
+        const firstCohortId = quizCohortId || cList[0]?.id;
+        const firstCohortLec = lList.find((l) => l.cohortId === firstCohortId) || lList[0];
+        if (firstCohortLec) {
+          setQuizFormSubject(firstCohortLec.subject);
+          setQuizLectureId(firstCohortLec.id);
+        }
+      }
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -303,7 +323,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   }, []);
 
   useEffect(() => {
-    if (tab === 'students') {
+    if (tab === 'students' || tab === 'results') {
       void ensureStudentsLoaded(false);
     }
   }, [tab, ensureStudentsLoaded]);
@@ -433,6 +453,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
       let nameIdx = -1;
       let emailIdx = -1;
+      let phoneIdx = -1;
       let passIdx = -1;
       let startRow = 0;
       const firstRow = (rows[0] || []).map((c) => String(c || '').trim().toLowerCase());
@@ -469,13 +490,31 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         ) {
           passIdx = idx;
         }
+        if (
+          phoneIdx === -1 &&
+          idx !== passIdx &&
+          idx !== emailIdx &&
+          (cell.includes('هاتف') ||
+            cell.includes('تليفون') ||
+            cell.includes('موبايل') ||
+            cell.includes('جوال') ||
+            cell.includes('واتس') ||
+            cell.includes('رقم') ||
+            cell.includes('phone') ||
+            cell.includes('mobile') ||
+            cell.includes('tel') ||
+            cell.includes('whatsapp'))
+        ) {
+          phoneIdx = idx;
+        }
       });
-      if (nameIdx !== -1 || emailIdx !== -1 || passIdx !== -1) {
+      if (nameIdx !== -1 || emailIdx !== -1 || phoneIdx !== -1 || passIdx !== -1) {
         startRow = 1;
       }
 
       const emailRegex = /^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/i;
-      const valid: Array<{ fullName: string; email: string; password?: string }> = [];
+      const phoneFallbackRegex = /^\+?[0-9٠-٩][0-9٠-٩\s\-()]{7,19}$/;
+      const valid: Array<{ fullName: string; email: string; phone?: string; password?: string }> = [];
       let invalid = 0;
 
       for (let r = startRow; r < rows.length; r++) {
@@ -488,10 +527,33 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
           detectedEmail = cells.find((c) => emailRegex.test(c)) || '';
         }
 
+        let detectedPhone = phoneIdx !== -1 ? (cells[phoneIdx] || '').trim() : '';
+        if (!detectedPhone) {
+          detectedPhone =
+            cells.find(
+              (c, cIdx) =>
+                cIdx !== emailIdx &&
+                cIdx !== nameIdx &&
+                cIdx !== passIdx &&
+                phoneFallbackRegex.test(c)
+            ) || '';
+        }
+        const normalizedPhone = detectedPhone
+          .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+          .trim()
+          .slice(0, FIELD_LIMITS.phoneMax);
+
         let detectedName = nameIdx !== -1 ? cells[nameIdx] || '' : '';
         if (!detectedName || emailRegex.test(detectedName)) {
           detectedName =
-            cells.find((c) => c && c !== detectedEmail && !emailRegex.test(c)) || '';
+            cells.find(
+              (c) =>
+                c &&
+                c !== detectedEmail &&
+                c !== detectedPhone &&
+                !emailRegex.test(c) &&
+                !phoneFallbackRegex.test(c)
+            ) || '';
         }
 
         const detectedPass = passIdx !== -1 ? (cells[passIdx] || '').trim() : '';
@@ -500,6 +562,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
           valid.push({
             fullName: detectedName,
             email: sanitizeEmailInput(detectedEmail).toLowerCase(),
+            phone: normalizedPhone || undefined,
             password: detectedPass.length >= 6 ? detectedPass : undefined,
           });
         } else {
@@ -598,6 +661,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
           {
             fullName: cleanName,
             email: cleanEmail,
+            phone: singleStudentPhone.trim() || undefined,
             password: cleanPass,
             mustChangePassword: singleStudentMustChange,
           },
@@ -605,6 +669,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       });
       setSingleStudentName('');
       setSingleStudentEmail('');
+      setSingleStudentPhone('');
       setSingleStudentPassword('123456');
       setSingleStudentMustChange(true);
       setFeedback({
@@ -635,14 +700,64 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     setQuizPassing(60);
     setQuizPublished(true);
     setQuizQuestions([{ prompt: '', options: ['', '', '', ''], correctIndex: 0 }]);
+    setWordFileName('');
+    setWordImportInfo(null);
+  };
+
+  const handleQuizWordFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setWordFileName(file.name);
+    setWordImporting(true);
+    setWordImportInfo(null);
+    setFeedback(null);
+    try {
+      const parsed = await parseQuizFromWordFile(file);
+      if (parsed.questions.length === 0) {
+        setFeedback({
+          type: 'err',
+          text: 'لم يتم التعرف على أسئلة داخل الملف. تأكد من ترقيم الأسئلة (1. ثم الخيارات أ. ب. ج. د. أو صح/خطأ) ووجود نص قابل للقراءة.',
+        });
+        return;
+      }
+      setQuizQuestions(parsed.questions);
+      setWordImportInfo({
+        count: parsed.questions.length,
+        autoAnswers: parsed.autoDetectedAnswersCount,
+        warnings: parsed.warnings,
+      });
+      setFeedback({
+        type: 'ok',
+        text: `تم استخراج ${parsed.questions.length} سؤالاً من الملف وتعبئتها بالأسفل. راجعها ثم اضغط "${
+          editingQuizId ? 'حفظ تعديلات الاختبار' : 'اعتماد ونشر الاختبار'
+        }".`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'تعذر قراءة الملف. تأكد من رفع ملف بصيغة .docx أو .pdf أو .txt.',
+      });
+    } finally {
+      setWordImporting(false);
+      e.target.value = '';
+    }
   };
 
   const handleSaveQuiz = async (e: FormEvent) => {
     e.preventDefault();
     const targetCohort = quizCohortId || cohorts[0]?.id;
     const cohortLectures = lectures.filter((l) => l.cohortId === targetCohort);
+    const subjectScopedLectures =
+      quizFormSubject === 'all'
+        ? cohortLectures
+        : cohortLectures.filter((l) => l.subject === quizFormSubject);
     const targetLecture =
-      cohortLectures.find((l) => l.id === quizLectureId) || cohortLectures[0];
+      cohortLectures.find((l) => l.id === quizLectureId) ||
+      subjectScopedLectures[0] ||
+      cohortLectures[0];
     if (!targetCohort || !targetLecture) {
       setFeedback({ type: 'err', text: 'اختر دفعة ومحاضرة مرتبطة بالاختبار أولاً.' });
       return;
@@ -735,6 +850,38 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     return map;
   }, [lectures]);
 
+  const activeQuizCohortId = quizCohortId || cohorts[0]?.id || '';
+
+  const quizCohortLectures = useMemo(() => {
+    return lectures
+      .filter((l) => l.cohortId === activeQuizCohortId)
+      .sort((a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt));
+  }, [lectures, activeQuizCohortId]);
+
+  const quizSubjectStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const lec of quizCohortLectures) {
+      counts.set(lec.subject, (counts.get(lec.subject) || 0) + 1);
+    }
+    const ordered: Array<{ subject: string; count: number }> = [];
+    for (const subj of SUBJECT_OPTIONS) {
+      const c = counts.get(subj);
+      if (c) ordered.push({ subject: subj, count: c });
+    }
+    counts.forEach((c, subj) => {
+      if (!ordered.some((o) => o.subject === subj)) {
+        ordered.push({ subject: subj, count: c });
+      }
+    });
+    return ordered;
+  }, [quizCohortLectures]);
+
+  const quizFilteredFormLectures = useMemo(() => {
+    if (quizFormSubject === 'all') return quizCohortLectures;
+    const matches = quizCohortLectures.filter((l) => l.subject === quizFormSubject);
+    return matches.length > 0 ? matches : quizCohortLectures;
+  }, [quizCohortLectures, quizFormSubject]);
+
   const filteredAdminLectures = useMemo(() => {
     const q = lecFilterSearch.trim().toLowerCase();
     return lectures.filter((lec) => {
@@ -789,6 +936,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         studentDocId: st.id,
         fullName: st.fullName,
         email: st.email,
+        phone: st.phone || '',
         cohortId: st.cohortId,
         cohortName: cohortMap.get(st.cohortId) || st.cohortName || st.cohortId,
         status: st.status === 'suspended' ? 'suspended' : 'active',
@@ -801,6 +949,9 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       const existing = byEmail.get(normEmail);
       if (existing) {
         existing.preEnrolledId = entry.id;
+        if (!existing.phone && entry.phone) {
+          existing.phone = entry.phone;
+        }
         continue;
       }
       byEmail.set(normEmail, {
@@ -808,6 +959,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         preEnrolledId: entry.id,
         fullName: entry.fullName,
         email: entry.email,
+        phone: entry.phone || '',
         cohortId: entry.cohortId,
         cohortName: cohortMap.get(entry.cohortId) || entry.cohortName || entry.cohortId,
         status: entry.status === 'claimed' ? 'active' : 'pending',
@@ -830,6 +982,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       return (
         row.fullName.toLowerCase().includes(q) ||
         row.email.toLowerCase().includes(q) ||
+        (row.phone || '').toLowerCase().includes(q) ||
         row.cohortName.toLowerCase().includes(q)
       );
     });
@@ -901,8 +1054,18 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
             tab === 'students' ? 'bg-white text-[#0F5A45] shadow-sm' : 'text-slate-600 hover:text-[#082E23]'
           }`}
         >
-          <ClipboardCheck className="w-4 h-4" />
-          <span>الطلبة والنتائج{studentsLoaded ? ` (${unifiedStudents.length})` : ''}</span>
+          <UserPlus className="w-4 h-4" />
+          <span>الطلبة{studentsLoaded ? ` (${unifiedStudents.length})` : ''}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('results')}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+            tab === 'results' ? 'bg-white text-[#0F5A45] shadow-sm' : 'text-slate-600 hover:text-[#082E23]'
+          }`}
+        >
+          <BarChart3 className="w-4 h-4" />
+          <span>نتائج الاختبارات{studentsLoaded ? ` (${submissions.length})` : ''}</span>
         </button>
         {isPrimaryAdmin && (
           <button
@@ -1532,15 +1695,29 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-3">
                   <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700">الدفعة</label>
+                    <label className="block text-xs font-medium text-slate-700">1. الدفعة</label>
                     <select
-                      value={quizCohortId || cohorts[0]?.id || ''}
+                      value={activeQuizCohortId}
                       onChange={(e) => {
-                        setQuizCohortId(e.target.value);
-                        const firstLec = lectures.find((l) => l.cohortId === e.target.value);
-                        if (firstLec) setQuizLectureId(firstLec.id);
+                        const nextCohortId = e.target.value;
+                        setQuizCohortId(nextCohortId);
+                        const cohortLecs = lectures
+                          .filter((l) => l.cohortId === nextCohortId)
+                          .sort((a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt));
+                        const sameSubjLec =
+                          quizFormSubject !== 'all'
+                            ? cohortLecs.find((l) => l.subject === quizFormSubject)
+                            : undefined;
+                        const target = sameSubjLec || cohortLecs[0];
+                        if (target) {
+                          setQuizFormSubject(target.subject);
+                          setQuizLectureId(target.id);
+                        } else {
+                          setQuizFormSubject('all');
+                          setQuizLectureId('');
+                        }
                       }}
                       className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg bg-white text-sm"
                     >
@@ -1552,20 +1729,72 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     </select>
                   </div>
 
+                  {quizSubjectStats.length > 0 && (
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-medium text-slate-700">
+                        2. اختر المادة أولاً
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {quizSubjectStats.map(({ subject, count }) => {
+                          const isSelected = quizFormSubject === subject;
+                          return (
+                            <button
+                              key={subject}
+                              type="button"
+                              onClick={() => {
+                                setQuizFormSubject(subject);
+                                const firstInSubj = quizCohortLectures.find((l) => l.subject === subject);
+                                if (firstInSubj) {
+                                  setQuizLectureId(firstInSubj.id);
+                                }
+                              }}
+                              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#0F5A45] border-[#0F5A45] text-white'
+                                  : 'bg-[#FBF9F4] border-[#DDD2B5] text-[#082E23] hover:bg-[#F5EFE0]'
+                              }`}
+                            >
+                              {subject}{' '}
+                              <span className={isSelected ? 'text-white/85' : 'text-slate-500'}>
+                                ({count})
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700">المحاضرة المرتبطة</label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      3. المحاضرة المرتبطة{' '}
+                      {quizFormSubject !== 'all' && (
+                        <span className="text-[#0F5A45] font-semibold">({quizFormSubject})</span>
+                      )}
+                    </label>
                     <select
-                      value={quizLectureId}
-                      onChange={(e) => setQuizLectureId(e.target.value)}
+                      value={
+                        quizFilteredFormLectures.some((l) => l.id === quizLectureId)
+                          ? quizLectureId
+                          : quizFilteredFormLectures[0]?.id || ''
+                      }
+                      onChange={(e) => {
+                        setQuizLectureId(e.target.value);
+                        const chosen = quizCohortLectures.find((l) => l.id === e.target.value);
+                        if (chosen) setQuizFormSubject(chosen.subject);
+                      }}
                       className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg bg-white text-sm"
                     >
-                      {lectures
-                        .filter((l) => l.cohortId === (quizCohortId || cohorts[0]?.id))
-                        .map((l) => (
+                      {quizFilteredFormLectures.length === 0 ? (
+                        <option value="">لا توجد محاضرات في هذه الدفعة بعد</option>
+                      ) : (
+                        quizFilteredFormLectures.map((l, idx) => (
                           <option key={l.id} value={l.id}>
-                            {l.subject} — {l.title}
+                            {idx + 1}. {l.title}
+                            {quizFormSubject === 'all' ? ` (${l.subject})` : ''}
                           </option>
-                        ))}
+                        ))
+                      )}
                     </select>
                   </div>
                 </div>
@@ -1628,6 +1857,61 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   />
                 </div>
 
+                {/* Word / PDF Auto-Import Questions */}
+                <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-start gap-2.5">
+                      <FileText className="w-4 h-4 text-[#C89020] shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-bold text-[#082E23]">
+                          استيراد الأسئلة تلقائياً من ملف وورد أو PDF
+                        </p>
+                        <p className="text-[11px] text-slate-600 leading-relaxed">
+                          يدعم الاختيار من متعدد والصح والخطأ: اكتب السؤال مرقماً (<span className="font-mono">1.</span>) وحدد الإجابة بـ{' '}
+                          <span className="font-mono font-bold">*</span> أو <span className="font-semibold">(صح)/(خطأ)</span> أو سطر{' '}
+                          <span className="font-semibold">الإجابة: ب</span> أو <span className="font-semibold">الإجابة: صح</span> وسيتم تجهيز الأسئلة فوراً.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between gap-3 px-3.5 py-2 border border-dashed border-[#C89020]/70 rounded-lg bg-white hover:bg-[#F5EFE0]/70 cursor-pointer text-xs text-slate-700">
+                    <span className="inline-flex items-center gap-2 truncate">
+                      <Upload className="w-4 h-4 text-[#0F5A45] shrink-0" />
+                      <span className="truncate">
+                        {wordImporting
+                          ? 'جارٍ تحليل الملف واستخراج الأسئلة...'
+                          : wordFileName
+                          ? `تم تحميل: ${wordFileName}`
+                          : 'اضغط لاختيار ملف الأسئلة (.docx أو .pdf أو .txt)'}
+                      </span>
+                    </span>
+                    <span className="text-[#0F5A45] font-semibold shrink-0">
+                      {wordImporting ? 'جارٍ القراءة...' : 'رفع وورد أو PDF'}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".docx,.pdf,.txt,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf,text/plain"
+                      onChange={handleQuizWordFileChange}
+                      disabled={wordImporting}
+                      className="sr-only"
+                    />
+                  </label>
+
+                  {wordImportInfo && (
+                    <div className="text-[11px] bg-white border border-[#E8DFC8] rounded-lg p-3 space-y-1">
+                      <p className="font-semibold text-[#0F5A45]">
+                        تم تجهيز {wordImportInfo.count} سؤالاً (تم رصد {wordImportInfo.autoAnswers} إجابة صحيحة تلقائياً).
+                      </p>
+                      {wordImportInfo.warnings.map((w, i) => (
+                        <p key={i} className="text-[#9E6B0D] leading-relaxed">
+                          • {w}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 {/* Questions Builder */}
                 <div className="space-y-4 pt-3 border-t border-[#EFE8D5]">
                   <div className="flex items-center justify-between">
@@ -1656,17 +1940,34 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         <span className="text-xs font-bold text-[#0F5A45] tabular-nums">
                           سؤال {qIdx + 1}
                         </span>
-                        {quizQuestions.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setQuizQuestions((prev) => prev.filter((_, i) => i !== qIdx))
-                            }
-                            className="text-xs text-red-600 cursor-pointer"
-                          >
-                            حذف السؤال
-                          </button>
-                        )}
+                        <div className="flex items-center gap-3">
+                          {q.options.length < 6 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setQuizQuestions((prev) =>
+                                  prev.map((item, i) =>
+                                    i === qIdx ? { ...item, options: [...item.options, ''] } : item
+                                  )
+                                )
+                              }
+                              className="text-[11px] text-[#0F5A45] hover:underline cursor-pointer"
+                            >
+                              + خيار
+                            </button>
+                          )}
+                          {quizQuestions.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setQuizQuestions((prev) => prev.filter((_, i) => i !== qIdx))
+                              }
+                              className="text-xs text-red-600 cursor-pointer"
+                            >
+                              حذف السؤال
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <input
                         type="text"
@@ -1864,8 +2165,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                             <button
                               type="button"
                               onClick={() => {
+                                const linkedLec = lectureById.get(q.lectureId);
                                 setEditingQuizId(q.id);
                                 setQuizCohortId(q.cohortId);
+                                setQuizFormSubject(linkedLec?.subject || 'all');
                                 setQuizLectureId(q.lectureId);
                                 setQuizInstructions(q.instructions);
                                 setQuizOpenLocal(toLocalDateTimeInput(q.openAt));
@@ -1874,6 +2177,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                 setQuizPassing(q.passingScore);
                                 setQuizPublished(q.isPublished);
                                 setQuizQuestions(q.questions);
+                                setWordFileName('');
+                                setWordImportInfo(null);
                                 window.scrollTo({ top: 180, behavior: 'smooth' });
                               }}
                               className="p-2 border border-[#E8DFC8] rounded-lg text-slate-600 hover:bg-[#F5EFE0] cursor-pointer"
@@ -1981,6 +2286,20 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
                   <div className="space-y-1">
                     <label className="block text-xs font-medium text-slate-700">
+                      رقم الهاتف / الواتساب (اختياري)
+                    </label>
+                    <input
+                      type="tel"
+                      dir="ltr"
+                      value={singleStudentPhone}
+                      onChange={(e) => setSingleStudentPhone(e.target.value)}
+                      placeholder="01012345678"
+                      className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm font-mono"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-700">
                       كلمة المرور الخاصة بالبريد (٦ خانات فأكثر)
                     </label>
                     <input
@@ -2028,7 +2347,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         </h2>
                         <p className="text-xs text-slate-600 leading-relaxed">
                           ارفع ملفاً يحتوي على عمود <span className="font-semibold text-slate-800">الاسم</span> وعمود{' '}
-                          <span className="font-semibold text-slate-800">البريد الإلكتروني</span> وعمود اختياري{' '}
+                          <span className="font-semibold text-slate-800">البريد الإلكتروني</span> وأعمدة اختيارية لـ{' '}
+                          <span className="font-semibold text-slate-800">رقم الهاتف</span> و{' '}
                           <span className="font-semibold text-slate-800">كلمة المرور</span> (وإلا تُعيَّن{' '}
                           <span className="font-mono font-semibold text-slate-900" dir="ltr">123456</span>{' '}
                           مع طلب تغييرها في أول دخول فقط).
@@ -2104,6 +2424,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                             <tr>
                               <th className="py-2 px-3 font-semibold">#</th>
                               <th className="py-2 px-3 font-semibold">اسم الطالب</th>
+                              <th className="py-2 px-3 font-semibold">رقم الهاتف</th>
                               <th className="py-2 px-3 font-semibold">البريد الإلكتروني</th>
                               <th className="py-2 px-3 font-semibold">كلمة المرور</th>
                             </tr>
@@ -2113,6 +2434,9 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                               <tr key={`${row.email}-${idx}`}>
                                 <td className="py-2 px-3 text-slate-500 tabular-nums">{idx + 1}</td>
                                 <td className="py-2 px-3 font-medium text-[#082E23]">{row.fullName}</td>
+                                <td className="py-2 px-3 font-mono text-slate-600" dir="ltr">
+                                  {row.phone || '—'}
+                                </td>
                                 <td className="py-2 px-3 font-mono text-slate-600" dir="ltr">
                                   {row.email}
                                 </td>
@@ -2165,7 +2489,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         type="text"
                         value={studentRosterSearch}
                         onChange={(e) => setStudentRosterSearch(e.target.value)}
-                        placeholder="بحث بالاسم أو البريد..."
+                        placeholder="بحث بالاسم أو البريد أو الهاتف..."
                         className="w-full pr-8 pl-7 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
                       />
                       {studentRosterSearch && (
@@ -2213,12 +2537,13 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     <table className="w-full text-right text-sm">
                       <thead className="bg-[#FBF9F4] border-b border-[#E8DFC8] text-xs text-slate-600">
                         <tr>
-                          <th className="py-3 px-5 font-semibold">#</th>
-                          <th className="py-3 px-5 font-semibold">الاسم</th>
-                          <th className="py-3 px-5 font-semibold">البريد الإلكتروني</th>
-                          <th className="py-3 px-5 font-semibold">الدفعة</th>
-                          <th className="py-3 px-5 font-semibold">الحالة</th>
-                          <th className="py-3 px-5 font-semibold">إجراء</th>
+                          <th className="py-3 px-4 font-semibold">#</th>
+                          <th className="py-3 px-4 font-semibold">الاسم</th>
+                          <th className="py-3 px-4 font-semibold">رقم الهاتف</th>
+                          <th className="py-3 px-4 font-semibold">البريد الإلكتروني</th>
+                          <th className="py-3 px-4 font-semibold">الدفعة</th>
+                          <th className="py-3 px-4 font-semibold">الحالة</th>
+                          <th className="py-3 px-4 font-semibold">إجراء</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#EFE8D5]">
@@ -2228,15 +2553,18 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                           return (
                             <Fragment key={st.key}>
                               <tr className="hover:bg-[#FBF9F4]/60">
-                                <td className="py-3.5 px-5 text-xs text-slate-500 tabular-nums">
+                                <td className="py-3.5 px-4 text-xs text-slate-500 tabular-nums">
                                   {idx + 1}
                                 </td>
-                                <td className="py-3.5 px-5 font-medium text-[#082E23]">{st.fullName}</td>
-                                <td className="py-3.5 px-5 font-mono text-xs text-slate-600" dir="ltr">
+                                <td className="py-3.5 px-4 font-medium text-[#082E23]">{st.fullName}</td>
+                                <td className="py-3.5 px-4 font-mono text-xs text-slate-600 tabular-nums" dir="ltr">
+                                  {st.phone || '—'}
+                                </td>
+                                <td className="py-3.5 px-4 font-mono text-xs text-slate-600" dir="ltr">
                                   {st.email}
                                 </td>
-                                <td className="py-3.5 px-5 text-slate-700">{st.cohortName}</td>
-                                <td className="py-3.5 px-5 text-xs">
+                                <td className="py-3.5 px-4 text-slate-700">{st.cohortName}</td>
+                                <td className="py-3.5 px-4 text-xs">
                                   {st.status === 'active' ? (
                                     <span className="font-medium text-[#0F5A45]">نشط</span>
                                   ) : st.status === 'suspended' ? (
@@ -2247,7 +2575,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                     </span>
                                   )}
                                 </td>
-                                <td className="py-3.5 px-5">
+                                <td className="py-3.5 px-4">
                                   <div className="flex flex-wrap items-center gap-2">
                                     <button
                                       type="button"
@@ -2257,12 +2585,13 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                         } else {
                                           setEditingStudentKey(st.key);
                                           setEditStudentName(st.fullName);
+                                          setEditStudentPhone(st.phone || '');
                                           setEditStudentCohortId(st.cohortId);
                                           setResettingStudentKey(null);
                                         }
                                       }}
                                       className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#DDD2B5] rounded-lg text-xs font-medium text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
-                                      title="تعديل اسم الطالب أو الدفعة"
+                                      title="تعديل اسم الطالب أو رقمه أو الدفعة"
                                     >
                                       <Edit3 className="w-3.5 h-3.5 text-[#0F5A45]" />
                                       <span>تعديل</span>
@@ -2361,11 +2690,12 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
                               {isEditingThis && (
                                 <tr className="bg-[#FBF9F4]">
-                                  <td colSpan={6} className="px-5 py-4">
+                                  <td colSpan={7} className="px-5 py-4">
                                     <form
                                       onSubmit={async (e) => {
                                         e.preventDefault();
                                         const cleanName = editStudentName.trim();
+                                        const cleanPhone = editStudentPhone.trim();
                                         const targetCohort =
                                           cohorts.find((c) => c.id === editStudentCohortId) ||
                                           cohorts[0];
@@ -2383,6 +2713,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                             studentDocId: st.studentDocId,
                                             preEnrolledId: st.preEnrolledId,
                                             fullName: cleanName,
+                                            phone:
+                                              cleanPhone !== (st.phone || '')
+                                                ? cleanPhone
+                                                : undefined,
                                             cohortId: targetCohort.id,
                                             cohortName: targetCohort.name,
                                           });
@@ -2403,7 +2737,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                       }}
                                       className="flex flex-wrap items-end gap-3"
                                     >
-                                      <div className="flex-1 min-w-[200px] space-y-1">
+                                      <div className="flex-1 min-w-[180px] space-y-1">
                                         <label className="block text-xs font-medium text-slate-700">
                                           الاسم الكامل للطالب
                                         </label>
@@ -2416,7 +2750,21 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                         />
                                       </div>
 
-                                      <div className="min-w-[200px] space-y-1">
+                                      <div className="min-w-[160px] space-y-1">
+                                        <label className="block text-xs font-medium text-slate-700">
+                                          رقم الهاتف
+                                        </label>
+                                        <input
+                                          type="tel"
+                                          dir="ltr"
+                                          value={editStudentPhone}
+                                          onChange={(e) => setEditStudentPhone(e.target.value)}
+                                          placeholder="01012345678"
+                                          className="w-full px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs font-mono text-[#082E23]"
+                                        />
+                                      </div>
+
+                                      <div className="min-w-[180px] space-y-1">
                                         <label className="block text-xs font-medium text-slate-700">
                                           الدفعة
                                         </label>
@@ -2456,7 +2804,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
                               {isResettingThis && (
                                 <tr className="bg-[#FBF9F4]">
-                                  <td colSpan={6} className="px-5 py-4">
+                                  <td colSpan={7} className="px-5 py-4">
                                     {!st.studentDocId && st.preEnrolledId ? (
                                       <form
                                         onSubmit={async (e) => {
@@ -2649,15 +2997,25 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   </div>
                 )}
               </div>
+            </div>
+          )}
 
-              {/* Cohort & Subject Quiz Results Explorer, Dashboard, Filter & Excel Export */}
-              <AdminResultsExplorer
-                cohorts={cohorts}
-                lectures={lectures}
-                quizzes={quizzes}
-                submissions={submissions}
-                unifiedStudents={unifiedStudents}
-              />
+          {/* TAB 5: QUIZ RESULTS & LEADERBOARD (SEPARATED FROM STUDENTS) */}
+          {tab === 'results' && (
+            <div className="space-y-4">
+              {studentsLoading && !studentsLoaded ? (
+                <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center text-sm text-slate-500">
+                  جارٍ تحميل نتائج الاختبارات وبيانات الطلبة...
+                </div>
+              ) : (
+                <AdminResultsExplorer
+                  cohorts={cohorts}
+                  lectures={lectures}
+                  quizzes={quizzes}
+                  submissions={submissions}
+                  unifiedStudents={unifiedStudents}
+                />
+              )}
             </div>
           )}
 

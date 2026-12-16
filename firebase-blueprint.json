@@ -48,12 +48,13 @@
     },
     "Student": {
       "title": "Student",
-      "description": "Enrolled student profile with Gmail, cohort assignment, and hashed personal PIN",
+      "description": "Enrolled student profile with Gmail, cohort assignment, optional phone, and hashed personal PIN",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
         "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
         "cohortId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^/\\\\]+$" },
         "cohortName": { "type": "string", "minLength": 2, "maxLength": 120 },
         "pinHash": { "type": "string", "minLength": 64, "maxLength": 128 },
@@ -71,6 +72,7 @@
       "properties": {
         "email": { "type": "string", "format": "email", "maxLength": 160 },
         "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 40 },
         "cohortId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^/\\\\]+$" },
         "cohortName": { "type": "string", "minLength": 2, "maxLength": 120 },
         "defaultPinHash": { "type": "string", "minLength": 64, "maxLength": 128 },

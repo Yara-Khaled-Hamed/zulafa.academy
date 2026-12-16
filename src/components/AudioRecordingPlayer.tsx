@@ -284,6 +284,9 @@ export function AudioRecordingPlayer({
     if (el) {
       el.currentTime = clamped;
     }
+    if (maxDur > 0 && clamped < maxDur * 0.5) {
+      completedFiredRef.current = false;
+    }
     setCurrentTime(clamped);
     persistPosition(clamped);
   };
@@ -437,9 +440,14 @@ export function AudioRecordingPlayer({
               setIsPlaying(false);
               persistPosition(e.currentTarget.currentTime || 0);
             }}
-            onPlay={() => {
+            onPlay={(e) => {
               setIsPlaying(true);
               setStreamError(false);
+              const el = e.currentTarget;
+              const dur = el.duration || duration || 0;
+              if (dur <= 0 || el.currentTime < dur * 0.5) {
+                completedFiredRef.current = false;
+              }
             }}
             onError={() => setStreamError(true)}
             className="hidden"

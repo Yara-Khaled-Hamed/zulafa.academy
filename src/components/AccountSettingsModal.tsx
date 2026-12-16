@@ -47,6 +47,7 @@ export function AccountSettingsModal({
   }, [onClose]);
 
   const [fullName, setFullName] = useState(studentProfile?.fullName || user.displayName || '');
+  const [phone, setPhone] = useState(studentProfile?.phone || '');
   const [currentAuthPassword, setCurrentAuthPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -116,6 +117,7 @@ export function AccountSettingsModal({
       const updated = await updateStudentOwnAccount({
         uid: studentProfile.uid,
         fullName: cleanName,
+        ...(phone.trim() !== (studentProfile.phone || '') ? { phone: phone.trim() } : {}),
         newPinPlain: wantsPasswordChange ? newPassword.trim() : undefined,
         clearMustChangePassword: Boolean(studentProfile.mustChangePassword),
         currentProfile: studentProfile,
@@ -276,6 +278,20 @@ export function AccountSettingsModal({
                 value={studentProfile.cohortName}
                 disabled
                 className="w-full px-3.5 py-2 border border-[#E8DFC8] bg-[#FBF9F4] text-slate-600 rounded-lg text-sm"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-700">
+                رقم الهاتف / الواتساب (اختياري)
+              </label>
+              <input
+                type="tel"
+                dir="ltr"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="مثال: 01012345678 أو +9665..."
+                className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm font-mono"
               />
             </div>
 

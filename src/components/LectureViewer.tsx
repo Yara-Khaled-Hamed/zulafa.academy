@@ -93,10 +93,19 @@ export function LectureViewer({
   const [savingMaterialUrl, setSavingMaterialUrl] = useState<string | null>(null);
   const [savingAllMaterials, setSavingAllMaterials] = useState(false);
   const [materialError, setMaterialError] = useState('');
+  const [autoCompletedNotice, setAutoCompletedNotice] = useState(false);
+
+  const handleAutoCompletedByMedia = useCallback(() => {
+    if (!isCompleted) {
+      setAutoCompletedNotice(true);
+    }
+    onToggleCompleted(lecture.id, true);
+  }, [isCompleted, lecture.id, onToggleCompleted]);
 
   useEffect(() => {
     videoCompletedFiredRef.current = false;
     setMaterialError('');
+    setAutoCompletedNotice(false);
   }, [lecture.id]);
 
   // Sync PDF modal with browser/PWA History API so mobile Back closes the PDF instead of leaving the lecture
@@ -457,7 +466,10 @@ export function LectureViewer({
 
               <button
                 type="button"
-                onClick={() => onToggleCompleted(lecture.id, !isCompleted)}
+                onClick={() => {
+                  setAutoCompletedNotice(false);
+                  onToggleCompleted(lecture.id, !isCompleted);
+                }}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer shrink-0 ${
                   isCompleted
                     ? 'bg-[#0F5A45]/10 border-[#0F5A45]/30 text-[#0F5A45] hover:bg-[#0F5A45]/15'
@@ -468,6 +480,13 @@ export function LectureViewer({
                 <span>{isCompleted ? 'مكتملة ✓' : 'تمييز كمكتملة'}</span>
               </button>
             </div>
+
+            {autoCompletedNotice && isCompleted && (
+              <div className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#0F5A45]/10 border border-[#0F5A45]/25 text-xs font-medium text-[#0F5A45]">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>تم تمييز المحاضرة كمكتملة تلقائياً بعد إتمام التسجيل.</span>
+              </div>
+            )}
 
             {/* Video / Media Stage */}
             {(hasVideo || !hasAudio) && (
@@ -535,7 +554,7 @@ export function LectureViewer({
                         }
                         if (!videoCompletedFiredRef.current) {
                           videoCompletedFiredRef.current = true;
-                          onToggleCompleted(lecture.id, true);
+                          handleAutoCompletedByMedia();
                         }
                       }}
                       className="w-full h-full"
@@ -578,7 +597,7 @@ export function LectureViewer({
                   title={`التسجيل الصوتي: ${lecture.title}`}
                   url={lecture.videoUrl}
                   storageKey={`lec_vid_audio_${lecture.id}`}
-                  onCompleted={() => onToggleCompleted(lecture.id, true)}
+                  onCompleted={handleAutoCompletedByMedia}
                 />
               ) : video.kind === 'telegram-embed' && video.src ? (
                 <div className="border border-[#E8DFC8] rounded-lg p-4 bg-[#FBF9F4] space-y-2">
@@ -653,7 +672,7 @@ export function LectureViewer({
                 title="التسجيل الصوتي للمحاضرة"
                 url={lecture.audioUrl}
                 storageKey={`lec_audio_${lecture.id}`}
-                onCompleted={() => onToggleCompleted(lecture.id, true)}
+                onCompleted={handleAutoCompletedByMedia}
               />
             )}
           </div>
@@ -702,6 +721,7 @@ export function LectureViewer({
                             url={mat.url}
                             storageKey={`lec_${lecture.id}_mat_${idx}`}
                             compact
+                            onCompleted={handleAutoCompletedByMedia}
                           />
                         </li>
                       );

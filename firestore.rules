@@ -95,10 +95,11 @@ service cloud.firestore {
 
     function isValidStudent(data) {
       return data.keys().hasAll(['uid', 'fullName', 'email', 'cohortId', 'cohortName', 'pinHash', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'fullName', 'email', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'phone', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'status', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
         && isValidCohortId(data.cohortId)
         && data.cohortName is string && data.cohortName.size() >= 2 && data.cohortName.size() <= 120
         && data.pinHash is string && data.pinHash.size() >= 64 && data.pinHash.size() <= 128
@@ -110,9 +111,10 @@ service cloud.firestore {
 
     function isValidPreEnrolled(data) {
       return data.keys().hasAll(['email', 'fullName', 'cohortId', 'cohortName', 'defaultPinHash', 'mustChangePassword', 'status', 'importedBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['email', 'fullName', 'cohortId', 'cohortName', 'defaultPinHash', 'mustChangePassword', 'status', 'importedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'fullName', 'phone', 'cohortId', 'cohortName', 'defaultPinHash', 'mustChangePassword', 'status', 'importedBy', 'createdAt', 'updatedAt'])
         && isValidEmailId(data.email)
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
         && isValidCohortId(data.cohortId)
         && data.cohortName is string && data.cohortName.size() >= 2 && data.cohortName.size() <= 120
         && data.defaultPinHash is string && data.defaultPinHash.size() >= 64 && data.defaultPinHash.size() <= 128
@@ -325,12 +327,12 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'status', 'updatedAt']))
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'status', 'updatedAt']))
           || (
             isOwner(studentId)
             && existing().status == 'active'
             && incoming().status == existing().status
-            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'updatedAt'])
           )
         );
       allow delete: if isValidId(studentId) && isAdmin();
@@ -356,7 +358,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'cohortId', 'cohortName', 'defaultPinHash', 'mustChangePassword', 'status', 'updatedAt']))
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'cohortId', 'cohortName', 'defaultPinHash', 'mustChangePassword', 'status', 'updatedAt']))
           || (
             request.auth.token.email.lower() == emailId
             && incoming().status == 'claimed'

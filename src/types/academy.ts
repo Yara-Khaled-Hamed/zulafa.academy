@@ -66,6 +66,7 @@ export interface StudentProfile {
   uid: string;
   fullName: string;
   email: string;
+  phone?: string;
   cohortId: string;
   cohortName: string;
   pinHash: string;
@@ -79,6 +80,7 @@ export interface PreEnrolledStudent {
   id: string;
   email: string;
   fullName: string;
+  phone?: string;
   cohortId: string;
   cohortName: string;
   defaultPinHash: string;
@@ -157,6 +159,7 @@ export const FIELD_LIMITS = {
   cohortDescMax: 600,
   termLabelMax: 80,
   studentNameMax: 100,
+  phoneMax: 40,
   emailMax: 160,
   lectureTitleMax: 160,
   lecturerNameMax: 100,

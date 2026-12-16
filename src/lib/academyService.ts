@@ -49,6 +49,10 @@ function clampString(val: string, max: number): string {
   return val.trim().slice(0, max);
 }
 
+function clampPhone(val?: string): string {
+  return (val || '').trim().slice(0, FIELD_LIMITS.phoneMax);
+}
+
 export function isPermissionDeniedError(error: unknown): boolean {
   const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
   const code = ((error as { code?: string })?.code || '').toLowerCase();
@@ -663,6 +667,7 @@ export async function createOrUpdateStudentProfile(input: {
   uid: string;
   fullName: string;
   email: string;
+  phone?: string;
   cohortId: string;
   cohortName: string;
   pinPlain?: string;
@@ -677,6 +682,7 @@ export async function createOrUpdateStudentProfile(input: {
   const cleanFullName = clampString(input.fullName, FIELD_LIMITS.studentNameMax);
   const cleanEmail = clampString(input.email.toLowerCase(), FIELD_LIMITS.emailMax);
   const cleanCohortName = clampString(input.cohortName, FIELD_LIMITS.cohortNameMax);
+  const cleanPhone = input.phone !== undefined ? clampPhone(input.phone) : undefined;
 
   try {
     if (input.isUpdate) {
@@ -687,6 +693,9 @@ export async function createOrUpdateStudentProfile(input: {
         pinHash,
         updatedAt: serverTimestamp(),
       };
+      if (cleanPhone !== undefined) {
+        updatePayload.phone = cleanPhone;
+      }
       if (typeof input.mustChangePassword === 'boolean') {
         updatePayload.mustChangePassword = input.mustChangePassword;
       }
@@ -696,6 +705,7 @@ export async function createOrUpdateStudentProfile(input: {
         uid: input.uid,
         fullName: cleanFullName,
         email: cleanEmail,
+        ...(cleanPhone ? { phone: cleanPhone } : {}),
         cohortId: input.cohortId,
         cohortName: cleanCohortName,
         pinHash,
@@ -711,11 +721,14 @@ export async function createOrUpdateStudentProfile(input: {
 
     const nowTs = Timestamp.now();
     const cachedExisting = memoryCache.get(`student:${input.uid}`)?.value as StudentProfile | null | undefined;
+    const effectivePhone =
+      cleanPhone !== undefined ? cleanPhone : cachedExisting?.phone;
     const constructed: StudentProfile = {
       id: input.uid,
       uid: input.uid,
       fullName: cleanFullName,
       email: cleanEmail,
+      ...(effectivePhone ? { phone: effectivePhone } : {}),
       cohortId: input.cohortId,
       cohortName: cleanCohortName,
       pinHash,
@@ -740,17 +753,22 @@ export async function createOrUpdateStudentProfile(input: {
 export async function updateStudentOwnAccount(input: {
   uid: string;
   fullName: string;
+  phone?: string;
   newPinPlain?: string;
   clearMustChangePassword?: boolean;
   currentProfile?: StudentProfile | null;
 }): Promise<StudentProfile> {
   const path = `students/${input.uid}`;
   const cleanName = clampString(input.fullName, FIELD_LIMITS.studentNameMax);
+  const cleanPhone = input.phone !== undefined ? clampPhone(input.phone) : undefined;
   try {
     const payload: Record<string, unknown> = {
       fullName: cleanName,
       updatedAt: serverTimestamp(),
     };
+    if (cleanPhone !== undefined) {
+      payload.phone = cleanPhone;
+    }
     if (input.clearMustChangePassword) {
       payload.mustChangePassword = false;
     }
@@ -769,6 +787,7 @@ export async function updateStudentOwnAccount(input: {
       const updatedProfile: StudentProfile = {
         ...baseProfile,
         fullName: cleanName,
+        ...(cleanPhone !== undefined ? { phone: cleanPhone } : {}),
         ...(nextPinHash ? { pinHash: nextPinHash } : {}),
         ...(input.clearMustChangePassword ? { mustChangePassword: false } : {}),
         updatedAt: Timestamp.now(),
@@ -878,7 +897,7 @@ export async function bulkImportPreEnrolledStudents(input: {
   cohortId: string;
   cohortName: string;
   mustChangePassword?: boolean;
-  rows: Array<{ fullName: string; email: string; password?: string; mustChangePassword?: boolean }>;
+  rows: Array<{ fullName: string; email: string; phone?: string; password?: string; mustChangePassword?: boolean }>;
 }): Promise<{ importedCount: number; skippedCount: number }> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول كمشرف أولاً.');
@@ -888,13 +907,14 @@ export async function bulkImportPreEnrolledStudents(input: {
 
   const uniqueMap = new Map<
     string,
-    { fullName: string; email: string; password?: string; mustChangePassword?: boolean }
+    { fullName: string; email: string; phone?: string; password?: string; mustChangePassword?: boolean }
   >();
   let skippedCount = 0;
 
   for (const row of input.rows) {
     const cleanEmail = sanitizeEmailInput(row.email).toLowerCase();
     const cleanName = clampString(row.fullName, FIELD_LIMITS.studentNameMax);
+    const cleanPhone = clampPhone(row.phone);
     const cleanPass = row.password?.trim() || '';
     if (!emailPattern.test(cleanEmail) || cleanName.length < 2) {
       skippedCount += 1;
@@ -903,6 +923,7 @@ export async function bulkImportPreEnrolledStudents(input: {
     uniqueMap.set(cleanEmail, {
       fullName: cleanName,
       email: cleanEmail,
+      phone: cleanPhone || undefined,
       password: cleanPass.length >= 6 ? cleanPass : undefined,
       mustChangePassword: row.mustChangePassword,
     });
@@ -932,6 +953,7 @@ export async function bulkImportPreEnrolledStudents(input: {
         batch.set(doc(db, 'preEnrolledStudents', entry.email), {
           email: entry.email,
           fullName: entry.fullName,
+          ...(entry.phone ? { phone: entry.phone } : {}),
           cohortId: input.cohortId,
           cohortName: clampString(input.cohortName, FIELD_LIMITS.cohortNameMax),
           defaultPinHash: entry.pinHash,
@@ -998,11 +1020,13 @@ export async function updateStudentProfileAdmin(input: {
   studentDocId?: string;
   preEnrolledId?: string;
   fullName: string;
+  phone?: string;
   cohortId: string;
   cohortName: string;
 }): Promise<void> {
   const safeName = clampString(input.fullName, FIELD_LIMITS.studentNameMax);
   const safeCohortName = clampString(input.cohortName, FIELD_LIMITS.cohortNameMax);
+  const safePhone = input.phone !== undefined ? clampPhone(input.phone) : undefined;
   if (safeName.length < 2) {
     throw new Error('يجب أن يتكون اسم الطالب من حرفين على الأقل.');
   }
@@ -1013,6 +1037,7 @@ export async function updateStudentProfileAdmin(input: {
       await withFirestoreRetry(() =>
         updateDoc(doc(db, 'students', input.studentDocId!), {
           fullName: safeName,
+          ...(safePhone !== undefined ? { phone: safePhone } : {}),
           cohortId: input.cohortId,
           cohortName: safeCohortName,
           updatedAt: serverTimestamp(),
@@ -1031,6 +1056,7 @@ export async function updateStudentProfileAdmin(input: {
       await withFirestoreRetry(() =>
         updateDoc(doc(db, 'preEnrolledStudents', input.preEnrolledId!), {
           fullName: safeName,
+          ...(safePhone !== undefined ? { phone: safePhone } : {}),
           cohortId: input.cohortId,
           cohortName: safeCohortName,
           updatedAt: serverTimestamp(),

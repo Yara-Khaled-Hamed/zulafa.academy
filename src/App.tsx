@@ -89,7 +89,6 @@ const STUDENT_WORKSPACE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const CATALOG_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const ADMIN_CATALOG_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const ADMIN_ROLE_CHECK_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
-const MANUAL_REFRESH_COOLDOWN_MS = 45_000;
 
 function ZulfiAcademyApp() {
   const [authReady, setAuthReady] = useState(false);
@@ -110,14 +109,12 @@ function ZulfiAcademyApp() {
   const [submissions, setSubmissions] = useState<QuizSubmission[]>([]);
   const [completedLectureIds, setCompletedLectureIds] = useState<Set<string>>(() => new Set());
   const [dataLoading, setDataLoading] = useState(false);
-  const [refreshingData, setRefreshingData] = useState(false);
   const [externalAuthError, setExternalAuthError] = useState('');
 
   const [navState, setNavState] = useState<ZulfiNavState>(INITIAL_NAV_STATE);
   const navStateRef = useRef<ZulfiNavState>(INITIAL_NAV_STATE);
   const hydratedUidRef = useRef<string | null>(null);
   const submissionsRef = useRef<QuizSubmission[]>([]);
-  const lastManualRefreshRef = useRef<number>(0);
   submissionsRef.current = submissions;
 
   const replaceNavState = useCallback(
@@ -716,25 +713,6 @@ function ZulfiAcademyApp() {
     return unsubscribe;
   }, [loadWorkspaceData, replaceNavState]);
 
-  const handleManualRefresh = useCallback(async () => {
-    if (!user || refreshingData || !navigator.onLine) return;
-    const now = Date.now();
-    if (now - lastManualRefreshRef.current < MANUAL_REFRESH_COOLDOWN_MS) {
-      return;
-    }
-    lastManualRefreshRef.current = now;
-    setRefreshingData(true);
-    try {
-      await loadWorkspaceData(user, {
-        preferredSupervisorCohortId: supervisorCohortId,
-        silent: true,
-        forceRefresh: true,
-      });
-    } finally {
-      setRefreshingData(false);
-    }
-  }, [loadWorkspaceData, refreshingData, supervisorCohortId, user]);
-
   const handleAdminDataChanged = useCallback(
     (scope?: 'cohorts' | 'lectures' | 'quizzes' | 'admins') => {
       if (!user) return;
@@ -962,8 +940,6 @@ function ZulfiAcademyApp() {
               selectedQuizId={navState.quizId}
               completedLectureIds={completedLectureIds}
               onToggleLectureCompleted={handleToggleLectureCompleted}
-              onRefreshData={handleManualRefresh}
-              refreshingData={refreshingData}
               onSelectSubjectPage={(subj) => {
                 pushNavState(() => ({
                   activeSection: 'lectures',

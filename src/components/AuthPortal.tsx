@@ -394,6 +394,7 @@ export function AuthPortal({
         uid: user.uid,
         fullName: cleanName,
         email: user.email,
+        phone: preEnrolled.phone,
         cohortId: preEnrolled.cohortId,
         cohortName: preEnrolled.cohortName,
         pinPlain: cleanNew,
