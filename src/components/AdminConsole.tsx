@@ -14,6 +14,7 @@ import {
   BookOpen,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   Edit3,
   FileSpreadsheet,
@@ -199,6 +200,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [scheduleSaving, setScheduleSaving] = useState(false);
 
   // Lecture Form State
+  const [showLectureForm, setShowLectureForm] = useState(false);
   const [editingLectureId, setEditingLectureId] = useState<string | undefined>();
   const [lecCohortId, setLecCohortId] = useState('');
   const [lecLevelName, setLecLevelName] = useState('');
@@ -218,6 +220,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   ]);
 
   // Quiz Form State
+  const [showQuizForm, setShowQuizForm] = useState(false);
   const [editingQuizId, setEditingQuizId] = useState<string | undefined>();
   const [quizCohortId, setQuizCohortId] = useState('');
   const [quizFormLevel, setQuizFormLevel] = useState('');
@@ -1929,24 +1932,67 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
               />
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-                <form
-                  onSubmit={handleSaveLecture}
-                  className="lg:col-span-6 bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4"
+                <div
+                  className={`${
+                    showLectureForm ? 'lg:col-span-6' : 'lg:col-span-12'
+                  } bg-white border border-[#E8DFC8] rounded-xl overflow-hidden`}
                 >
-                <div className="flex items-center justify-between">
-                  <h2 className="text-xl font-bold text-[#082E23]">
-                    {editingLectureId ? 'تعديل المحاضرة' : 'إضافة محاضرة مجدولة'}
-                  </h2>
-                  {editingLectureId && (
-                    <button
-                      type="button"
-                      onClick={() => resetLectureForm()}
-                      className="text-xs text-slate-500 hover:text-[#0F5A45] cursor-pointer"
+                  <button
+                    type="button"
+                    aria-expanded={showLectureForm}
+                    onClick={() => setShowLectureForm((prev) => !prev)}
+                    className="w-full p-5 sm:p-6 flex items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-lg bg-[#0F5A45]/10 text-[#0F5A45] flex items-center justify-center shrink-0">
+                        <Plus className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <h2 className="text-lg sm:text-xl font-bold text-[#082E23]">
+                          {editingLectureId ? 'تعديل المحاضرة' : 'إضافة محاضرة مجدولة'}
+                        </h2>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {showLectureForm
+                            ? 'اضغط لإغلاق نموذج الإضافة وتوسيع قائمة المحاضرات'
+                            : 'اضغط هنا لفتح نموذج إضافة محاضرة مجدولة ومرفقات جديدة'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
+                      {editingLectureId && (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            resetLectureForm();
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              resetLectureForm();
+                            }
+                          }}
+                          className="text-xs font-medium text-slate-500 hover:text-[#0F5A45] cursor-pointer"
+                        >
+                          إلغاء التعديل
+                        </span>
+                      )}
+                      <ChevronDown
+                        className={`w-5 h-5 text-[#0F5A45] transition-transform ${
+                          showLectureForm ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </div>
+                  </button>
+
+                  {showLectureForm && (
+                    <form
+                      onSubmit={handleSaveLecture}
+                      className="px-6 pb-6 pt-4 border-t border-[#EFE8D5] space-y-4"
                     >
-                      إلغاء التعديل
-                    </button>
-                  )}
-                </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="space-y-1">
@@ -2217,9 +2263,15 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                 >
                   {editingLectureId ? 'حفظ تعديلات المحاضرة' : 'حفظ المحاضرة والمرفقات'}
                 </button>
-              </form>
+                    </form>
+                  )}
+                </div>
 
-              <div className="lg:col-span-6 bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
+              <div
+                className={`${
+                  showLectureForm ? 'lg:col-span-6' : 'lg:col-span-12'
+                } bg-white border border-[#E8DFC8] rounded-xl overflow-hidden`}
+              >
                 {/* Filter Bar for Lectures */}
                 <div className="p-4 bg-[#FBF9F4] border-b border-[#E8DFC8] space-y-3">
                     <div className="flex items-center justify-between gap-2">
@@ -2371,6 +2423,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                   ? lec.materials
                                   : [{ title: '', type: 'pdf', url: '' }]
                               );
+                              setShowLectureForm(true);
                               window.scrollTo({ top: 180, behavior: 'smooth' });
                             }}
                             className="p-2 border border-[#E8DFC8] rounded-lg text-slate-600 hover:bg-[#F5EFE0] cursor-pointer"
@@ -2415,24 +2468,67 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
           {/* TAB 3: QUIZZES */}
           {tab === 'quizzes' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-              <form
-                onSubmit={handleSaveQuiz}
-                className="lg:col-span-6 bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4"
+              <div
+                className={`${
+                  showQuizForm ? 'lg:col-span-6' : 'lg:col-span-12'
+                } bg-white border border-[#E8DFC8] rounded-xl overflow-hidden`}
               >
-                <div className="flex items-center justify-between">
-                  <h2 className="text-xl font-bold text-[#082E23]">
-                    {editingQuizId ? 'تعديل الاختبار' : 'إضافة اختبار لمحاضرة'}
-                  </h2>
-                  {editingQuizId && (
-                    <button
-                      type="button"
-                      onClick={resetQuizForm}
-                      className="text-xs text-slate-500 hover:text-[#0F5A45] cursor-pointer"
-                    >
-                      إلغاء التعديل
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  aria-expanded={showQuizForm}
+                  onClick={() => setShowQuizForm((prev) => !prev)}
+                  className="w-full p-5 sm:p-6 flex items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-[#0F5A45]/10 text-[#0F5A45] flex items-center justify-center shrink-0">
+                      <Plus className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="text-lg sm:text-xl font-bold text-[#082E23]">
+                        {editingQuizId ? 'تعديل الاختبار' : 'إضافة اختبار لمحاضرة'}
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {showQuizForm
+                          ? 'اضغط لإغلاق نموذج الاختبار وتوسيع قائمة الاختبارات'
+                          : 'اضغط هنا لفتح نموذج إضافة اختبار أو استيراد أسئلة من وورد/PDF'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3 shrink-0">
+                    {editingQuizId && (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          resetQuizForm();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            resetQuizForm();
+                          }
+                        }}
+                        className="text-xs font-medium text-slate-500 hover:text-[#0F5A45] cursor-pointer"
+                      >
+                        إلغاء التعديل
+                      </span>
+                    )}
+                    <ChevronDown
+                      className={`w-5 h-5 text-[#0F5A45] transition-transform ${
+                        showQuizForm ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </div>
+                </button>
+
+                {showQuizForm && (
+                  <form
+                    onSubmit={handleSaveQuiz}
+                    className="px-6 pb-6 pt-4 border-t border-[#EFE8D5] space-y-4"
+                  >
 
                 <div className="space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2821,9 +2917,15 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                 >
                   {editingQuizId ? 'حفظ تعديلات الاختبار' : 'اعتماد ونشر الاختبار'}
                 </button>
-              </form>
+                  </form>
+                )}
+              </div>
 
-              <div className="lg:col-span-6 bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
+              <div
+                className={`${
+                  showQuizForm ? 'lg:col-span-6' : 'lg:col-span-12'
+                } bg-white border border-[#E8DFC8] rounded-xl overflow-hidden`}
+              >
                 {/* Filter Bar for Quizzes */}
                 <div className="p-4 bg-[#FBF9F4] border-b border-[#E8DFC8] space-y-3">
                   <div className="flex items-center justify-between gap-2">
@@ -2989,6 +3091,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                 setQuizQuestions(q.questions);
                                 setWordFileName('');
                                 setWordImportInfo(null);
+                                setShowQuizForm(true);
                                 window.scrollTo({ top: 180, behavior: 'smooth' });
                               }}
                               className="p-2 border border-[#E8DFC8] rounded-lg text-slate-600 hover:bg-[#F5EFE0] cursor-pointer"

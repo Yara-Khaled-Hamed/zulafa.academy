@@ -16,6 +16,8 @@ import {
   Lock,
   Play,
   PlayCircle,
+  RotateCcw,
+  RotateCw,
   Trash2,
 } from 'lucide-react';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
@@ -309,6 +311,24 @@ export function LectureViewer({
     }
   };
 
+  const seekVideoBy = (deltaSeconds: number) => {
+    const el = videoRef.current;
+    if (!el) return;
+    const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : Infinity;
+    const nextTime = Math.max(0, Math.min(dur, (el.currentTime || 0) + deltaSeconds));
+    el.currentTime = nextTime;
+    if (Number.isFinite(dur) && nextTime < dur * 0.5) {
+      videoCompletedFiredRef.current = false;
+    }
+    if (nextTime >= 2) {
+      try {
+        localStorage.setItem(videoPosKey, String(Math.floor(nextTime)));
+      } catch {
+        // Ignore storage error
+      }
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -548,36 +568,59 @@ export function LectureViewer({
                     />
                   </div>
 
-                  {lecture.videoUrl && (
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      {getOfflineMediaRecord(lecture.videoUrl) ? (
-                        <button
-                          type="button"
-                          onClick={() => void removeOfflineMedia(lecture.videoUrl)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#0F5A45]/30 bg-[#0F5A45]/5 text-[#0F5A45] text-xs font-medium rounded-lg hover:bg-red-50 hover:text-red-700 cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>الفيديو متاح بدون نت (اضغط للحذف)</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={savingMaterialUrl === lecture.videoUrl}
-                          onClick={() =>
-                            void handleSaveSingleMaterial(lecture.videoUrl, lecture.title, 'video')
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#C89020]/60 bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] disabled:opacity-60 cursor-pointer"
-                        >
-                          <CloudDownload className="w-3.5 h-3.5 text-[#0F5A45]" />
-                          <span>
-                            {savingMaterialUrl === lecture.videoUrl
-                              ? 'جارٍ حفظ الفيديو...'
-                              : 'حفظ الفيديو بدون نت'}
-                          </span>
-                        </button>
-                      )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => seekVideoBy(-10)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#DDD2B5] bg-[#FBF9F4] text-[#082E23] text-xs font-semibold rounded-lg hover:bg-[#F5EFE0] transition-colors cursor-pointer tabular-nums"
+                        title="تأخير ١٠ ثوانٍ"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 text-[#0F5A45]" />
+                        <span>تأخير 10 ث</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => seekVideoBy(10)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#DDD2B5] bg-[#FBF9F4] text-[#082E23] text-xs font-semibold rounded-lg hover:bg-[#F5EFE0] transition-colors cursor-pointer tabular-nums"
+                        title="تقديم ١٠ ثوانٍ"
+                      >
+                        <span>تقديم 10 ث</span>
+                        <RotateCw className="w-3.5 h-3.5 text-[#0F5A45]" />
+                      </button>
                     </div>
-                  )}
+
+                    {lecture.videoUrl && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {getOfflineMediaRecord(lecture.videoUrl) ? (
+                          <button
+                            type="button"
+                            onClick={() => void removeOfflineMedia(lecture.videoUrl)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#0F5A45]/30 bg-[#0F5A45]/5 text-[#0F5A45] text-xs font-medium rounded-lg hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>الفيديو متاح بدون نت (اضغط للحذف)</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={savingMaterialUrl === lecture.videoUrl}
+                            onClick={() =>
+                              void handleSaveSingleMaterial(lecture.videoUrl, lecture.title, 'video')
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#C89020]/60 bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] disabled:opacity-60 cursor-pointer"
+                          >
+                            <CloudDownload className="w-3.5 h-3.5 text-[#0F5A45]" />
+                            <span>
+                              {savingMaterialUrl === lecture.videoUrl
+                                ? 'جارٍ حفظ الفيديو...'
+                                : 'حفظ الفيديو بدون نت'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               ) : resolvedDirectTgAudioUrl ? (
                 <AudioRecordingPlayer

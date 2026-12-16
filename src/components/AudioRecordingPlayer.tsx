@@ -7,6 +7,8 @@ import {
   Pause,
   Play,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
   Trash2,
   Volume2,
   VolumeX,
@@ -291,6 +293,11 @@ export function AudioRecordingPlayer({
     persistPosition(clamped);
   };
 
+  const seekBy = (deltaSeconds: number) => {
+    const baseTime = audioRef.current?.currentTime ?? currentTime;
+    handleSeek(baseTime + deltaSeconds);
+  };
+
   const cycleRate = () => {
     const rates = [1, 1.25, 1.5, 2];
     const next = rates[(rates.indexOf(playbackRate) + 1) % rates.length];
@@ -487,14 +494,38 @@ export function AudioRecordingPlayer({
 
           {/* Spacious mobile & desktop playback controls */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5" dir="ltr">
-            <button
-              type="button"
-              onClick={togglePlay}
-              aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل التسجيل'}
-              className="w-11 h-11 rounded-full bg-[#0F5A45] text-white flex items-center justify-center hover:bg-[#0B4635] transition-colors shrink-0 cursor-pointer"
-            >
-              {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => seekBy(-10)}
+                aria-label="تأخير 10 ثوانٍ"
+                title="تأخير ١٠ ثوانٍ"
+                className="min-h-[40px] px-2.5 rounded-lg border border-[#DDD2B5] bg-[#FBF9F4] text-[#082E23] hover:bg-[#F5EFE0] transition-colors inline-flex items-center gap-1 text-xs font-mono font-semibold tabular-nums shrink-0 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-[#0F5A45]" />
+                <span>10-</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل التسجيل'}
+                className="w-11 h-11 rounded-full bg-[#0F5A45] text-white flex items-center justify-center hover:bg-[#0B4635] transition-colors shrink-0 cursor-pointer"
+              >
+                {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => seekBy(10)}
+                aria-label="تقديم 10 ثوانٍ"
+                title="تقديم ١٠ ثوانٍ"
+                className="min-h-[40px] px-2.5 rounded-lg border border-[#DDD2B5] bg-[#FBF9F4] text-[#082E23] hover:bg-[#F5EFE0] transition-colors inline-flex items-center gap-1 text-xs font-mono font-semibold tabular-nums shrink-0 cursor-pointer"
+              >
+                <span>10+</span>
+                <RotateCw className="w-3.5 h-3.5 text-[#0F5A45]" />
+              </button>
+            </div>
 
             <div className="flex items-center gap-1.5">
               <button
