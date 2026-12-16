@@ -112,7 +112,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [loading, setLoading] = useState(true);
   const [studentsLoading, setStudentsLoading] = useState(false);
   const [studentsLoaded, setStudentsLoaded] = useState(false);
-  const studentsLoadedRef = useRef(false);
+  const loadedStudentCohortsRef = useRef<Set<string>>(new Set());
+  const allCohortsLoadedRef = useRef(false);
   const [studentsVisibleCount, setStudentsVisibleCount] = useState(100);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -260,22 +261,6 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     return lList;
   };
 
-  const refreshQuizzes = async () => {
-    const qList = await listAllQuizzes(true);
-    setQuizzes(qList);
-  };
-
-  const refreshStudents = async () => {
-    const [sList, preList] = await Promise.all([
-      listAllStudents(undefined, true),
-      listPreEnrolledStudents(true),
-    ]);
-    setStudents(sList);
-    setPreEnrolledList(preList);
-    studentsLoadedRef.current = true;
-    setStudentsLoaded(true);
-  };
-
   const refreshAdmins = async () => {
     if (!isPrimaryAdmin) return;
     const [emailList, recList] = await Promise.all([
@@ -286,32 +271,61 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     setAdminRecords(recList);
   };
 
-  const ensureStudentsLoaded = useCallback(async (force = false) => {
-    if (!force && studentsLoadedRef.current) return;
-    setStudentsLoading(true);
-    try {
-      const [sList, preList, subList] = await Promise.all([
-        listAllStudents(undefined, force),
-        listPreEnrolledStudents(force),
-        listAllSubmissions(undefined, force),
-      ]);
-      setStudents(sList);
-      setPreEnrolledList(preList);
-      setSubmissions(subList);
-      studentsLoadedRef.current = true;
-      setStudentsLoaded(true);
-    } catch (err) {
-      setFeedback({
-        type: 'err',
-        text: getFriendlyFirestoreErrorMessage(
-          err,
-          'تعذر تحميل قائمة الطلبة والنتائج حالياً.'
-        ),
-      });
-    } finally {
-      setStudentsLoading(false);
-    }
-  }, []);
+  const ensureCohortDataLoaded = useCallback(
+    async (cohortScope?: string, force = false) => {
+      const targetScope =
+        cohortScope === 'all'
+          ? 'all'
+          : cohortScope || cohorts.find((c) => c.isActive)?.id || cohorts[0]?.id || '';
+      if (!targetScope) return;
+
+      if (!force) {
+        if (allCohortsLoadedRef.current) return;
+        if (targetScope !== 'all' && loadedStudentCohortsRef.current.has(targetScope)) return;
+      }
+
+      setStudentsLoading(true);
+      try {
+        const queryCohortId = targetScope === 'all' ? undefined : targetScope;
+        const [sList, preList, subList] = await Promise.all([
+          listAllStudents(queryCohortId, force),
+          listPreEnrolledStudents(force, queryCohortId),
+          listAllSubmissions(queryCohortId, force),
+        ]);
+
+        if (targetScope === 'all') {
+          setStudents(sList);
+          setPreEnrolledList(preList);
+          setSubmissions(subList);
+          allCohortsLoadedRef.current = true;
+          cohorts.forEach((c) => loadedStudentCohortsRef.current.add(c.id));
+        } else {
+          setStudents((prev) => [...prev.filter((s) => s.cohortId !== targetScope), ...sList]);
+          setPreEnrolledList((prev) => [
+            ...prev.filter((p) => p.cohortId !== targetScope),
+            ...preList,
+          ]);
+          setSubmissions((prev) => [
+            ...prev.filter((s) => s.cohortId !== targetScope),
+            ...subList,
+          ]);
+          loadedStudentCohortsRef.current.add(targetScope);
+        }
+        setStudentsLoaded(true);
+      } catch (err) {
+        setFeedback({
+          type: 'err',
+          text: getFriendlyFirestoreErrorMessage(
+            err,
+            'تعذر تحميل قائمة الطلبة والنتائج حالياً.'
+          ),
+        });
+      } finally {
+        setStudentsLoading(false);
+      }
+    },
+    [cohorts]
+  );
 
   const loadAllAdminData = async () => {
     setLoading(true);
@@ -329,6 +343,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       setQuizzes(qList);
       setAdminEmails(adminList);
       setAdminRecords(adminRecs);
+      const preferredCohort = cList.find((c) => c.isActive) || cList[0];
       if (!lecCohortId && cList[0]) {
         setLecCohortId(cList[0].id);
         setLecLevelName(cList[0].termLabel);
@@ -337,7 +352,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         setQuizCohortId(cList[0].id);
         setQuizFormLevel(cList[0].termLabel);
       }
-      if (!importCohortId && cList[0]) setImportCohortId(cList[0].id);
+      if (!importCohortId && preferredCohort) setImportCohortId(preferredCohort.id);
+      if (studentRosterCohortFilter === 'all' && preferredCohort) {
+        setStudentRosterCohortFilter(preferredCohort.id);
+      }
       if (!editingLectureId && cList[0]) {
         const targetCId = lecCohortId || cList[0].id;
         const targetCohortObj = cList.find((c) => c.id === targetCId) || cList[0];
@@ -388,10 +406,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   }, []);
 
   useEffect(() => {
-    if (tab === 'students' || tab === 'results') {
-      void ensureStudentsLoaded(false);
+    if (tab === 'students' && cohorts.length > 0) {
+      void ensureCohortDataLoaded(studentRosterCohortFilter, false);
     }
-  }, [tab, ensureStudentsLoaded]);
+  }, [tab, cohorts.length, studentRosterCohortFilter, ensureCohortDataLoaded]);
 
   useEffect(() => {
     setStudentsVisibleCount(100);
@@ -751,7 +769,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     setBusy(true);
     setFeedback(null);
     try {
-      await saveLecture({
+      const savedLecture = await saveLecture({
         id: editingLectureId,
         cohortId: targetCohortId,
         levelName: resolvedLevel,
@@ -774,8 +792,11 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         type: 'ok',
         text: editingLectureId ? 'تم تحديث المحاضرة.' : 'تمت إضافة المحاضرة والمرفقات العلمية.',
       });
-      const freshLectures = await refreshLectures();
-      resetLectureForm(freshLectures, targetCohortId, lecSubject, resolvedLevel);
+      const nextLectures = [...lectures.filter((l) => l.id !== savedLecture.id), savedLecture].sort(
+        (a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt)
+      );
+      setLectures(nextLectures);
+      resetLectureForm(nextLectures, targetCohortId, lecSubject, resolvedLevel);
       onDataChanged('lectures');
     } catch (err) {
       setFeedback({
@@ -971,7 +992,11 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       setParsedExcelRows([]);
       setExcelInvalidCount(0);
       setExcelFileName('');
-      await refreshStudents();
+      const importedIds = new Set(res.importedEntries.map((entry) => entry.id));
+      setPreEnrolledList((prev) => [
+        ...prev.filter((p) => !importedIds.has(p.id)),
+        ...res.importedEntries,
+      ]);
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -1011,7 +1036,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     setBusy(true);
     setFeedback(null);
     try {
-      await bulkImportPreEnrolledStudents({
+      const res = await bulkImportPreEnrolledStudents({
         cohortId: targetCohort.id,
         cohortName: targetCohort.name,
         rows: [
@@ -1033,7 +1058,13 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         type: 'ok',
         text: `تم إدراج الطالب "${cleanName}" في "${targetCohort.name}" بكلمة المرور المحددة في قاعدة البيانات.`,
       });
-      await refreshStudents();
+      if (res.importedEntries.length > 0) {
+        const importedIds = new Set(res.importedEntries.map((entry) => entry.id));
+        setPreEnrolledList((prev) => [
+          ...prev.filter((p) => !importedIds.has(p.id)),
+          ...res.importedEntries,
+        ]);
+      }
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -1134,7 +1165,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     setBusy(true);
     setFeedback(null);
     try {
-      await saveQuiz({
+      const savedQuiz = await saveQuiz({
         id: editingQuizId,
         cohortId: targetCohort,
         lectureId: targetLecture.id,
@@ -1153,8 +1184,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         isPublished: quizPublished,
       });
       setFeedback({ type: 'ok', text: editingQuizId ? 'تم تحديث الاختبار.' : 'تم إنشاء الاختبار المجدول.' });
+      setQuizzes((prev) => [...prev.filter((q) => q.id !== savedQuiz.id), savedQuiz]);
       resetQuizForm();
-      await refreshQuizzes();
       onDataChanged('quizzes');
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : '';
@@ -1913,16 +1944,19 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
               <AdminLecturesExcelImport
                 cohorts={cohorts}
                 existingLectures={lectures}
-                onImported={async (msg) => {
+                onImported={(msg, importedLectures) => {
                   setFeedback({ type: 'ok', text: msg });
-                  const freshLectures = await refreshLectures();
+                  const nextLectures = [...lectures, ...importedLectures].sort(
+                    (a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt)
+                  );
+                  setLectures(nextLectures);
                   if (!editingLectureId) {
                     setLecOrder(
                       getNextOrderForSubject(
                         activeLecCohortId,
                         lecSubject,
                         effectiveLecLevel,
-                        freshLectures
+                        nextLectures
                       )
                     );
                   }
@@ -2437,7 +2471,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                               onClick={async () => {
                                 await deleteLecture(lec.id);
                                 setConfirmDeleteId(null);
-                                await refreshLectures();
+                                setLectures((prev) => prev.filter((item) => item.id !== lec.id));
                                 onDataChanged('lectures');
                               }}
                               className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
@@ -3105,12 +3139,12 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                 onClick={async () => {
                                   await deleteQuiz(q.id);
                                   setConfirmDeleteId(null);
+                                  setQuizzes((prev) => prev.filter((item) => item.id !== q.id));
                                   setSubmissions((prev) => prev.filter((s) => s.quizId !== q.id));
                                   setFeedback({
                                     type: 'ok',
                                     text: 'تم حذف الاختبار وجميع نتائجه المسجلة.',
                                   });
-                                  await refreshQuizzes();
                                   onDataChanged('quizzes');
                                 }}
                                 className="px-3 py-1.5 bg-red-600 text-white text-xs rounded-lg cursor-pointer"
@@ -3390,15 +3424,19 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     <select
                       aria-label="تصفية الطلبة حسب الدفعة"
                       value={studentRosterCohortFilter}
-                      onChange={(e) => setStudentRosterCohortFilter(e.target.value)}
+                      onChange={(e) => {
+                        const nextScope = e.target.value;
+                        setStudentRosterCohortFilter(nextScope);
+                        void ensureCohortDataLoaded(nextScope, false);
+                      }}
                       className="px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-[#FFFDF8] text-xs text-[#082E23]"
                     >
-                      <option value="all">جميع الدفعات ({unifiedStudents.length})</option>
                       {cohorts.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.name}
                         </option>
                       ))}
+                      <option value="all">جميع الدفعات (تحميل الكل)</option>
                     </select>
 
                     <div className="relative min-w-[200px]">
@@ -3428,9 +3466,9 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     <button
                       type="button"
                       disabled={studentsLoading}
-                      onClick={() => void ensureStudentsLoaded(true)}
+                      onClick={() => void ensureCohortDataLoaded(studentRosterCohortFilter, true)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDD2B5] bg-[#FFFDF8] hover:bg-[#F5EFE0] text-xs font-medium text-[#0F5A45] disabled:opacity-60 cursor-pointer"
-                      title="تحديث قائمة الطلبة والدرجات من قاعدة البيانات"
+                      title="تحديث قائمة طلبة الدفعة المختارة من قاعدة البيانات"
                     >
                       <RefreshCw
                         className={`w-3.5 h-3.5 ${studentsLoading ? 'animate-spin' : ''}`}
@@ -3538,11 +3576,16 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                       <button
                                         type="button"
                                         onClick={async () => {
-                                          await updateStudentStatus(
-                                            st.studentDocId!,
-                                            st.status === 'active' ? 'suspended' : 'active'
+                                          const nextStatus =
+                                            st.status === 'active' ? 'suspended' : 'active';
+                                          await updateStudentStatus(st.studentDocId!, nextStatus);
+                                          setStudents((prev) =>
+                                            prev.map((s) =>
+                                              s.id === st.studentDocId
+                                                ? { ...s, status: nextStatus }
+                                                : s
+                                            )
                                           );
-                                          await refreshStudents();
                                         }}
                                         className="text-xs font-medium text-slate-700 hover:text-[#0F5A45] underline cursor-pointer"
                                       >
@@ -3565,11 +3608,20 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                                   preEnrolledId: st.preEnrolledId,
                                                 });
                                                 setConfirmDeleteId(null);
+                                                if (st.studentDocId) {
+                                                  setStudents((prev) =>
+                                                    prev.filter((s) => s.id !== st.studentDocId)
+                                                  );
+                                                }
+                                                if (st.preEnrolledId) {
+                                                  setPreEnrolledList((prev) =>
+                                                    prev.filter((p) => p.id !== st.preEnrolledId)
+                                                  );
+                                                }
                                                 setFeedback({
                                                   type: 'ok',
                                                   text: `تم حذف الطالب "${st.fullName}" من قوائم الأكاديمية.`,
                                                 });
-                                                await refreshStudents();
                                               } catch {
                                                 setFeedback({
                                                   type: 'err',
@@ -3627,23 +3679,50 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                         setBusy(true);
                                         setFeedback(null);
                                         try {
+                                          const phoneChanged = cleanPhone !== (st.phone || '');
                                           await updateStudentProfileAdmin({
                                             studentDocId: st.studentDocId,
                                             preEnrolledId: st.preEnrolledId,
                                             fullName: cleanName,
-                                            phone:
-                                              cleanPhone !== (st.phone || '')
-                                                ? cleanPhone
-                                                : undefined,
+                                            phone: phoneChanged ? cleanPhone : undefined,
                                             cohortId: targetCohort.id,
                                             cohortName: targetCohort.name,
                                           });
+                                          if (st.studentDocId) {
+                                            setStudents((prev) =>
+                                              prev.map((s) =>
+                                                s.id === st.studentDocId
+                                                  ? {
+                                                      ...s,
+                                                      fullName: cleanName,
+                                                      ...(phoneChanged ? { phone: cleanPhone } : {}),
+                                                      cohortId: targetCohort.id,
+                                                      cohortName: targetCohort.name,
+                                                    }
+                                                  : s
+                                              )
+                                            );
+                                          }
+                                          if (st.preEnrolledId) {
+                                            setPreEnrolledList((prev) =>
+                                              prev.map((p) =>
+                                                p.id === st.preEnrolledId
+                                                  ? {
+                                                      ...p,
+                                                      fullName: cleanName,
+                                                      ...(phoneChanged ? { phone: cleanPhone } : {}),
+                                                      cohortId: targetCohort.id,
+                                                      cohortName: targetCohort.name,
+                                                    }
+                                                  : p
+                                              )
+                                            );
+                                          }
                                           setEditingStudentKey(null);
                                           setFeedback({
                                             type: 'ok',
                                             text: `تم تحديث بيانات الطالب "${cleanName}" بنجاح.`,
                                           });
-                                          await refreshStudents();
                                         } catch {
                                           setFeedback({
                                             type: 'err',
@@ -3742,12 +3821,21 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                               plainPassword: resetStudentPassInput,
                                               mustChangePassword: resetStudentMustChange,
                                             });
+                                            setPreEnrolledList((prev) =>
+                                              prev.map((p) =>
+                                                p.id === st.preEnrolledId
+                                                  ? {
+                                                      ...p,
+                                                      mustChangePassword: resetStudentMustChange,
+                                                    }
+                                                  : p
+                                              )
+                                            );
                                             setResettingStudentKey(null);
                                             setFeedback({
                                               type: 'ok',
                                               text: `تم إعادة تعيين كلمة المرور للطالب "${st.fullName}" إلى (${resetStudentPassInput.trim()}) بنجاح.`,
                                             });
-                                            await refreshStudents();
                                           } catch {
                                             setFeedback({
                                               type: 'err',
@@ -3849,12 +3937,18 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                                     st.studentDocId!,
                                                     true
                                                   );
+                                                  setStudents((prev) =>
+                                                    prev.map((s) =>
+                                                      s.id === st.studentDocId
+                                                        ? { ...s, mustChangePassword: true }
+                                                        : s
+                                                    )
+                                                  );
                                                   setResettingStudentKey(null);
                                                   setFeedback({
                                                     type: 'ok',
                                                     text: `سيُطلب من الطالب "${st.fullName}" تعيين كلمة مرور جديدة عند دخوله القادم.`,
                                                   });
-                                                  await refreshStudents();
                                                 } catch {
                                                   setFeedback({
                                                     type: 'err',
@@ -3932,6 +4026,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   quizzes={quizzes}
                   submissions={submissions}
                   unifiedStudents={unifiedStudents}
+                  loadingCohortData={studentsLoading}
+                  onCohortSelected={(cId) => {
+                    void ensureCohortDataLoaded(cId, false);
+                  }}
                 />
               )}
             </div>

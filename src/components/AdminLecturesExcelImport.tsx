@@ -1,5 +1,5 @@
 import { useState, type ChangeEvent } from 'react';
-import { Download, FileSpreadsheet, Upload } from 'lucide-react';
+import { ChevronDown, Download, FileSpreadsheet, Upload } from 'lucide-react';
 import {
   bulkImportLectures,
   getCohortLevels,
@@ -31,7 +31,7 @@ interface ParsedLectureRow {
 interface AdminLecturesExcelImportProps {
   cohorts: Cohort[];
   existingLectures: Lecture[];
-  onImported: (message: string) => Promise<void>;
+  onImported: (message: string, importedLectures: Lecture[]) => void | Promise<void>;
   onError: (message: string) => void;
 }
 
@@ -191,6 +191,7 @@ export function AdminLecturesExcelImport({
   onImported,
   onError,
 }: AdminLecturesExcelImportProps) {
+  const [isOpen, setIsOpen] = useState(false);
   const [targetCohortId, setTargetCohortId] = useState(cohorts[0]?.id || '');
   const [targetLevelName, setTargetLevelName] = useState(cohorts[0]?.termLabel || '');
   const [publishImmediately, setPublishImmediately] = useState(true);
@@ -431,7 +432,8 @@ export function AdminLecturesExcelImport({
       await onImported(
         `تمت إضافة ${res.importedCount} محاضرة دفعة واحدة إلى "${cohortName}"${
           effectiveLevelName ? ` (${effectiveLevelName})` : ''
-        } بنجاح.`
+        } بنجاح.`,
+        res.importedLectures
       );
     } catch {
       onError('تعذر استيراد المحاضرات. تأكد من صحة البيانات والاتصال بالإنترنت.');
@@ -441,31 +443,52 @@ export function AdminLecturesExcelImport({
   };
 
   return (
-    <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#EFE8D5] pb-4">
-        <div className="flex items-start gap-2.5">
-          <FileSpreadsheet className="w-5 h-5 text-[#C89020] shrink-0 mt-0.5" />
-          <div>
+    <section className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
+      <button
+        type="button"
+        aria-expanded={isOpen}
+        onClick={() => setIsOpen((prev) => !prev)}
+        className="w-full p-5 sm:p-6 flex items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-lg bg-[#C89020]/15 text-[#9E6B0D] flex items-center justify-center shrink-0">
+            <FileSpreadsheet className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-bold text-[#082E23]">
               رفع محاضرات كاملة من شيت إكسل
             </h2>
-            <p className="text-xs text-slate-600 mt-0.5">
-              أضف كل محاضرات المواد (المادة، ترتيب المحاضرة بالمادة، عنوان المحاضرة، موعد النزول، رابط التسجيل الصوتي، رابط PDF) دفعة واحدة من ملف Excel.
+            <p className="text-xs text-slate-500 mt-0.5">
+              {isOpen
+                ? 'اضغط لإغلاق قسم استيراد المحاضرات من ملف الإكسل'
+                : 'اضغط هنا لاستيراد جدول محاضرات كامل دفعة واحدة من ملف Excel أو تحميل النموذج الجاهز'}
             </p>
           </div>
         </div>
+        <ChevronDown
+          className={`w-5 h-5 text-[#0F5A45] shrink-0 transition-transform ${
+            isOpen ? 'rotate-180' : ''
+          }`}
+        />
+      </button>
 
-        <button
-          type="button"
-          onClick={() => void handleDownloadTemplate()}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#DDD2B5] bg-[#FFFDF8] text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] shrink-0 cursor-pointer"
-        >
-          <Download className="w-4 h-4 text-[#0F5A45]" />
-          <span>تحميل نموذج شيت إكسل جاهز</span>
-        </button>
-      </div>
+      {isOpen && (
+        <div className="px-6 pb-6 pt-4 border-t border-[#EFE8D5] space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-slate-600">
+              أضف كل محاضرات المواد (المادة، ترتيب المحاضرة بالمادة، عنوان المحاضرة، موعد النزول، رابط التسجيل الصوتي، رابط PDF) دفعة واحدة من ملف Excel.
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleDownloadTemplate()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#DDD2B5] bg-[#FFFDF8] text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] shrink-0 cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-[#0F5A45]" />
+              <span>تحميل نموذج شيت إكسل جاهز</span>
+            </button>
+          </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
         <div className="md:col-span-3 space-y-1">
           <label className="block text-xs font-medium text-slate-700">الدفعة المستهدفة</label>
           <select
@@ -627,6 +650,8 @@ export function AdminLecturesExcelImport({
               </p>
             )}
           </div>
+        </div>
+      )}
         </div>
       )}
     </section>

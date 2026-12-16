@@ -380,6 +380,7 @@ export interface WorkspaceSnapshot {
   quizzes: Quiz[];
   levelSchedules?: CohortLevelSchedulesMap;
   submissions: QuizSubmission[];
+  submissionsCachedAt?: number;
   isAdmin: boolean;
   adminName: string | null;
   adminCheckedAt?: number;
@@ -395,6 +396,7 @@ interface StoredWorkspaceSnapshot {
   quizzes?: SerializedQuiz[];
   levelSchedules?: CohortLevelSchedulesMap;
   submissions: SerializedSubmission[];
+  submissionsCachedAt?: number;
   isAdmin: boolean;
   adminName: string | null;
   adminCheckedAt?: number;
@@ -572,6 +574,7 @@ export function saveWorkspaceSnapshot(
           submittedAtMs: submittedAt ? submittedAt.toMillis() : undefined,
         };
       }),
+      submissionsCachedAt: snapshot.submissionsCachedAt ?? now,
       isAdmin: snapshot.isAdmin,
       adminName: snapshot.adminName,
       adminCheckedAt: snapshot.adminCheckedAt ?? now,
@@ -614,6 +617,7 @@ export function loadWorkspaceSnapshot(uid: string): WorkspaceSnapshot | null {
           ? { submittedAt: Timestamp.fromMillis(submittedAtMs) }
           : {}),
       })),
+      submissionsCachedAt: parsed.submissionsCachedAt ?? parsed.cachedAt ?? 0,
       isAdmin: Boolean(parsed.isAdmin),
       adminName: parsed.adminName ?? null,
       adminCheckedAt: parsed.adminCheckedAt ?? parsed.cachedAt ?? 0,

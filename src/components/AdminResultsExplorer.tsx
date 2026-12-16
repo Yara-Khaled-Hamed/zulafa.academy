@@ -47,6 +47,8 @@ interface AdminResultsExplorerProps {
   quizzes: Quiz[];
   submissions: QuizSubmission[];
   unifiedStudents: UnifiedStudentRow[];
+  loadingCohortData?: boolean;
+  onCohortSelected?: (cohortId: string) => void;
 }
 
 type QuizGradeFilter = 'all' | 'top_85' | 'top_10' | 'submitted' | 'not_submitted';
@@ -65,10 +67,14 @@ export function AdminResultsExplorer({
   quizzes,
   submissions,
   unifiedStudents,
+  loadingCohortData = false,
+  onCohortSelected,
 }: AdminResultsExplorerProps) {
-  const [selectedCohortId, setSelectedCohortId] = useState<string>(cohorts[0]?.id || '');
+  const [selectedCohortId, setSelectedCohortId] = useState<string>(
+    () => cohorts.find((c) => c.isActive)?.id || cohorts[0]?.id || ''
+  );
   const [selectedLevelFilter, setSelectedLevelFilter] = useState<string>(
-    cohorts[0]?.termLabel || 'all'
+    () => (cohorts.find((c) => c.isActive) || cohorts[0])?.termLabel || 'all'
   );
   const [viewMode, setViewMode] = useState<ResultsViewMode>('subjects');
   const [selectedSubject, setSelectedSubject] = useState<string | null>(null);
@@ -92,13 +98,20 @@ export function AdminResultsExplorer({
   useEffect(() => {
     if (cohorts.length === 0) return;
     if (!selectedCohortId || !cohorts.some((c) => c.id === selectedCohortId)) {
-      setSelectedCohortId(cohorts[0].id);
-      setSelectedLevelFilter(cohorts[0].termLabel || 'all');
+      const preferred = cohorts.find((c) => c.isActive) || cohorts[0];
+      setSelectedCohortId(preferred.id);
+      setSelectedLevelFilter(preferred.termLabel || 'all');
       setSelectedSubject(null);
       setSelectedQuizId(null);
       setShowQuizNonSubmitters(false);
     }
   }, [cohorts, selectedCohortId]);
+
+  useEffect(() => {
+    if (selectedCohortId) {
+      onCohortSelected?.(selectedCohortId);
+    }
+  }, [selectedCohortId, onCohortSelected]);
 
   useEffect(() => {
     setShowQuizNonSubmitters(false);
@@ -1007,6 +1020,12 @@ export function AdminResultsExplorer({
           )}
         </div>
       </div>
+
+      {loadingCohortData && (
+        <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-4 py-2.5 text-xs font-medium text-[#0F5A45]">
+          جارٍ تحميل بيانات الطلبة ونتائج الدفعة المختارة...
+        </div>
+      )}
 
       {cohorts.length === 0 ? (
         <div className="py-10 text-center text-sm text-slate-500">

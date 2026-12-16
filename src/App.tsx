@@ -89,6 +89,7 @@ function buildNavHash(state: ZulfiNavState): string {
 }
 
 const CATALOG_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
+const SUBMISSIONS_TTL_MS = CATALOG_TTL_MS; // 4 hours
 const ADMIN_CATALOG_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const ADMIN_ROLE_CHECK_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
@@ -483,6 +484,11 @@ function ZulfiAcademyApp() {
               now - existingCatalog.cachedAt <
                 (adminFlag ? ADMIN_CATALOG_TTL_MS : CATALOG_TTL_MS)
           );
+          const submissionsFresh = Boolean(
+            !forceRefresh &&
+              snapshot?.submissions &&
+              now - (snapshot.submissionsCachedAt ?? snapshot.cachedAt) < SUBMISSIONS_TTL_MS
+          );
 
           const [lecList, quizList, subList, cohortObj] = await Promise.all([
             catalogFresh && existingCatalog
@@ -491,7 +497,9 @@ function ZulfiAcademyApp() {
             catalogFresh && existingCatalog
               ? Promise.resolve(existingCatalog.quizzes)
               : listQuizzesForCohort(profile.cohortId, false, forceRefresh),
-            listSubmissionsForStudent(currentUser.uid, forceRefresh),
+            submissionsFresh && snapshot
+              ? Promise.resolve(snapshot.submissions)
+              : listSubmissionsForStudent(currentUser.uid, forceRefresh),
             catalogFresh && existingCatalog?.cohort
               ? Promise.resolve(existingCatalog.cohort)
               : activeCohorts.find((c) => c.id === profile.cohortId)
@@ -517,6 +525,10 @@ function ZulfiAcademyApp() {
               quizzes: quizList,
               levelSchedules: nextSchedules,
               submissions: subList,
+              submissionsCachedAt:
+                submissionsFresh && snapshot
+                  ? snapshot.submissionsCachedAt ?? snapshot.cachedAt
+                  : now,
               isAdmin: adminFlag,
               adminName: adminCtx.adminName,
               adminCheckedAt: canTrustCachedNonAdmin
@@ -675,7 +687,7 @@ function ZulfiAcademyApp() {
               now - (snapshot.adminCheckedAt || 0) < ADMIN_ROLE_CHECK_TTL_MS;
             void loadWorkspaceData(nextUser, {
               silent: true,
-              forceRefresh: true,
+              forceRefresh: false,
               snapshotHint: snapshot,
               skipAdminCheck,
             });
@@ -686,7 +698,7 @@ function ZulfiAcademyApp() {
             void loadWorkspaceData(nextUser, {
               preferredSupervisorCohortId: snapshot.supervisorCohortId,
               silent: true,
-              forceRefresh: true,
+              forceRefresh: false,
               snapshotHint: snapshot,
             });
           }
@@ -755,7 +767,7 @@ function ZulfiAcademyApp() {
         return;
       }
       if ((scope === 'lectures' || scope === 'schedules') && targetCohortId) {
-        void listLecturesForCohort(targetCohortId, false, true)
+        void listLecturesForCohort(targetCohortId, false, false)
           .then((lecList) => {
             const nextSchedules = getCachedCohortLevelSchedules(targetCohortId);
             setLectures(lecList);
@@ -771,7 +783,7 @@ function ZulfiAcademyApp() {
         return;
       }
       if (scope === 'quizzes' && targetCohortId) {
-        void listQuizzesForCohort(targetCohortId, false, true)
+        void listQuizzesForCohort(targetCohortId, false, false)
           .then((quizList) => {
             setQuizzes(quizList);
             saveCohortCatalog(targetCohortId, {
@@ -1060,6 +1072,7 @@ function ZulfiAcademyApp() {
                       lectures,
                       quizzes,
                       submissions: next,
+                      submissionsCachedAt: Date.now(),
                       isAdmin,
                       adminName,
                       skipCatalogSave: true,

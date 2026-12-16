@@ -76,6 +76,43 @@ interface StudentDashboardProps {
   };
 }
 
+function formatResumeSeconds(totalSeconds: number): string {
+  const sec = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const rem = sec % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function readSavedLecturePlaybackSeconds(lectureId: string): number {
+  try {
+    const keys = [
+      `zulfi_video_pos_${lectureId}`,
+      `zulfi_audio_pos_lec_audio_${lectureId}`,
+      `zulfi_audio_pos_lec_vid_audio_${lectureId}`,
+    ];
+    let best = 0;
+    for (const key of keys) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed > best) {
+        best = Math.floor(parsed);
+      }
+    }
+    return best > 5 ? best : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function getLastLectureStorageKey(uid: string, cohortId: string): string {
+  return `zulfi_last_lecture_${uid}_${cohortId || 'default'}`;
+}
+
 export function StudentDashboard({
   student,
   cohort,
@@ -410,8 +447,65 @@ export function StudentDashboard({
     return groups;
   }, [thisWeekLectures]);
 
-  // Trigger memo/render refresh when offline media changes
-  void offlineTick;
+  const selectedLecture = useMemo(
+    () =>
+      selectedLectureId
+        ? releasedLectures.find((l) => l.id === selectedLectureId) || null
+        : null,
+    [releasedLectures, selectedLectureId]
+  );
+
+  useEffect(() => {
+    if (!selectedLecture || !student.uid) return;
+    try {
+      localStorage.setItem(
+        getLastLectureStorageKey(student.uid, student.cohortId),
+        JSON.stringify({ lectureId: selectedLecture.id, updatedAt: Date.now() })
+      );
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, [selectedLecture, student.uid, student.cohortId]);
+
+  const continueLectureInfo = useMemo(() => {
+    void offlineTick;
+    if (selectedLectureId || releasedLectures.length === 0) return null;
+
+    let targetLecture: Lecture | null = null;
+    try {
+      const raw = localStorage.getItem(getLastLectureStorageKey(student.uid, student.cohortId));
+      if (raw) {
+        const parsed = JSON.parse(raw) as { lectureId?: string };
+        if (parsed?.lectureId) {
+          targetLecture = releasedLectures.find((l) => l.id === parsed.lectureId) || null;
+        }
+      }
+    } catch {
+      // Ignore malformed JSON
+    }
+
+    if (!targetLecture) {
+      targetLecture =
+        releasedLectures.find(
+          (l) => !completedLectureIds.has(l.id) && readSavedLecturePlaybackSeconds(l.id) > 0
+        ) ||
+        releasedLectures.find((l) => readSavedLecturePlaybackSeconds(l.id) > 0) ||
+        null;
+    }
+
+    if (!targetLecture) return null;
+    return {
+      lecture: targetLecture,
+      resumeSeconds: readSavedLecturePlaybackSeconds(targetLecture.id),
+    };
+  }, [
+    releasedLectures,
+    student.uid,
+    student.cohortId,
+    completedLectureIds,
+    offlineTick,
+    selectedLectureId,
+  ]);
 
   if (student.status === 'suspended') {
     return (
@@ -427,9 +521,6 @@ export function StudentDashboard({
     );
   }
 
-  const selectedLecture = selectedLectureId
-    ? releasedLectures.find((l) => l.id === selectedLectureId) || null
-    : null;
   const selectedQuiz = selectedQuizId
     ? quizzes.find((q) => q.id === selectedQuizId) || null
     : null;
@@ -901,6 +992,36 @@ export function StudentDashboard({
       {/* SECTION 1: LECTURES */}
       {activeSection === 'lectures' && (
         <section className="space-y-6">
+          {continueLectureInfo && (
+            <div className="bg-[#FFFDF8] border border-[#E8DFC8] rounded-xl p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#9E6B0D]">
+                  <Play className="w-3.5 h-3.5 text-[#C89020]" />
+                  <span>متابعة آخر درس</span>
+                </div>
+                <p className="text-base font-bold text-[#082E23] truncate">
+                  {continueLectureInfo.lecture.title}
+                </p>
+                <p className="text-xs text-slate-600 tabular-nums">
+                  {continueLectureInfo.lecture.subject} · المحاضرة{' '}
+                  {continueLectureInfo.lecture.orderIndex || 1}
+                  {continueLectureInfo.resumeSeconds > 0
+                    ? ` · توقفت عند ${formatResumeSeconds(continueLectureInfo.resumeSeconds)}`
+                    : ''}
+                  {completedLectureIds.has(continueLectureInfo.lecture.id) ? ' · مكتملة ✓' : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onSelectLectureId(continueLectureInfo.lecture.id)}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-[#0F5A45] text-white text-xs font-semibold rounded-lg hover:bg-[#0B4635] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>متابعة الدرس</span>
+              </button>
+            </div>
+          )}
+
           {/* Subjects Directory — Click any subject to open its dedicated detail page */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">

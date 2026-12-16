@@ -421,6 +421,23 @@ function invalidateMemoryPrefix(prefix: string): void {
   }
 }
 
+function patchMemoryArrayPrefix<T>(prefix: string, updater: (items: T[]) => T[]): void {
+  for (const [key, entry] of Array.from(memoryCache.entries())) {
+    if (key.startsWith(prefix) && Array.isArray(entry.value)) {
+      memoryCache.set(key, {
+        value: updater(entry.value as T[]),
+        expiresAt: entry.expiresAt,
+      });
+    }
+  }
+}
+
+function sortLecturesList(items: Lecture[]): Lecture[] {
+  return [...items].sort(
+    (a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt)
+  );
+}
+
 export function clearAcademyMemoryCache(): void {
   memoryCache.clear();
   inFlightReads.clear();
@@ -1324,14 +1341,20 @@ export async function markPreEnrolledClaimed(email: string): Promise<void> {
 }
 
 export async function listPreEnrolledStudents(
-  forceRefresh = false
+  forceRefresh = false,
+  cohortId?: string
 ): Promise<PreEnrolledStudent[]> {
   const path = 'preEnrolledStudents';
   return cachedRead(
-    'preEnrolled:all',
+    `preEnrolled:${cohortId || 'all'}`,
     MEMORY_CACHE_SHORT_MS,
     async () => {
       try {
+        if (cohortId) {
+          const q = query(collection(db, path), where('cohortId', '==', cohortId), limit(5000));
+          const snap = await withFirestoreRetry(() => getDocs(q));
+          return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PreEnrolledStudent, 'id'>) }));
+        }
         return await fetchAllCollectionDocsPaginated<Omit<PreEnrolledStudent, 'id'>>(path, 1500);
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
@@ -1345,7 +1368,9 @@ export async function deletePreEnrolledStudent(emailId: string): Promise<void> {
   const path = `preEnrolledStudents/${emailId}`;
   try {
     await withFirestoreRetry(() => deleteDoc(doc(db, 'preEnrolledStudents', emailId)));
-    invalidateMemoryPrefix('preEnrolled:');
+    patchMemoryArrayPrefix<PreEnrolledStudent>('preEnrolled:', (items) =>
+      items.filter((p) => p.id !== emailId)
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1361,7 +1386,9 @@ export async function deleteStudentRecord(input: {
     try {
       await withFirestoreRetry(() => deleteDoc(doc(db, 'students', studentDocId)));
       memoryCache.delete(`student:${studentDocId}`);
-      invalidateMemoryPrefix('studentsList:');
+      patchMemoryArrayPrefix<StudentProfile>('studentsList:', (items) =>
+        items.filter((s) => s.id !== studentDocId)
+      );
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, path);
     }
@@ -1371,7 +1398,9 @@ export async function deleteStudentRecord(input: {
     const path = `preEnrolledStudents/${preEnrolledId}`;
     try {
       await withFirestoreRetry(() => deleteDoc(doc(db, 'preEnrolledStudents', preEnrolledId)));
-      invalidateMemoryPrefix('preEnrolled:');
+      patchMemoryArrayPrefix<PreEnrolledStudent>('preEnrolled:', (items) =>
+        items.filter((p) => p.id !== preEnrolledId)
+      );
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, path);
     }
@@ -1383,7 +1412,7 @@ export async function bulkImportPreEnrolledStudents(input: {
   cohortName: string;
   mustChangePassword?: boolean;
   rows: Array<{ fullName: string; email: string; phone?: string; password?: string; mustChangePassword?: boolean }>;
-}): Promise<{ importedCount: number; skippedCount: number }> {
+}): Promise<{ importedCount: number; skippedCount: number; importedEntries: PreEnrolledStudent[] }> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول كمشرف أولاً.');
 
@@ -1416,6 +1445,9 @@ export async function bulkImportPreEnrolledStudents(input: {
 
   const validRows = Array.from(uniqueMap.values());
   const chunkSize = 200;
+  const importedEntries: PreEnrolledStudent[] = [];
+  const safeCohortName = clampString(input.cohortName, FIELD_LIMITS.cohortNameMax);
+  const nowTs = Timestamp.now();
 
   try {
     for (let i = 0; i < validRows.length; i += chunkSize) {
@@ -1440,7 +1472,7 @@ export async function bulkImportPreEnrolledStudents(input: {
           fullName: entry.fullName,
           ...(entry.phone ? { phone: entry.phone } : {}),
           cohortId: input.cohortId,
-          cohortName: clampString(input.cohortName, FIELD_LIMITS.cohortNameMax),
+          cohortName: safeCohortName,
           defaultPinHash: entry.pinHash,
           mustChangePassword: entry.requiresChange,
           status: 'pending',
@@ -1448,11 +1480,43 @@ export async function bulkImportPreEnrolledStudents(input: {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        importedEntries.push({
+          id: entry.email,
+          email: entry.email,
+          fullName: entry.fullName,
+          ...(entry.phone ? { phone: entry.phone } : {}),
+          cohortId: input.cohortId,
+          cohortName: safeCohortName,
+          defaultPinHash: entry.pinHash,
+          mustChangePassword: entry.requiresChange,
+          status: 'pending',
+          importedBy: uid,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+        });
       }
       await withFirestoreRetry(() => batch.commit());
     }
-    invalidateMemoryPrefix('preEnrolled:');
-    return { importedCount: validRows.length, skippedCount };
+
+    const byId = new Map(importedEntries.map((item) => [item.id, item]));
+    for (const [key, entry] of Array.from(memoryCache.entries())) {
+      if (!key.startsWith('preEnrolled:') || !Array.isArray(entry.value)) continue;
+      const list = entry.value as PreEnrolledStudent[];
+      if (key === 'preEnrolled:all' || key === `preEnrolled:${input.cohortId}`) {
+        const filtered = list.filter((p) => !byId.has(p.id));
+        memoryCache.set(key, {
+          value: [...filtered, ...importedEntries],
+          expiresAt: entry.expiresAt,
+        });
+      } else {
+        memoryCache.set(key, {
+          value: list.filter((p) => !byId.has(p.id)),
+          expiresAt: entry.expiresAt,
+        });
+      }
+    }
+
+    return { importedCount: validRows.length, skippedCount, importedEntries };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'preEnrolledStudents/bulk');
   }
@@ -1495,7 +1559,9 @@ export async function updateStudentStatus(
       })
     );
     memoryCache.delete(`student:${studentId}`);
-    invalidateMemoryPrefix('studentsList:');
+    patchMemoryArrayPrefix<StudentProfile>('studentsList:', (items) =>
+      items.map((s) => (s.id === studentId ? { ...s, status } : s))
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1529,7 +1595,30 @@ export async function updateStudentProfileAdmin(input: {
         })
       );
       memoryCache.delete(`student:${input.studentDocId}`);
-      invalidateMemoryPrefix('studentsList:');
+      for (const [key, entry] of Array.from(memoryCache.entries())) {
+        if (!key.startsWith('studentsList:') || !Array.isArray(entry.value)) continue;
+        const list = entry.value as StudentProfile[];
+        const target = list.find((s) => s.id === input.studentDocId);
+        if (!target) continue;
+        const updatedItem: StudentProfile = {
+          ...target,
+          fullName: safeName,
+          ...(safePhone !== undefined ? { phone: safePhone } : {}),
+          cohortId: input.cohortId,
+          cohortName: safeCohortName,
+        };
+        if (key === 'studentsList:all' || key === `studentsList:${input.cohortId}`) {
+          memoryCache.set(key, {
+            value: list.map((s) => (s.id === input.studentDocId ? updatedItem : s)),
+            expiresAt: entry.expiresAt,
+          });
+        } else {
+          memoryCache.set(key, {
+            value: list.filter((s) => s.id !== input.studentDocId),
+            expiresAt: entry.expiresAt,
+          });
+        }
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
@@ -1547,7 +1636,30 @@ export async function updateStudentProfileAdmin(input: {
           updatedAt: serverTimestamp(),
         })
       );
-      invalidateMemoryPrefix('preEnrolled:');
+      for (const [key, entry] of Array.from(memoryCache.entries())) {
+        if (!key.startsWith('preEnrolled:') || !Array.isArray(entry.value)) continue;
+        const list = entry.value as PreEnrolledStudent[];
+        const target = list.find((p) => p.id === input.preEnrolledId);
+        if (!target) continue;
+        const updatedItem: PreEnrolledStudent = {
+          ...target,
+          fullName: safeName,
+          ...(safePhone !== undefined ? { phone: safePhone } : {}),
+          cohortId: input.cohortId,
+          cohortName: safeCohortName,
+        };
+        if (key === 'preEnrolled:all' || key === `preEnrolled:${input.cohortId}`) {
+          memoryCache.set(key, {
+            value: list.map((p) => (p.id === input.preEnrolledId ? updatedItem : p)),
+            expiresAt: entry.expiresAt,
+          });
+        } else {
+          memoryCache.set(key, {
+            value: list.filter((p) => p.id !== input.preEnrolledId),
+            expiresAt: entry.expiresAt,
+          });
+        }
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
@@ -1573,7 +1685,13 @@ export async function resetPreEnrolledStudentPassword(input: {
         updatedAt: serverTimestamp(),
       })
     );
-    invalidateMemoryPrefix('preEnrolled:');
+    patchMemoryArrayPrefix<PreEnrolledStudent>('preEnrolled:', (items) =>
+      items.map((p) =>
+        p.id === input.preEnrolledId
+          ? { ...p, defaultPinHash, mustChangePassword: input.mustChangePassword }
+          : p
+      )
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1592,7 +1710,9 @@ export async function flagStudentMustChangePassword(
       })
     );
     memoryCache.delete(`student:${studentId}`);
-    invalidateMemoryPrefix('studentsList:');
+    patchMemoryArrayPrefix<StudentProfile>('studentsList:', (items) =>
+      items.map((s) => (s.id === studentId ? { ...s, mustChangePassword } : s))
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1689,16 +1809,15 @@ export async function saveLecture(input: {
   summary: string;
   materials: LectureMaterial[];
   isPublished: boolean;
-}): Promise<string> {
+}): Promise<Lecture> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
 
   const lectureId = input.id || `lec_${Date.now()}`;
   const path = `lectures/${lectureId}`;
-  const releaseDate = new Date(input.releaseAt);
-  const releaseTimestamp = Timestamp.fromDate(
-    Number.isNaN(releaseDate.getTime()) ? new Date() : releaseDate
-  );
+  const parsedRelease = new Date(input.releaseAt);
+  const releaseDate = Number.isNaN(parsedRelease.getTime()) ? new Date() : parsedRelease;
+  const releaseTimestamp = Timestamp.fromDate(releaseDate);
 
   const sanitizedMaterials = input.materials
     .slice(0, FIELD_LIMITS.maxMaterials)
@@ -1709,21 +1828,28 @@ export async function saveLecture(input: {
       url: clampString(m.url, FIELD_LIMITS.materialUrlMax),
     }));
 
+  const cleanTitle = clampString(input.title, FIELD_LIMITS.lectureTitleMax);
+  const cleanLecturer = clampString(input.lecturerName, FIELD_LIMITS.lecturerNameMax);
+  const cleanOrder = Math.max(0, Math.min(500, Math.round(input.orderIndex)));
+  const cleanDuration = Math.max(1, Math.min(600, Math.round(input.durationMinutes)));
+  const cleanVideoUrl = clampString(input.videoUrl, FIELD_LIMITS.videoUrlMax);
   const safeAudioUrl = clampString(input.audioUrl || '', FIELD_LIMITS.videoUrlMax);
   const packedSummary = packLectureSummary(input.summary, input.levelName);
+  const unpacked = unpackLectureSummary(packedSummary);
+  const releaseAtIso = releaseDate.toISOString();
 
   try {
     if (input.id) {
       await updateDoc(doc(db, 'lectures', lectureId), {
         cohortId: input.cohortId,
-        title: clampString(input.title, FIELD_LIMITS.lectureTitleMax),
+        title: cleanTitle,
         subject: input.subject,
-        lecturerName: clampString(input.lecturerName, FIELD_LIMITS.lecturerNameMax),
-        orderIndex: Math.max(0, Math.min(500, Math.round(input.orderIndex))),
-        releaseAt: releaseDate.toISOString(),
+        lecturerName: cleanLecturer,
+        orderIndex: cleanOrder,
+        releaseAt: releaseAtIso,
         releaseTimestamp,
-        durationMinutes: Math.max(1, Math.min(600, Math.round(input.durationMinutes))),
-        videoUrl: clampString(input.videoUrl, FIELD_LIMITS.videoUrlMax),
+        durationMinutes: cleanDuration,
+        videoUrl: cleanVideoUrl,
         audioUrl: safeAudioUrl,
         summary: packedSummary,
         materials: sanitizedMaterials,
@@ -1733,14 +1859,14 @@ export async function saveLecture(input: {
     } else {
       await setDoc(doc(db, 'lectures', lectureId), {
         cohortId: input.cohortId,
-        title: clampString(input.title, FIELD_LIMITS.lectureTitleMax),
+        title: cleanTitle,
         subject: input.subject,
-        lecturerName: clampString(input.lecturerName, FIELD_LIMITS.lecturerNameMax),
-        orderIndex: Math.max(0, Math.min(500, Math.round(input.orderIndex))),
-        releaseAt: releaseDate.toISOString(),
+        lecturerName: cleanLecturer,
+        orderIndex: cleanOrder,
+        releaseAt: releaseAtIso,
         releaseTimestamp,
-        durationMinutes: Math.max(1, Math.min(600, Math.round(input.durationMinutes))),
-        videoUrl: clampString(input.videoUrl, FIELD_LIMITS.videoUrlMax),
+        durationMinutes: cleanDuration,
+        videoUrl: cleanVideoUrl,
         audioUrl: safeAudioUrl,
         summary: packedSummary,
         materials: sanitizedMaterials,
@@ -1750,9 +1876,50 @@ export async function saveLecture(input: {
         updatedAt: serverTimestamp(),
       });
     }
-    invalidateMemoryPrefix('lectures:');
+
+    const nowTs = Timestamp.now();
+    const savedLecture: Lecture = {
+      id: lectureId,
+      cohortId: input.cohortId,
+      ...(unpacked.levelName ? { levelName: unpacked.levelName } : {}),
+      title: cleanTitle,
+      subject: input.subject,
+      lecturerName: cleanLecturer,
+      orderIndex: cleanOrder,
+      releaseAt: releaseAtIso,
+      releaseTimestamp,
+      durationMinutes: cleanDuration,
+      videoUrl: cleanVideoUrl,
+      audioUrl: safeAudioUrl,
+      summary: unpacked.summary,
+      materials: sanitizedMaterials,
+      isPublished: input.isPublished,
+      createdBy: uid,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    };
+
+    patchMemoryArrayPrefix<Lecture>('lectures:', (items) => {
+      const without = items.filter((l) => l.id !== lectureId);
+      return sortLecturesList(without);
+    });
+    for (const [key, entry] of Array.from(memoryCache.entries())) {
+      if (!Array.isArray(entry.value)) continue;
+      if (
+        key === 'lectures:all' ||
+        key === `lectures:cohort:${input.cohortId}:all` ||
+        (key === `lectures:cohort:${input.cohortId}:pub` && savedLecture.isPublished)
+      ) {
+        const without = (entry.value as Lecture[]).filter((l) => l.id !== lectureId);
+        memoryCache.set(key, {
+          value: sortLecturesList([...without, savedLecture]),
+          expiresAt: entry.expiresAt,
+        });
+      }
+    }
+
     invalidateCohortCatalog(input.cohortId);
-    return lectureId;
+    return savedLecture;
   } catch (error) {
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -1774,16 +1941,18 @@ export async function bulkImportLectures(input: {
     materials: LectureMaterial[];
     isPublished: boolean;
   }>;
-}): Promise<{ importedCount: number }> {
+}): Promise<{ importedCount: number; importedLectures: Lecture[] }> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
   if (!input.cohortId || input.rows.length === 0) {
-    return { importedCount: 0 };
+    return { importedCount: 0, importedLectures: [] };
   }
 
   const chunkSize = 200;
   const baseStamp = Date.now();
   let totalImported = 0;
+  const importedLectures: Lecture[] = [];
+  const nowTs = Timestamp.now();
 
   try {
     for (let i = 0; i < input.rows.length; i += chunkSize) {
@@ -1802,6 +1971,13 @@ export async function bulkImportLectures(input: {
           rawLecturer.length >= 2 ? rawLecturer : 'الشيخ المحاضر',
           FIELD_LIMITS.lecturerNameMax
         );
+        const cleanOrder = Math.max(0, Math.min(500, Math.round(row.orderIndex)));
+        const cleanDuration = Math.max(1, Math.min(600, Math.round(row.durationMinutes || 45)));
+        const cleanVideoUrl = clampString(row.videoUrl || '', FIELD_LIMITS.videoUrlMax);
+        const cleanAudioUrl = clampString(row.audioUrl || '', FIELD_LIMITS.videoUrlMax);
+        const packedSummary = packLectureSummary(row.summary || '', row.levelName);
+        const unpacked = unpackLectureSummary(packedSummary);
+        const releaseAtIso = safeDate.toISOString();
         const sanitizedMaterials = row.materials
           .slice(0, FIELD_LIMITS.maxMaterials)
           .filter((m) => m.title.trim() && m.url.trim())
@@ -1816,18 +1992,39 @@ export async function bulkImportLectures(input: {
           title: cleanTitle,
           subject: row.subject,
           lecturerName: cleanLecturer,
-          orderIndex: Math.max(0, Math.min(500, Math.round(row.orderIndex))),
-          releaseAt: safeDate.toISOString(),
+          orderIndex: cleanOrder,
+          releaseAt: releaseAtIso,
           releaseTimestamp,
-          durationMinutes: Math.max(1, Math.min(600, Math.round(row.durationMinutes || 45))),
-          videoUrl: clampString(row.videoUrl || '', FIELD_LIMITS.videoUrlMax),
-          audioUrl: clampString(row.audioUrl || '', FIELD_LIMITS.videoUrlMax),
-          summary: packLectureSummary(row.summary || '', row.levelName),
+          durationMinutes: cleanDuration,
+          videoUrl: cleanVideoUrl,
+          audioUrl: cleanAudioUrl,
+          summary: packedSummary,
           materials: sanitizedMaterials,
           isPublished: row.isPublished,
           createdBy: uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
+        });
+
+        importedLectures.push({
+          id: lectureId,
+          cohortId: input.cohortId,
+          ...(unpacked.levelName ? { levelName: unpacked.levelName } : {}),
+          title: cleanTitle,
+          subject: row.subject,
+          lecturerName: cleanLecturer,
+          orderIndex: cleanOrder,
+          releaseAt: releaseAtIso,
+          releaseTimestamp,
+          durationMinutes: cleanDuration,
+          videoUrl: cleanVideoUrl,
+          audioUrl: cleanAudioUrl,
+          summary: unpacked.summary,
+          materials: sanitizedMaterials,
+          isPublished: row.isPublished,
+          createdBy: uid,
+          createdAt: nowTs,
+          updatedAt: nowTs,
         });
       });
 
@@ -1835,9 +2032,24 @@ export async function bulkImportLectures(input: {
       totalImported += slice.length;
     }
 
-    invalidateMemoryPrefix('lectures:');
+    const publishedImports = importedLectures.filter((l) => l.isPublished);
+    for (const [key, entry] of Array.from(memoryCache.entries())) {
+      if (!Array.isArray(entry.value)) continue;
+      if (key === 'lectures:all' || key === `lectures:cohort:${input.cohortId}:all`) {
+        memoryCache.set(key, {
+          value: sortLecturesList([...(entry.value as Lecture[]), ...importedLectures]),
+          expiresAt: entry.expiresAt,
+        });
+      } else if (key === `lectures:cohort:${input.cohortId}:pub` && publishedImports.length > 0) {
+        memoryCache.set(key, {
+          value: sortLecturesList([...(entry.value as Lecture[]), ...publishedImports]),
+          expiresAt: entry.expiresAt,
+        });
+      }
+    }
+
     invalidateCohortCatalog(input.cohortId);
-    return { importedCount: totalImported };
+    return { importedCount: totalImported, importedLectures };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'lectures/bulk');
   }
@@ -1847,7 +2059,9 @@ export async function deleteLecture(lectureId: string): Promise<void> {
   const path = `lectures/${lectureId}`;
   try {
     await withFirestoreRetry(() => deleteDoc(doc(db, 'lectures', lectureId)));
-    invalidateMemoryPrefix('lectures:');
+    patchMemoryArrayPrefix<Lecture>('lectures:', (items) =>
+      items.filter((l) => l.id !== lectureId)
+    );
     invalidateCohortCatalog();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -1912,7 +2126,7 @@ export async function saveQuiz(input: {
   passingScore: number;
   questions: QuizQuestion[];
   isPublished: boolean;
-}): Promise<string> {
+}): Promise<Quiz> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
 
@@ -1932,20 +2146,30 @@ export async function saveQuiz(input: {
       correctIndex: Math.max(0, Math.min(q.options.length - 1, Math.round(q.correctIndex))),
     }));
 
+  const cleanLectureTitle = clampString(input.lectureTitle, FIELD_LIMITS.lectureTitleMax);
+  const cleanTitle = clampString(input.title, FIELD_LIMITS.quizTitleMax);
+  const cleanInstructions = clampString(input.instructions, FIELD_LIMITS.quizInstructionsMax);
+  const openAtIso = openDate.toISOString();
+  const closeAtIso = closeDate.toISOString();
+  const openTimestamp = Timestamp.fromDate(openDate);
+  const closeTimestamp = Timestamp.fromDate(closeDate);
+  const cleanDuration = Math.max(1, Math.min(300, Math.round(input.durationMinutes)));
+  const cleanPassing = Math.max(0, Math.min(100, Math.round(input.passingScore)));
+
   try {
     if (input.id) {
       await updateDoc(doc(db, 'quizzes', quizId), {
         cohortId: input.cohortId,
         lectureId: input.lectureId,
-        lectureTitle: clampString(input.lectureTitle, FIELD_LIMITS.lectureTitleMax),
-        title: clampString(input.title, FIELD_LIMITS.quizTitleMax),
-        instructions: clampString(input.instructions, FIELD_LIMITS.quizInstructionsMax),
-        openAt: openDate.toISOString(),
-        closeAt: closeDate.toISOString(),
-        openTimestamp: Timestamp.fromDate(openDate),
-        closeTimestamp: Timestamp.fromDate(closeDate),
-        durationMinutes: Math.max(1, Math.min(300, Math.round(input.durationMinutes))),
-        passingScore: Math.max(0, Math.min(100, Math.round(input.passingScore))),
+        lectureTitle: cleanLectureTitle,
+        title: cleanTitle,
+        instructions: cleanInstructions,
+        openAt: openAtIso,
+        closeAt: closeAtIso,
+        openTimestamp,
+        closeTimestamp,
+        durationMinutes: cleanDuration,
+        passingScore: cleanPassing,
         questions: sanitizedQuestions,
         isPublished: input.isPublished,
         updatedAt: serverTimestamp(),
@@ -1954,15 +2178,15 @@ export async function saveQuiz(input: {
       await setDoc(doc(db, 'quizzes', quizId), {
         cohortId: input.cohortId,
         lectureId: input.lectureId,
-        lectureTitle: clampString(input.lectureTitle, FIELD_LIMITS.lectureTitleMax),
-        title: clampString(input.title, FIELD_LIMITS.quizTitleMax),
-        instructions: clampString(input.instructions, FIELD_LIMITS.quizInstructionsMax),
-        openAt: openDate.toISOString(),
-        closeAt: closeDate.toISOString(),
-        openTimestamp: Timestamp.fromDate(openDate),
-        closeTimestamp: Timestamp.fromDate(closeDate),
-        durationMinutes: Math.max(1, Math.min(300, Math.round(input.durationMinutes))),
-        passingScore: Math.max(0, Math.min(100, Math.round(input.passingScore))),
+        lectureTitle: cleanLectureTitle,
+        title: cleanTitle,
+        instructions: cleanInstructions,
+        openAt: openAtIso,
+        closeAt: closeAtIso,
+        openTimestamp,
+        closeTimestamp,
+        durationMinutes: cleanDuration,
+        passingScore: cleanPassing,
         questions: sanitizedQuestions,
         isPublished: input.isPublished,
         createdBy: uid,
@@ -1970,9 +2194,46 @@ export async function saveQuiz(input: {
         updatedAt: serverTimestamp(),
       });
     }
-    invalidateMemoryPrefix('quizzes:');
+
+    const nowTs = Timestamp.now();
+    const savedQuiz: Quiz = {
+      id: quizId,
+      cohortId: input.cohortId,
+      lectureId: input.lectureId,
+      lectureTitle: cleanLectureTitle,
+      title: cleanTitle,
+      instructions: cleanInstructions,
+      openAt: openAtIso,
+      closeAt: closeAtIso,
+      openTimestamp,
+      closeTimestamp,
+      durationMinutes: cleanDuration,
+      passingScore: cleanPassing,
+      questions: sanitizedQuestions,
+      isPublished: input.isPublished,
+      createdBy: uid,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    };
+
+    patchMemoryArrayPrefix<Quiz>('quizzes:', (items) => items.filter((q) => q.id !== quizId));
+    for (const [key, entry] of Array.from(memoryCache.entries())) {
+      if (!Array.isArray(entry.value)) continue;
+      if (
+        key === 'quizzes:all' ||
+        key === `quizzes:cohort:${input.cohortId}:all` ||
+        (key === `quizzes:cohort:${input.cohortId}:pub` && savedQuiz.isPublished)
+      ) {
+        const without = (entry.value as Quiz[]).filter((q) => q.id !== quizId);
+        memoryCache.set(key, {
+          value: [...without, savedQuiz],
+          expiresAt: entry.expiresAt,
+        });
+      }
+    }
+
     invalidateCohortCatalog(input.cohortId);
-    return quizId;
+    return savedQuiz;
   } catch (error) {
     handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -1998,8 +2259,10 @@ export async function deleteQuiz(quizId: string): Promise<void> {
       if (snap.docs.length < 400) break;
     }
 
-    invalidateMemoryPrefix('quizzes:');
-    invalidateMemoryPrefix('submissions:');
+    patchMemoryArrayPrefix<Quiz>('quizzes:', (items) => items.filter((q) => q.id !== quizId));
+    patchMemoryArrayPrefix<QuizSubmission>('submissions:', (items) =>
+      items.filter((s) => s.quizId !== quizId)
+    );
     invalidateCohortCatalog();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
