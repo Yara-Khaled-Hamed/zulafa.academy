@@ -5,7 +5,7 @@ import {
   getGeminiClient,
   sanitizeShortText,
   type ChatContextInput,
-} from './_lib/academyChat';
+} from './_lib/academyChat.js';
 
 type VercelLikeReq = IncomingMessage & { body?: unknown };
 

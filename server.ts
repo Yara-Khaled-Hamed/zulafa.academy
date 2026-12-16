@@ -9,7 +9,7 @@ import {
   classifyNotificationError,
   dispatchDueNotifications,
   dispatchManualCohortNotification,
-} from './api/_lib/notifications';
+} from './api/_lib/notifications.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';

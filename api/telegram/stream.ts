@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { Readable } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'stream/web';
-import { isAllowedTelegramCdnUrl } from '../_lib/telegramMedia';
+import { isAllowedTelegramCdnUrl } from '../_lib/telegramMedia.js';
 
 async function fetchTelegramMediaWithRedirects(
   initialUrl: string,

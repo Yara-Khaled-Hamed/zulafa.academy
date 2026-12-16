@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { resolveTelegramPost } from '../_lib/telegramMedia';
+import { resolveTelegramPost } from '../_lib/telegramMedia.js';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   if (req.method !== 'GET') {

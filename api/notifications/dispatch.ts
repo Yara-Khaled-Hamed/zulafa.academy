@@ -4,7 +4,7 @@ import {
   classifyNotificationError,
   dispatchDueNotifications,
   dispatchManualCohortNotification,
-} from '../_lib/notifications';
+} from '../_lib/notifications.js';
 
 type VercelLikeReq = IncomingMessage & { body?: unknown };
 

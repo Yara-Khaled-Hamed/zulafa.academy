@@ -19,12 +19,13 @@ interface AppletConfigFile {
 }
 
 function readAppletConfig(): AppletConfigFile {
-  const candidates = [
-    path.resolve(process.cwd(), 'firebase-applet-config.json'),
-    fileURLToPath(new URL('../../firebase-applet-config.json', import.meta.url)),
+  const getters = [
+    () => path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    () => fileURLToPath(new URL('../../firebase-applet-config.json', import.meta.url)),
   ];
-  for (const cfgPath of candidates) {
+  for (const getPath of getters) {
     try {
+      const cfgPath = getPath();
       if (fs.existsSync(cfgPath)) {
         const raw = fs.readFileSync(cfgPath, 'utf8');
         return JSON.parse(raw) as AppletConfigFile;
@@ -126,7 +127,8 @@ export async function authorizeDispatchRequest(
 
 export function classifyNotificationError(err: unknown): { status: number; error: string } {
   const raw = err instanceof Error ? err.message : String(err);
-  const code = ((err as { code?: string })?.code || '').toLowerCase();
+  const rawCode = (err as { code?: unknown })?.code;
+  const code = rawCode != null ? String(rawCode).toLowerCase() : '';
   const lower = raw.toLowerCase();
 
   if (
