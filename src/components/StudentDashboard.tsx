@@ -476,7 +476,7 @@ export function StudentDashboard({
       const raw = localStorage.getItem(getLastLectureStorageKey(student.uid, student.cohortId));
       if (raw) {
         const parsed = JSON.parse(raw) as { lectureId?: string };
-        if (parsed?.lectureId) {
+        if (parsed?.lectureId && !completedLectureIds.has(parsed.lectureId)) {
           targetLecture = releasedLectures.find((l) => l.id === parsed.lectureId) || null;
         }
       }
@@ -488,12 +488,10 @@ export function StudentDashboard({
       targetLecture =
         releasedLectures.find(
           (l) => !completedLectureIds.has(l.id) && readSavedLecturePlaybackSeconds(l.id) > 0
-        ) ||
-        releasedLectures.find((l) => readSavedLecturePlaybackSeconds(l.id) > 0) ||
-        null;
+        ) || null;
     }
 
-    if (!targetLecture) return null;
+    if (!targetLecture || completedLectureIds.has(targetLecture.id)) return null;
     return {
       lecture: targetLecture,
       resumeSeconds: readSavedLecturePlaybackSeconds(targetLecture.id),
@@ -1008,7 +1006,6 @@ export function StudentDashboard({
                   {continueLectureInfo.resumeSeconds > 0
                     ? ` · توقفت عند ${formatResumeSeconds(continueLectureInfo.resumeSeconds)}`
                     : ''}
-                  {completedLectureIds.has(continueLectureInfo.lecture.id) ? ' · مكتملة ✓' : ''}
                 </p>
               </div>
               <button
