@@ -1008,19 +1008,23 @@ export function AuthPortal({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3">
             {ACADEMY_CURRICULUM_SUBJECTS.map((subj) => (
               <div
                 key={subj.title}
-                className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-4 py-3 flex items-start gap-2.5"
+                className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-3 sm:p-4 flex flex-col justify-start gap-1.5 h-full"
               >
-                <BookOpen className="w-4 h-4 text-[#C89020] shrink-0 mt-0.5" />
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-[#082E23]">{subj.title}</p>
-                  {subj.detail && (
-                    <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">{subj.detail}</p>
-                  )}
+                <div className="flex items-start gap-2">
+                  <span className="w-6 h-6 rounded-md bg-white border border-[#E8DFC8] flex items-center justify-center shrink-0 mt-0.5">
+                    <BookOpen className="w-3.5 h-3.5 text-[#C89020]" />
+                  </span>
+                  <p className="text-xs sm:text-sm font-bold text-[#082E23] leading-snug">
+                    {subj.title}
+                  </p>
                 </div>
+                <p className="text-[11px] sm:text-xs text-slate-600 leading-relaxed">
+                  {subj.detail}
+                </p>
               </div>
             ))}
           </div>

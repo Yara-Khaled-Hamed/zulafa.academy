@@ -6,7 +6,7 @@ export interface WeeklyScheduleItem {
 
 export interface CurriculumSubjectItem {
   title: string;
-  detail?: string;
+  detail: string;
 }
 
 export interface SubjectDetailInfo {
@@ -58,18 +58,18 @@ export const INTRO_QUIZZES_SCHEDULE: WeeklyScheduleItem[] = [
 ];
 
 export const ACADEMY_CURRICULUM_SUBJECTS: CurriculumSubjectItem[] = [
-  { title: 'الأربعون النووية' },
+  { title: 'الأربعون النووية', detail: 'جوامع الكلم وأصول الدين' },
   { title: 'العقيدة', detail: 'كتاب ٢٠٠ سؤال وجواب في العقيدة' },
-  { title: 'أصول الفقه' },
-  { title: 'شبهات وردود' },
-  { title: 'علوم القرآن' },
+  { title: 'أصول الفقه', detail: 'قواعد الاستنباط وفهم الأدلة' },
+  { title: 'شبهات وردود', detail: 'تحصين الفكر والرد على الشبهات' },
+  { title: 'علوم القرآن', detail: 'مدخل إلى مباحث الوحي والتنزيل' },
   { title: 'التزكية', detail: 'شروحات من كتاب حلية طالب العلم' },
-  { title: 'مدخل لأصول الفقه وقواعده' },
-  { title: 'التفسير' },
-  { title: 'أصول الدعوة' },
-  { title: 'النحو' },
-  { title: 'مادة المنهج' },
-  { title: 'المنظومة البيقونية' },
+  { title: 'مدخل لأصول الفقه وقواعده', detail: 'تأسيس أصولي وقواعد فقهية جامعة' },
+  { title: 'التفسير', detail: 'فهم معاني كتاب الله وتدبره' },
+  { title: 'أصول الدعوة', detail: 'منهجية البلاغ والحكمة في الدعوة' },
+  { title: 'النحو', detail: 'تقويم اللسان وفهم تراكيب العربية' },
+  { title: 'مادة المنهج', detail: 'بناء الخريطة المنهجية لطالب العلم' },
+  { title: 'المنظومة البيقونية', detail: 'مدخل إلى علم مصطلح الحديث' },
 ];
 
 export const SUBJECT_DETAILS_MAP: Record<string, SubjectDetailInfo> = {
