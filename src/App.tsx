@@ -1331,7 +1331,11 @@ function ZulfiAcademyApp() {
     // If background Web Push is already active on this device, skip local OS notification
     // to prevent showing the same alert twice (once from push-sw.js, once from App.tsx).
     const localPushState = readLocalPushSyncState(user.uid);
-    if (localPushState?.webPushActive) {
+    if (
+      localPushState?.webPushActive &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted'
+    ) {
       return undefined;
     }
 
@@ -1374,6 +1378,7 @@ function ZulfiAcademyApp() {
 
     let cancelled = false;
     let cleanupForeground: (() => void) | undefined;
+    let lastSyncAt = Date.now();
 
     void syncPushSubscriptionIfGranted({ uid: user.uid, cohortId: activePushCohortId });
     void subscribeForegroundPushMessages((msg) => {
@@ -1388,9 +1393,22 @@ function ZulfiAcademyApp() {
       }
     });
 
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+      if (Date.now() - lastSyncAt < 60_000) return;
+      lastSyncAt = Date.now();
+      void syncPushSubscriptionIfGranted({ uid: user.uid, cohortId: activePushCohortId });
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
     return () => {
       cancelled = true;
       cleanupForeground?.();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, [canViewPortal, user?.uid, activePushCohortId]);
 

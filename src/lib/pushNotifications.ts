@@ -199,17 +199,38 @@ async function waitForServiceWorkerActive(
   });
 }
 
-async function getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | undefined> {
+async function isScriptAvailable(url: string): Promise<boolean> {
+  try {
+    const resp = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+    const ct = resp.headers.get('content-type') || '';
+    return resp.ok && /javascript|ecmascript/i.test(ct);
+  } catch {
+    return false;
+  }
+}
+
+async function getActiveServiceWorkerRegistration(
+  checkForUpdate = false
+): Promise<ServiceWorkerRegistration | undefined> {
   if (!('serviceWorker' in navigator)) return undefined;
   try {
     let reg = await navigator.serviceWorker.getRegistration('/');
-    if (reg) {
-      void reg.update().catch(() => {});
-    } else {
-      reg = await navigator.serviceWorker
-        .register('/sw.js', { scope: '/' })
-        .catch(() => undefined);
+    if (!reg) {
+      reg = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 1500)),
+      ]);
     }
+
+    if (reg) {
+      if (checkForUpdate) {
+        void reg.update().catch(() => {});
+      }
+    } else {
+      const swUrl = (await isScriptAvailable('/sw.js')) ? '/sw.js' : '/push-sw.js';
+      reg = await navigator.serviceWorker.register(swUrl, { scope: '/' }).catch(() => undefined);
+    }
+
     if (!reg) {
       reg = await navigator.serviceWorker
         .register('/push-sw.js', { scope: '/' })
@@ -450,7 +471,7 @@ export async function enableStudentPushNotifications(input: {
       errorReason = 'المتصفح الحالي لا يدعم إشعارات الخلفية (PushManager).';
     } else {
       const [swReg, keyRes] = await Promise.all([
-        getActiveServiceWorkerRegistration(),
+        getActiveServiceWorkerRegistration(true),
         fetchServerVapidPublicKeyDetailed(),
       ]);
 
@@ -927,6 +948,18 @@ export function writeDispatchedRef(key: string): void {
   }
 }
 
+export function removeDispatchedRef(key: string): void {
+  try {
+    const map = readDispatchedRefs();
+    if (key in map) {
+      delete map[key];
+      localStorage.setItem(DISPATCHED_REFS_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export interface FreeBroadcastResponse {
   ok: boolean;
   mode: 'broadcast';
@@ -1171,16 +1204,26 @@ export async function dispatchLectureNotificationIfDue(
     let sentCount = 0;
 
     if (webPushTargets.length > 0) {
-      const res = await dispatchFreeBroadcast({
-        title: `محاضرة جديدة في ${lec.subject}`,
-        body: `${lec.title} — أصبحت متاحة الآن للاستماع والمشاهدة.`,
-        url: `/#/lecture/${encodeURIComponent(lec.id)}`,
-        tag: refKey,
-        webPushTargets,
-      });
+      let res: FreeBroadcastResponse;
+      try {
+        res = await dispatchFreeBroadcast({
+          title: `محاضرة جديدة في ${lec.subject}`,
+          body: `${lec.title} — أصبحت متاحة الآن للاستماع والمشاهدة.`,
+          url: `/#/lecture/${encodeURIComponent(lec.id)}`,
+          tag: refKey,
+          webPushTargets,
+        });
+      } catch (err) {
+        removeDispatchedRef(refKey);
+        throw err;
+      }
       sentCount = res.webPushSent;
       if (res.staleDocIds.length > 0) {
         await disableStalePushSubscriptions(res.staleDocIds);
+      }
+      if (res.webPushSent === 0 && res.webPushFailed > 0) {
+        removeDispatchedRef(refKey);
+        return { dispatched: false, sentCount: 0 };
       }
     }
 
@@ -1228,16 +1271,26 @@ export async function dispatchQuizNotificationIfDue(
     let sentCount = 0;
 
     if (webPushTargets.length > 0) {
-      const res = await dispatchFreeBroadcast({
-        title: 'اختبار متاح الآن في أكاديمية زلفى',
-        body: `${qz.title} — يُرجى الدخول وحل الاختبار قبل إغلاقه.`,
-        url: `/#/quiz/${encodeURIComponent(qz.id)}`,
-        tag: refKey,
-        webPushTargets,
-      });
+      let res: FreeBroadcastResponse;
+      try {
+        res = await dispatchFreeBroadcast({
+          title: 'اختبار متاح الآن في أكاديمية زلفى',
+          body: `${qz.title} — يُرجى الدخول وحل الاختبار قبل إغلاقه.`,
+          url: `/#/quiz/${encodeURIComponent(qz.id)}`,
+          tag: refKey,
+          webPushTargets,
+        });
+      } catch (err) {
+        removeDispatchedRef(refKey);
+        throw err;
+      }
       sentCount = res.webPushSent;
       if (res.staleDocIds.length > 0) {
         await disableStalePushSubscriptions(res.staleDocIds);
+      }
+      if (res.webPushSent === 0 && res.webPushFailed > 0) {
+        removeDispatchedRef(refKey);
+        return { dispatched: false, sentCount: 0 };
       }
     }
 
@@ -1337,6 +1390,7 @@ export async function dispatchDueBatchInBackground(
     for (const lec of filteredLectures) {
       const refKey = `lecture_${lec.id}`;
       const targets = subsByCohort.get(lec.cohortId) || [];
+      let shouldRecord = true;
       if (targets.length > 0) {
         const res = await dispatchFreeBroadcast({
           title: `محاضرة جديدة في ${lec.subject}`,
@@ -1347,7 +1401,16 @@ export async function dispatchDueBatchInBackground(
         }).catch(() => null);
         if (res) {
           staleAll.push(...res.staleDocIds);
+          if (res.webPushSent === 0 && res.webPushFailed > 0) {
+            shouldRecord = false;
+          }
+        } else {
+          shouldRecord = false;
         }
+      }
+      if (!shouldRecord) {
+        removeDispatchedRef(refKey);
+        continue;
       }
       const refs = sentRefsByCohort.get(lec.cohortId) || [];
       refs.push(refKey);
@@ -1358,6 +1421,7 @@ export async function dispatchDueBatchInBackground(
     for (const qz of filteredQuizzes) {
       const refKey = `quiz_${qz.id}`;
       const targets = subsByCohort.get(qz.cohortId) || [];
+      let shouldRecord = true;
       if (targets.length > 0) {
         const res = await dispatchFreeBroadcast({
           title: 'اختبار متاح الآن في أكاديمية زلفى',
@@ -1368,7 +1432,16 @@ export async function dispatchDueBatchInBackground(
         }).catch(() => null);
         if (res) {
           staleAll.push(...res.staleDocIds);
+          if (res.webPushSent === 0 && res.webPushFailed > 0) {
+            shouldRecord = false;
+          }
+        } else {
+          shouldRecord = false;
         }
+      }
+      if (!shouldRecord) {
+        removeDispatchedRef(refKey);
+        continue;
       }
       const refs = sentRefsByCohort.get(qz.cohortId) || [];
       refs.push(refKey);
@@ -1429,13 +1502,51 @@ export async function sendSelfTestWebPushNotification(uid: string): Promise<{
   failed: number;
   error?: string;
 }> {
-  const subDocId = getSubscriptionDocId(uid);
-  const snap = await getDoc(doc(db, 'pushSubscriptions', subDocId));
-  if (!snap.exists()) {
-    throw new Error('لم يتم العثور على اشتراك هذا الجهاز في قاعدة البيانات. اضغط تفعيل الجهاز أولاً.');
+  const defaultDocId = getSubscriptionDocId(uid);
+  const [snap, mySubs, swReg] = await Promise.all([
+    getDoc(doc(db, 'pushSubscriptions', defaultDocId)).catch(() => null),
+    listMyPushSubscriptions(uid),
+    getActiveServiceWorkerRegistration().catch(() => undefined),
+  ]);
+  const browserSub = await swReg?.pushManager?.getSubscription().catch(() => null);
+  const browserEndpoint = browserSub?.endpoint || '';
+
+  const directData = snap?.exists()
+    ? (snap.data() as { token?: string; enabled?: boolean })
+    : null;
+  const activeSubs = mySubs.filter(
+    (rec) => rec.enabled === true && extractEndpointFromToken(rec.token).length >= 20
+  );
+
+  let targetDocId = '';
+  let targetToken = '';
+
+  if (
+    directData?.enabled &&
+    directData.token &&
+    (!browserEndpoint || extractEndpointFromToken(directData.token) === browserEndpoint)
+  ) {
+    targetDocId = defaultDocId;
+    targetToken = directData.token;
+  } else if (browserEndpoint) {
+    const matched = activeSubs.find(
+      (rec) => extractEndpointFromToken(rec.token) === browserEndpoint
+    );
+    if (matched) {
+      targetDocId = matched.id;
+      targetToken = matched.token;
+    }
   }
-  const data = snap.data() as { token?: string; enabled?: boolean };
-  if (!data.enabled || !data.token) {
+
+  if (!targetToken && activeSubs.length > 0) {
+    targetDocId = activeSubs[0].id;
+    targetToken = activeSubs[0].token;
+  }
+
+  if (!targetDocId || !targetToken) {
+    if (!snap?.exists() && mySubs.length === 0) {
+      throw new Error('لم يتم العثور على اشتراك هذا الجهاز في قاعدة البيانات. اضغط تفعيل الجهاز أولاً.');
+    }
     throw new Error('اشتراك هذا الجهاز غير مفعّل. اضغط تفعيل الجهاز أولاً.');
   }
 
@@ -1445,7 +1556,7 @@ export async function sendSelfTestWebPushNotification(uid: string): Promise<{
     url: '/#/',
     tag: `zulfi-self-test-${Date.now()}`,
     delayMs: 4000,
-    webPushTargets: [{ docId: subDocId, token: data.token }],
+    webPushTargets: [{ docId: targetDocId, token: targetToken }],
   });
 
   if (res.staleDocIds.length > 0) {

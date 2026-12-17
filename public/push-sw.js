@@ -48,30 +48,30 @@ self.addEventListener('push', (event) => {
   const tag = payload.tag || data.tag || notif.tag || `zulfi-alert-${Date.now()}`;
   const isTest = isTestNotificationTag(tag);
 
-  const now = Date.now();
-  for (const [k, ts] of RECENT_PUSH_TAGS.entries()) {
-    if (now - ts > DEDUP_WINDOW_MS) {
-      RECENT_PUSH_TAGS.delete(k);
-    }
-  }
-
-  if (!isTest) {
-    const prevTs = RECENT_PUSH_TAGS.get(tag);
-    if (prevTs && now - prevTs < DEDUP_WINDOW_MS) {
-      return;
-    }
-    RECENT_PUSH_TAGS.set(tag, now);
-  }
-
   const iconUrl = new URL('/pwa-192x192.png', self.location.origin).href;
   const badgeUrl = new URL('/notification-badge.png', self.location.origin).href;
 
   event.waitUntil(
     (async () => {
+      const now = Date.now();
+      for (const [k, ts] of RECENT_PUSH_TAGS.entries()) {
+        if (now - ts > DEDUP_WINDOW_MS) {
+          RECENT_PUSH_TAGS.delete(k);
+        }
+      }
+
+      if (!isTest) {
+        const prevTs = RECENT_PUSH_TAGS.get(tag);
+        if (prevTs && now - prevTs < DEDUP_WINDOW_MS) {
+          return undefined;
+        }
+      }
+
       if (!isTest && typeof self.registration.getNotifications === 'function') {
         try {
           const existing = await self.registration.getNotifications({ tag });
           if (existing && existing.length > 0) {
+            RECENT_PUSH_TAGS.set(tag, now);
             return undefined;
           }
         } catch {
@@ -79,24 +79,30 @@ self.addEventListener('push', (event) => {
         }
       }
 
+      const notifOptions = {
+        body,
+        icon: iconUrl,
+        badge: badgeUrl,
+        dir: 'rtl',
+        lang: 'ar',
+        tag,
+        vibrate: [200, 100, 200],
+        data: { url: targetUrl },
+        ...(isTest ? { renotify: true } : {}),
+      };
+
       try {
-        return await self.registration.showNotification(title, {
-          body,
-          icon: iconUrl,
-          badge: badgeUrl,
-          dir: 'rtl',
-          lang: 'ar',
-          tag,
-          renotify: isTest,
-          vibrate: [200, 100, 200],
-          data: { url: targetUrl },
-        });
+        const result = await self.registration.showNotification(title, notifOptions);
+        if (!isTest) RECENT_PUSH_TAGS.set(tag, Date.now());
+        return result;
       } catch {
-        return await self.registration.showNotification(title, {
+        const result = await self.registration.showNotification(title, {
           body,
           tag,
           data: { url: targetUrl },
         });
+        if (!isTest) RECENT_PUSH_TAGS.set(tag, Date.now());
+        return result;
       }
     })()
   );

@@ -458,7 +458,6 @@ export async function dispatchFreeMultiChannelNotification(
         if (prevTs && nowMs - prevTs < SERVER_DEDUP_TTL_MS) {
           continue;
         }
-        RECENT_DISPATCH_DELIVERIES.set(deliveryKey, nowMs);
       }
       uniqueSubs.set(sub.endpoint, { docId: item.docId, sub });
     }
@@ -478,6 +477,9 @@ export async function dispatchFreeMultiChannelNotification(
     const results = await runWithConcurrency(entries, 50, async (entry) => {
       try {
         await sendWithTimeout(entry.sub, payloadJson, vapid);
+        if (deterministic) {
+          RECENT_DISPATCH_DELIVERIES.set(`${tag}::${entry.sub.endpoint}`, Date.now());
+        }
         return { ok: true as const, docId: entry.docId, endpoint: entry.sub.endpoint };
       } catch (err: unknown) {
         const statusCode = (err as { statusCode?: number })?.statusCode;
@@ -522,7 +524,7 @@ export async function dispatchFreeMultiChannelNotification(
             (msgLower.includes('vapid') ||
               msgLower.includes('mismatch') ||
               msgLower.includes('badjwttoken')));
-        if (r.statusCode === 404 || r.statusCode === 410 || isVapidMismatch) {
+        if (r.statusCode === 404 || r.statusCode === 410 || (isVapidMismatch && vapid.persistent)) {
           staleDocIds.push(r.docId);
         }
         if (webPushErrorsSet.size < 3 && r.message) {
@@ -831,7 +833,7 @@ export async function dispatchDueNotifications(): Promise<AutoDispatchSummary> {
       const snap = await db.collection('lectures').doc(metaDocId).get().catch(() => null);
       if (snap?.exists) {
         const rawSummary = String(snap.data()?.summary || '');
-        const marker = '__ZULFI_NOTIF_META__:';
+        const marker = '[[ZULFI_NOTIF_META]]';
         const idx = rawSummary.indexOf(marker);
         if (idx !== -1) {
           try {

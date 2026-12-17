@@ -28,10 +28,14 @@ import {
   fetchAdminVapidKeyPair,
   fetchServerVapidPublicKeyDetailed,
   getMyDevicePushStatus,
+  getPushSupportInfo,
   isNotificationLoggedOnServer,
   readDispatchedRefs,
+  readLocalPushSyncState,
+  removeDispatchedRef,
   sendSelfTestWebPushNotification,
   sendTargetTestWebPushNotification,
+  syncPushSubscriptionIfGranted,
   writeDispatchedRef,
   type BroadcastProgress,
 } from '../lib/pushNotifications';
@@ -119,6 +123,18 @@ export function AdminNotificationsTab({
   const refreshChannelData = useCallback(async () => {
     try {
       const uid = auth.currentUser?.uid || '';
+      const cachedPushState = uid ? readLocalPushSyncState(uid) : null;
+      const syncCohortId =
+        targetCohortId !== 'all' ? targetCohortId : cachedPushState?.cohortId || cohorts[0]?.id || '';
+      if (
+        uid &&
+        syncCohortId &&
+        getPushSupportInfo().permission === 'granted' &&
+        !cachedPushState?.explicitlyDisabled
+      ) {
+        await syncPushSubscriptionIfGranted({ uid, cohortId: syncCohortId }).catch(() => {});
+      }
+
       const [, activeCount, totalStudents, keyInfo, deviceStatus] = await Promise.all([
         listAllLectures().catch(() => [] as Lecture[]),
         countPushSubscriptionsForCohort('all'),
@@ -143,7 +159,7 @@ export function AdminNotificationsTab({
     } catch {
       // Non-blocking refresh
     }
-  }, []);
+  }, [cohorts, targetCohortId]);
 
   useEffect(() => {
     void refreshChannelData();
@@ -331,17 +347,27 @@ export function AdminNotificationsTab({
         const msgUrl = `/#/lecture/${encodeURIComponent(lec.id)}`;
 
         if (webPushTargets.length > 0) {
-          const res = await dispatchFreeBroadcast({
-            title: msgTitle,
-            body: msgBody,
-            url: msgUrl,
-            tag: refKey,
-            webPushTargets,
-            onProgress: (progress) => setDispatchProgress({ source: 'auto', progress }),
-          });
-          webPushSent += res.webPushSent;
-          staleAll.push(...res.staleDocIds);
-          errors.push(...(res.webPushErrors || []));
+          try {
+            const res = await dispatchFreeBroadcast({
+              title: msgTitle,
+              body: msgBody,
+              url: msgUrl,
+              tag: refKey,
+              webPushTargets,
+              onProgress: (progress) => setDispatchProgress({ source: 'auto', progress }),
+            });
+            webPushSent += res.webPushSent;
+            staleAll.push(...res.staleDocIds);
+            errors.push(...(res.webPushErrors || []));
+            if (res.webPushSent === 0 && res.webPushFailed > 0) {
+              removeDispatchedRef(refKey);
+              continue;
+            }
+          } catch (err) {
+            removeDispatchedRef(refKey);
+            errors.push(err instanceof Error ? err.message : 'تعذر إرسال الإشعار للخادم.');
+            continue;
+          }
         }
 
         const refs = sentRefsByCohort.get(lec.cohortId) || [];
@@ -367,17 +393,27 @@ export function AdminNotificationsTab({
         const msgUrl = `/#/quiz/${encodeURIComponent(qz.id)}`;
 
         if (webPushTargets.length > 0) {
-          const res = await dispatchFreeBroadcast({
-            title: msgTitle,
-            body: msgBody,
-            url: msgUrl,
-            tag: refKey,
-            webPushTargets,
-            onProgress: (progress) => setDispatchProgress({ source: 'auto', progress }),
-          });
-          webPushSent += res.webPushSent;
-          staleAll.push(...res.staleDocIds);
-          errors.push(...(res.webPushErrors || []));
+          try {
+            const res = await dispatchFreeBroadcast({
+              title: msgTitle,
+              body: msgBody,
+              url: msgUrl,
+              tag: refKey,
+              webPushTargets,
+              onProgress: (progress) => setDispatchProgress({ source: 'auto', progress }),
+            });
+            webPushSent += res.webPushSent;
+            staleAll.push(...res.staleDocIds);
+            errors.push(...(res.webPushErrors || []));
+            if (res.webPushSent === 0 && res.webPushFailed > 0) {
+              removeDispatchedRef(refKey);
+              continue;
+            }
+          } catch (err) {
+            removeDispatchedRef(refKey);
+            errors.push(err instanceof Error ? err.message : 'تعذر إرسال الإشعار للخادم.');
+            continue;
+          }
         }
 
         const refs = sentRefsByCohort.get(qz.cohortId) || [];

@@ -260,7 +260,7 @@ export const dispatchScheduledAcademyNotifications = onSchedule(
         const snap = await db.collection('lectures').doc(metaDocId).get().catch(() => null);
         if (snap?.exists) {
           const rawSummary = String(snap.data()?.summary || '');
-          const marker = '__ZULFI_NOTIF_META__:';
+          const marker = '[[ZULFI_NOTIF_META]]';
           const idx = rawSummary.indexOf(marker);
           if (idx !== -1) {
             try {
