@@ -199,28 +199,81 @@ function arrayBufferToBase64Url(buf: ArrayBuffer | null): string {
   return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+export type ServerVapidKeyLookupResult =
+  | {
+      ok: true;
+      publicKey: string;
+      persistent: boolean;
+      hasEnvTelegramToken: boolean;
+    }
+  | {
+      ok: false;
+      status?: number;
+      errorReason: string;
+    };
+
+export async function fetchServerVapidPublicKeyDetailed(): Promise<ServerVapidKeyLookupResult> {
+  try {
+    const resp = await fetch('/api/notifications/public-key', {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    const text = await resp.text().catch(() => '');
+    let parsed: {
+      publicKey?: string;
+      persistent?: boolean;
+      hasEnvTelegramToken?: boolean;
+      error?: string;
+    } = {};
+    try {
+      parsed = text ? (JSON.parse(text) as typeof parsed) : {};
+    } catch {
+      parsed = {};
+    }
+
+    if (!resp.ok) {
+      const serverMsg = typeof parsed.error === 'string' && parsed.error ? ` — ${parsed.error}` : '';
+      return {
+        ok: false,
+        status: resp.status,
+        errorReason: `تعذر جلب مفتاح الإشعارات (VAPID) من الخادم (HTTP ${resp.status}${serverMsg}).`,
+      };
+    }
+
+    if (!parsed.publicKey) {
+      return {
+        ok: false,
+        status: resp.status,
+        errorReason: 'استجاب الخادم بدون مفتاح الإشعارات (VAPID). تأكد من تحديث النشر على الخادم.',
+      };
+    }
+
+    return {
+      ok: true,
+      publicKey: parsed.publicKey,
+      persistent: Boolean(parsed.persistent),
+      hasEnvTelegramToken: Boolean(parsed.hasEnvTelegramToken),
+    };
+  } catch {
+    return {
+      ok: false,
+      errorReason: 'تعذر الاتصال بخادم المنصة لجلب مفتاح الإشعارات (VAPID). تحقق من الاتصال بالإنترنت.',
+    };
+  }
+}
+
 export async function fetchServerVapidPublicKey(): Promise<{
   publicKey: string;
   persistent: boolean;
   hasEnvTelegramToken: boolean;
 } | null> {
-  try {
-    const resp = await fetch('/api/notifications/public-key', { method: 'GET' });
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as {
-      publicKey?: string;
-      persistent?: boolean;
-      hasEnvTelegramToken?: boolean;
-    };
-    if (!data.publicKey) return null;
-    return {
-      publicKey: data.publicKey,
-      persistent: Boolean(data.persistent),
-      hasEnvTelegramToken: Boolean(data.hasEnvTelegramToken),
-    };
-  } catch {
-    return null;
-  }
+  const res = await fetchServerVapidPublicKeyDetailed();
+  if (!res.ok) return null;
+  return {
+    publicKey: res.publicKey,
+    persistent: res.persistent,
+    hasEnvTelegramToken: res.hasEnvTelegramToken,
+  };
 }
 
 export async function showLocalBrowserNotification(input: {
@@ -309,16 +362,19 @@ export async function enableStudentPushNotifications(input: {
     if (!info.pushManagerSupported) {
       errorReason = 'المتصفح الحالي لا يدعم إشعارات الخلفية (PushManager).';
     } else {
-      const [swReg, keyInfo] = await Promise.all([
+      const [swReg, keyRes] = await Promise.all([
         getActiveServiceWorkerRegistration(),
-        fetchServerVapidPublicKey(),
+        fetchServerVapidPublicKeyDetailed(),
       ]);
 
+      const keyInfo = keyRes.ok ? keyRes : null;
       if (keyInfo?.publicKey) {
         activeVapidPublicKey = keyInfo.publicKey;
       }
 
-      if (!keyInfo?.publicKey) {
+      if (!keyRes.ok) {
+        errorReason = keyRes.errorReason;
+      } else if (!keyInfo?.publicKey) {
         errorReason = 'تعذر جلب مفتاح الإشعارات (VAPID) من الخادم.';
       } else if (!swReg || !swReg.pushManager) {
         errorReason = 'خدمة الإشعارات في الخلفية غير جاهزة في هذا المتصفح.';
@@ -370,7 +426,7 @@ export async function enableStudentPushNotifications(input: {
             a: authKey,
           });
 
-          if (compactToken.length < 20 || compactToken.length > 512) {
+          if (compactToken.length < 20 || compactToken.length > 2048) {
             errorReason = 'تعذر حفظ اشتراك هذا المتصفح بسبب طول رمز الاشتراك.';
           } else {
             const subDocId = getSubscriptionDocId(input.uid);

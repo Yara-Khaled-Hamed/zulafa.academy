@@ -1,53 +1,40 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
-import { cert, getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-import { FieldValue, getFirestore, Timestamp, type Firestore } from 'firebase-admin/firestore';
-import { getMessaging } from 'firebase-admin/messaging';
-import {
-  generateVAPIDKeys,
-  sendNotification,
-  type PushSubscription as WebPushSubscription,
-} from 'web-push';
+import webPushPkg, { type PushSubscription as WebPushSubscription } from 'web-push';
+import { getOrCreateVapidKeys, type VapidKeyBundle } from './vapid.js';
+
+export { getOrCreateVapidKeys, type VapidKeyBundle };
+
+const webPush =
+  (webPushPkg as unknown as { default?: typeof webPushPkg }).default || webPushPkg;
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'yarakhaledweschool@gmail.com';
+const DEFAULT_FIREBASE_PROJECT_ID = 'zulfa-academy-b83bb';
+const DEFAULT_FIREBASE_DATABASE_ID = '(default)';
+const GOOGLE_SECURETOKEN_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 const INVALID_TOKEN_ERRORS = new Set([
   'messaging/registration-token-not-registered',
   'messaging/invalid-registration-token',
 ]);
-const TMP_VAPID_FILE = '/tmp/zulfi-vapid-keys.json';
 
 interface AppletConfigFile {
   projectId?: string;
   firestoreDatabaseId?: string;
 }
 
-export interface VapidKeyBundle {
-  publicKey: string;
-  privateKey: string;
-  subject: string;
-  persistent: boolean;
-}
-
-let cachedVapidBundle: VapidKeyBundle | null = null;
+let cachedCerts: { certs: Record<string, string>; expiresAtMs: number } | null = null;
 
 function readAppletConfig(): AppletConfigFile {
-  const getters = [
-    () => path.resolve(process.cwd(), 'firebase-applet-config.json'),
-    () => fileURLToPath(new URL('../../firebase-applet-config.json', import.meta.url)),
-  ];
-  for (const getPath of getters) {
-    try {
-      const cfgPath = getPath();
-      if (fs.existsSync(cfgPath)) {
-        const raw = fs.readFileSync(cfgPath, 'utf8');
-        return JSON.parse(raw) as AppletConfigFile;
-      }
-    } catch {
-      // Try next candidate
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const raw = fs.readFileSync(cfgPath, 'utf8');
+      return JSON.parse(raw) as AppletConfigFile;
     }
+  } catch {
+    // Fall back to env or defaults
   }
   return {};
 }
@@ -58,115 +45,119 @@ function getResolvedProjectInfo() {
     process.env.FIREBASE_PROJECT_ID?.trim() ||
     process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
     fileCfg.projectId?.trim() ||
-    '';
+    DEFAULT_FIREBASE_PROJECT_ID;
   const databaseId =
     process.env.FIREBASE_DATABASE_ID?.trim() ||
     process.env.VITE_FIREBASE_DATABASE_ID?.trim() ||
     fileCfg.firestoreDatabaseId?.trim() ||
-    '(default)';
+    DEFAULT_FIREBASE_DATABASE_ID;
   return { projectId, databaseId };
 }
 
-export function getAdminApp(): App {
-  if (getApps().length > 0) {
-    return getApp();
-  }
-  const { projectId } = getResolvedProjectInfo();
-  const saRaw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
-  if (saRaw) {
-    try {
-      const parsed = JSON.parse(saRaw) as {
-        project_id?: string;
-        client_email?: string;
-        private_key?: string;
-      };
-      if (parsed.client_email && parsed.private_key) {
-        return initializeApp({
-          credential: cert({
-            projectId: parsed.project_id || projectId,
-            clientEmail: parsed.client_email,
-            privateKey: parsed.private_key.replace(/\\n/g, '\n'),
-          }),
-          projectId: parsed.project_id || projectId || undefined,
-        });
-      }
-    } catch {
-      // Fall back to projectId-only initialization
-    }
-  }
-  return projectId ? initializeApp({ projectId }) : initializeApp();
-}
-
-export function getAdminDb(): Firestore {
-  const app = getAdminApp();
-  const { databaseId } = getResolvedProjectInfo();
-  if (databaseId && databaseId !== '(default)') {
-    return getFirestore(app, databaseId);
-  }
-  return getFirestore(app);
-}
-
-function cleanEnvSecret(value: string | undefined): string {
-  return (value || '').trim().replace(/^["']+|["']+$/g, '').trim();
-}
-
-export function getOrCreateVapidKeys(): VapidKeyBundle {
-  const envPublic = cleanEnvSecret(process.env.VAPID_PUBLIC_KEY);
-  const envPrivate = cleanEnvSecret(process.env.VAPID_PRIVATE_KEY);
-  const subject = cleanEnvSecret(process.env.VAPID_SUBJECT) || 'mailto:admin@zulfa.academy';
-
-  if (envPublic && envPrivate) {
-    cachedVapidBundle = {
-      publicKey: envPublic,
-      privateKey: envPrivate,
-      subject,
-      persistent: true,
-    };
-    return cachedVapidBundle;
+async function fetchGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && cachedCerts && cachedCerts.expiresAtMs > now) {
+    return cachedCerts.certs;
   }
 
-  if (cachedVapidBundle) {
-    return cachedVapidBundle;
+  const resp = await fetch(GOOGLE_SECURETOKEN_CERTS_URL, {
+    method: 'GET',
+    signal: AbortSignal.timeout(7000),
+  });
+  if (!resp.ok) {
+    if (cachedCerts) return cachedCerts.certs;
+    throw new Error(`Failed to fetch Firebase public certs (HTTP ${resp.status})`);
   }
 
-  try {
-    if (fs.existsSync(TMP_VAPID_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(TMP_VAPID_FILE, 'utf8')) as {
-        publicKey?: string;
-        privateKey?: string;
-      };
-      if (parsed.publicKey && parsed.privateKey) {
-        cachedVapidBundle = {
-          publicKey: parsed.publicKey,
-          privateKey: parsed.privateKey,
-          subject,
-          persistent: false,
-        };
-        return cachedVapidBundle;
-      }
-    }
-  } catch {
-    // Regenerate cleanly below
-  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
 
-  const generated = generateVAPIDKeys();
-  try {
-    fs.writeFileSync(
-      TMP_VAPID_FILE,
-      JSON.stringify({ publicKey: generated.publicKey, privateKey: generated.privateKey }),
-      'utf8'
-    );
-  } catch {
-    // Ignore read-only filesystem errors
-  }
-
-  cachedVapidBundle = {
-    publicKey: generated.publicKey,
-    privateKey: generated.privateKey,
-    subject,
-    persistent: false,
+  cachedCerts = {
+    certs,
+    expiresAtMs: now + maxAgeSec * 1000,
   };
-  return cachedVapidBundle;
+  return certs;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T | null {
+  try {
+    const jsonStr = Buffer.from(segment, 'base64url').toString('utf8');
+    return JSON.parse(jsonStr) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseIdTokenLocally(
+  idToken: string
+): Promise<{ uid: string; email: string }> {
+  const parts = idToken.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed Firebase ID token');
+  }
+
+  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(parts[0]);
+  const payload = decodeBase64UrlJson<{
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    auth_time?: number;
+    email?: string;
+  }>(parts[1]);
+
+  if (!header || !payload) {
+    throw new Error('Invalid Firebase ID token payload');
+  }
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    throw new Error('Unsupported Firebase ID token algorithm');
+  }
+
+  const { projectId } = getResolvedProjectInfo();
+  const expectedIssuer = `https://securetoken.google.com/${projectId}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  if (payload.aud !== projectId) {
+    throw new Error('Invalid Firebase ID token audience');
+  }
+  if (payload.iss !== expectedIssuer) {
+    throw new Error('Invalid Firebase ID token issuer');
+  }
+  if (typeof payload.sub !== 'string' || payload.sub.length === 0 || payload.sub.length > 128) {
+    throw new Error('Invalid Firebase ID token subject');
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    throw new Error('Expired Firebase ID token');
+  }
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new Error('Invalid Firebase ID token issued-at time');
+  }
+
+  let certs = await fetchGooglePublicCerts(false);
+  let certPem = certs[header.kid];
+  if (!certPem) {
+    certs = await fetchGooglePublicCerts(true);
+    certPem = certs[header.kid];
+  }
+  if (!certPem) {
+    throw new Error('Unknown Firebase ID token key id');
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  verifier.end();
+  const signatureValid = verifier.verify(certPem, Buffer.from(parts[2], 'base64url'));
+  if (!signatureValid) {
+    throw new Error('Invalid Firebase ID token signature');
+  }
+
+  return {
+    uid: payload.sub,
+    email: typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '',
+  };
 }
 
 function timingSafeMatch(provided: string, expected: string): boolean {
@@ -233,16 +224,18 @@ export async function authorizeDispatchRequest(
   }
 
   try {
-    const app = getAdminApp();
-    const decoded = await getAuth(app).verifyIdToken(token);
-    const email = (decoded.email || '').trim().toLowerCase();
-    if (email && email === BOOTSTRAPPED_ADMIN_EMAIL) {
-      return { ok: true, mode: 'admin', actor: email };
+    const decoded = await verifyFirebaseIdTokenLocally(token);
+    if (decoded.email && decoded.email === BOOTSTRAPPED_ADMIN_EMAIL) {
+      return { ok: true, mode: 'admin', actor: decoded.email };
     }
 
-    const isAllowedAdmin = await verifyAdminViaCallerFirestoreRest(token, decoded.uid, email);
+    const isAllowedAdmin = await verifyAdminViaCallerFirestoreRest(
+      token,
+      decoded.uid,
+      decoded.email
+    );
     if (isAllowedAdmin) {
-      return { ok: true, mode: 'admin', actor: email || decoded.uid };
+      return { ok: true, mode: 'admin', actor: decoded.email || decoded.uid };
     }
 
     return { ok: false, status: 403, error: 'هذه الصلاحية مخصصة لمشرفي الأكاديمية فقط.' };
@@ -397,16 +390,17 @@ function sendWithTimeout(
       reject(new Error('Push endpoint timed out'));
     }, 5500);
 
-    sendNotification(sub, payloadJson, {
-      TTL: 86400,
-      urgency: 'high',
-      timeout: 5000,
-      vapidDetails: {
-        subject: vapid.subject,
-        publicKey: vapid.publicKey,
-        privateKey: vapid.privateKey,
-      },
-    })
+    webPush
+      .sendNotification(sub, payloadJson, {
+        TTL: 86400,
+        urgency: 'high',
+        timeout: 5000,
+        vapidDetails: {
+          subject: vapid.subject,
+          publicKey: vapid.publicKey,
+          privateKey: vapid.privateKey,
+        },
+      })
       .then(() => {
         clearTimeout(timer);
         resolve();
@@ -588,113 +582,9 @@ function escapeTelegramMarkdown(text: string): string {
   return text.replace(/([_*`[\]])/g, '\\$1');
 }
 
-// Legacy cron path retained for environments with Google Cloud ADC / IAM
 interface TargetSubscription {
   docId: string;
   token: string;
-}
-
-async function sendMulticastWithCleanup(
-  db: Firestore,
-  app: App,
-  targets: TargetSubscription[],
-  payload: {
-    title: string;
-    body: string;
-    url: string;
-    tag: string;
-    kind: string;
-    refId: string;
-  }
-): Promise<{ sentCount: number; failedCount: number }> {
-  if (targets.length === 0) {
-    return { sentCount: 0, failedCount: 0 };
-  }
-
-  const webPushTargets: WebPushTargetInput[] = [];
-  const fcmTargets: TargetSubscription[] = [];
-
-  for (const t of targets) {
-    if (parseWebPushSubscription(t.token)) {
-      webPushTargets.push(t);
-    } else {
-      fcmTargets.push(t);
-    }
-  }
-
-  let sentCount = 0;
-  let failedCount = 0;
-  const staleDocIds: string[] = [];
-
-  if (webPushTargets.length > 0) {
-    const wpRes = await dispatchFreeMultiChannelNotification({
-      title: payload.title,
-      body: payload.body,
-      url: payload.url,
-      tag: payload.tag,
-      webPushTargets,
-    });
-    sentCount += wpRes.webPushSent;
-    failedCount += wpRes.webPushFailed;
-    staleDocIds.push(...wpRes.staleDocIds);
-  }
-
-  if (fcmTargets.length > 0) {
-    const messaging = getMessaging(app);
-    for (let i = 0; i < fcmTargets.length; i += 500) {
-      const chunk = fcmTargets.slice(i, i + 500);
-      const response = await messaging.sendEachForMulticast({
-        tokens: chunk.map((c) => c.token),
-        data: {
-          title: payload.title,
-          body: payload.body,
-          url: payload.url,
-          tag: payload.tag,
-          kind: payload.kind,
-          refId: payload.refId,
-        },
-      });
-      sentCount += response.successCount;
-      failedCount += response.failureCount;
-      response.responses.forEach((item, idx) => {
-        if (!item.success && item.error?.code && INVALID_TOKEN_ERRORS.has(item.error.code)) {
-          staleDocIds.push(chunk[idx].docId);
-        }
-      });
-    }
-  }
-
-  if (staleDocIds.length > 0) {
-    const batch = db.batch();
-    for (const docId of staleDocIds.slice(0, 450)) {
-      batch.update(db.collection('pushSubscriptions').doc(docId), {
-        enabled: false,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    }
-    await batch.commit().catch(() => {});
-  }
-
-  return { sentCount, failedCount };
-}
-
-async function fetchCohortSubscriptions(
-  db: Firestore,
-  cohortId: string
-): Promise<TargetSubscription[]> {
-  const snap =
-    cohortId === 'all'
-      ? await db.collection('pushSubscriptions').where('enabled', '==', true).get()
-      : await db.collection('pushSubscriptions').where('cohortId', '==', cohortId).get();
-
-  const targets: TargetSubscription[] = [];
-  snap.forEach((docSnap) => {
-    const d = docSnap.data();
-    if (d.enabled === true && typeof d.token === 'string' && d.token.length >= 20) {
-      targets.push({ docId: docSnap.id, token: d.token });
-    }
-  });
-  return targets;
 }
 
 export interface AutoDispatchSummary {
@@ -712,8 +602,121 @@ export interface AutoDispatchSummary {
 }
 
 export async function dispatchDueNotifications(): Promise<AutoDispatchSummary> {
-  const app = getAdminApp();
-  const db = getAdminDb();
+  const [{ cert, getApp, getApps, initializeApp }, { FieldValue, getFirestore, Timestamp }, { getMessaging }] =
+    await Promise.all([
+      import('firebase-admin/app'),
+      import('firebase-admin/firestore'),
+      import('firebase-admin/messaging'),
+    ]);
+
+  const { projectId, databaseId } = getResolvedProjectInfo();
+  const app = (() => {
+    if (getApps().length > 0) return getApp();
+    const saRaw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+    if (saRaw) {
+      try {
+        const parsed = JSON.parse(saRaw) as {
+          project_id?: string;
+          client_email?: string;
+          private_key?: string;
+        };
+        if (parsed.client_email && parsed.private_key) {
+          return initializeApp({
+            credential: cert({
+              projectId: parsed.project_id || projectId,
+              clientEmail: parsed.client_email,
+              privateKey: parsed.private_key.replace(/\\n/g, '\n'),
+            }),
+            projectId: parsed.project_id || projectId || undefined,
+          });
+        }
+      } catch {
+        // Fall back
+      }
+    }
+    return projectId ? initializeApp({ projectId }) : initializeApp();
+  })();
+
+  const db = databaseId && databaseId !== '(default)' ? getFirestore(app, databaseId) : getFirestore(app);
+
+  const sendMulticastWithCleanup = async (
+    targets: TargetSubscription[],
+    payload: {
+      title: string;
+      body: string;
+      url: string;
+      tag: string;
+      kind: string;
+      refId: string;
+    }
+  ): Promise<{ sentCount: number; failedCount: number }> => {
+    if (targets.length === 0) return { sentCount: 0, failedCount: 0 };
+
+    const webPushTargets: WebPushTargetInput[] = [];
+    const fcmTargets: TargetSubscription[] = [];
+    for (const t of targets) {
+      if (parseWebPushSubscription(t.token)) {
+        webPushTargets.push(t);
+      } else {
+        fcmTargets.push(t);
+      }
+    }
+
+    let sentCount = 0;
+    let failedCount = 0;
+    const staleDocIds: string[] = [];
+
+    if (webPushTargets.length > 0) {
+      const wpRes = await dispatchFreeMultiChannelNotification({
+        title: payload.title,
+        body: payload.body,
+        url: payload.url,
+        tag: payload.tag,
+        webPushTargets,
+      });
+      sentCount += wpRes.webPushSent;
+      failedCount += wpRes.webPushFailed;
+      staleDocIds.push(...wpRes.staleDocIds);
+    }
+
+    if (fcmTargets.length > 0) {
+      const messaging = getMessaging(app);
+      for (let i = 0; i < fcmTargets.length; i += 500) {
+        const chunk = fcmTargets.slice(i, i + 500);
+        const response = await messaging.sendEachForMulticast({
+          tokens: chunk.map((c) => c.token),
+          data: {
+            title: payload.title,
+            body: payload.body,
+            url: payload.url,
+            tag: payload.tag,
+            kind: payload.kind,
+            refId: payload.refId,
+          },
+        });
+        sentCount += response.successCount;
+        failedCount += response.failureCount;
+        response.responses.forEach((item, idx) => {
+          if (!item.success && item.error?.code && INVALID_TOKEN_ERRORS.has(item.error.code)) {
+            staleDocIds.push(chunk[idx].docId);
+          }
+        });
+      }
+    }
+
+    if (staleDocIds.length > 0) {
+      const batch = db.batch();
+      for (const docId of staleDocIds.slice(0, 450)) {
+        batch.update(db.collection('pushSubscriptions').doc(docId), {
+          enabled: false,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+      await batch.commit().catch(() => {});
+    }
+
+    return { sentCount, failedCount };
+  };
 
   const nowMs = Date.now();
   const startTs = Timestamp.fromMillis(nowMs - 4 * 60 * 60 * 1000);
@@ -739,9 +742,19 @@ export async function dispatchDueNotifications(): Promise<AutoDispatchSummary> {
   const getTargets = async (cohortId: string) => {
     const cached = cohortCache.get(cohortId);
     if (cached) return cached;
-    const loaded = await fetchCohortSubscriptions(db, cohortId);
-    cohortCache.set(cohortId, loaded);
-    return loaded;
+    const snap =
+      cohortId === 'all'
+        ? await db.collection('pushSubscriptions').where('enabled', '==', true).get()
+        : await db.collection('pushSubscriptions').where('cohortId', '==', cohortId).get();
+    const targets: TargetSubscription[] = [];
+    snap.forEach((docSnap) => {
+      const d = docSnap.data();
+      if (d.enabled === true && typeof d.token === 'string' && d.token.length >= 20) {
+        targets.push({ docId: docSnap.id, token: d.token });
+      }
+    });
+    cohortCache.set(cohortId, targets);
+    return targets;
   };
 
   const dispatchedItems: AutoDispatchSummary['dispatchedItems'] = [];
@@ -765,7 +778,7 @@ export async function dispatchDueNotifications(): Promise<AutoDispatchSummary> {
     const url = `/#/lecture/${encodeURIComponent(lecDoc.id)}`;
 
     const targets = await getTargets(cohortId);
-    const { sentCount, failedCount } = await sendMulticastWithCleanup(db, app, targets, {
+    const { sentCount, failedCount } = await sendMulticastWithCleanup(targets, {
       title,
       body,
       url,
@@ -812,7 +825,7 @@ export async function dispatchDueNotifications(): Promise<AutoDispatchSummary> {
     const url = `/#/quiz/${encodeURIComponent(quizDoc.id)}`;
 
     const targets = await getTargets(cohortId);
-    const { sentCount, failedCount } = await sendMulticastWithCleanup(db, app, targets, {
+    const { sentCount, failedCount } = await sendMulticastWithCleanup(targets, {
       title,
       body,
       url,

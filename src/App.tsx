@@ -1125,6 +1125,14 @@ function ZulfiAcademyApp() {
   }, [activePushCohortId, canViewPortal]);
 
   useEffect(() => {
+    if (!canViewPortal || !user?.uid || !activePushCohortId) return;
+    void syncPushSubscriptionIfGranted({
+      uid: user.uid,
+      cohortId: activePushCohortId,
+    });
+  }, [activePushCohortId, canViewPortal, user?.uid]);
+
+  useEffect(() => {
     if (!user?.uid) {
       setSeenNotificationIds(new Set());
       return;

@@ -246,7 +246,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['uid', 'cohortId', 'token', 'platform', 'enabled', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && isValidCohortId(data.cohortId)
-        && data.token is string && data.token.size() >= 20 && data.token.size() <= 512
+        && data.token is string && data.token.size() >= 20 && data.token.size() <= 2048
         && data.platform in ['web', 'ios-pwa', 'android-pwa']
         && data.enabled is bool
         && data.createdAt is timestamp

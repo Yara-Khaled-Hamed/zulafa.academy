@@ -508,13 +508,18 @@ async function startServer() {
   });
 
   app.get('/api/notifications/public-key', (_req: Request, res: Response) => {
-    const bundle = getOrCreateVapidKeys();
-    res.setHeader('Cache-Control', 'no-cache');
-    res.json({
-      publicKey: bundle.publicKey,
-      persistent: bundle.persistent,
-      hasEnvTelegramToken: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
-    });
+    try {
+      const bundle = getOrCreateVapidKeys();
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.json({
+        publicKey: bundle.publicKey,
+        persistent: bundle.persistent,
+        hasEnvTelegramToken: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
+      });
+    } catch (err) {
+      console.error('[server /api/notifications/public-key]', err);
+      res.status(500).json({ error: 'تعذر تهيئة مفتاح الإشعارات على الخادم.' });
+    }
   });
 
   app.post('/api/notifications/dispatch', async (req: Request, res: Response) => {

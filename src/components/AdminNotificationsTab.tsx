@@ -23,7 +23,7 @@ import {
   dispatchFreeBroadcast,
   enableStudentPushNotifications,
   fetchAdminVapidKeyPair,
-  fetchServerVapidPublicKey,
+  fetchServerVapidPublicKeyDetailed,
   getMyDevicePushStatus,
   readDispatchedRefs,
   writeDispatchedRef,
@@ -64,6 +64,7 @@ export function AdminNotificationsTab({
   const [serverKeyStatus, setServerKeyStatus] = useState<{
     persistent: boolean;
   } | null>(null);
+  const [serverKeyError, setServerKeyError] = useState('');
   const [vapidPair, setVapidPair] = useState<{
     publicKey: string;
     privateKey: string;
@@ -86,15 +87,19 @@ export function AdminNotificationsTab({
         listAllLectures().catch(() => [] as Lecture[]),
         countPushSubscriptionsForCohort('all'),
         countRegisteredStudents('all'),
-        fetchServerVapidPublicKey(),
+        fetchServerVapidPublicKeyDetailed(),
         uid ? getMyDevicePushStatus(uid) : Promise.resolve(null),
       ]);
       setSubCount(activeCount);
       setRegisteredCount(totalStudents);
-      if (keyInfo) {
+      if (keyInfo.ok) {
         setServerKeyStatus({
           persistent: keyInfo.persistent,
         });
+        setServerKeyError('');
+      } else {
+        setServerKeyStatus(null);
+        setServerKeyError(keyInfo.errorReason);
       }
       if (deviceStatus) {
         setMyDeviceStatus(deviceStatus);
@@ -504,6 +509,13 @@ export function AdminNotificationsTab({
                 : 'تفعيل هذا الجهاز الآن'}
             </span>
           </button>
+        </div>
+      )}
+
+      {serverKeyError && (
+        <div className="bg-red-50 border border-red-200 rounded-xl p-4 sm:px-5 text-xs text-red-800 space-y-1">
+          <p className="font-bold">تعذر الوصول إلى نقطة مفاتيح الإشعارات على الخادم</p>
+          <p>{serverKeyError}</p>
         </div>
       )}
 
