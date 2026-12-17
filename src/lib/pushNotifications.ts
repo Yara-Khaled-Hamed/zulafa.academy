@@ -9,6 +9,7 @@ import { auth, db, handleFirestoreError, OperationType } from './firebase';
 
 const DEVICE_ID_STORAGE_KEY = 'zulfi_push_device_id';
 const PUSH_SYNC_TTL_MS = 12 * 60 * 60 * 1000;
+export const EXISTING_STUDENTS_NOTIF_CUTOFF_MS = Date.parse('2026-12-17T07:25:00.000Z');
 
 export interface PushSupportInfo {
   supported: boolean;
@@ -143,7 +144,14 @@ async function getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegist
     if (existing) {
       if (existing.active) return existing;
     } else {
-      await navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined);
+      const swReg = await navigator.serviceWorker
+        .register('/sw.js', { scope: '/' })
+        .catch(() => undefined);
+      if (!swReg) {
+        await navigator.serviceWorker
+          .register('/push-sw.js', { scope: '/' })
+          .catch(() => undefined);
+      }
     }
     const readyPromise = navigator.serviceWorker.ready;
     const timeoutPromise = new Promise<undefined>((resolve) =>
@@ -526,8 +534,8 @@ export async function dispatchFreeBroadcast(payload: {
   url?: string;
   tag?: string;
   webPushTargets: Array<{ docId: string; token: string }>;
-  ntfyTopics: string[];
-  telegramTargets: Array<{ chatId: string; botToken?: string }>;
+  ntfyTopics?: string[];
+  telegramTargets?: Array<{ chatId: string; botToken?: string }>;
   onProgress?: (progress: BroadcastProgress) => void;
 }): Promise<FreeBroadcastResponse> {
   const currentUser = auth.currentUser;
@@ -577,8 +585,8 @@ export async function dispatchFreeBroadcast(payload: {
       appOrigin,
       tag: payload.tag,
       webPushTargets: chunk,
-      ntfyTopics: isFirstChunk ? payload.ntfyTopics : [],
-      telegramTargets: isFirstChunk ? payload.telegramTargets : [],
+      ntfyTopics: isFirstChunk ? payload.ntfyTopics || [] : [],
+      telegramTargets: isFirstChunk ? payload.telegramTargets || [] : [],
     };
 
     let chunkResult: FreeBroadcastResponse | null = null;

@@ -137,7 +137,7 @@ function packCohortNotifMeta(meta: CohortNotificationMeta): string {
   if (meta.config.telegramChatId?.trim()) c.tc = meta.config.telegramChatId.trim().slice(0, 100);
   if (meta.config.telegramInviteUrl?.trim()) c.tu = meta.config.telegramInviteUrl.trim().slice(0, 200);
 
-  let announcements = [...(meta.announcements || [])].slice(0, 12);
+  let announcements = [...(meta.announcements || [])].slice(0, 20);
   const buildEncoded = (items: AcademyAnnouncement[]) => {
     const a = items.map((item) => ({
       i: item.id.slice(0, 40),
@@ -1282,7 +1282,7 @@ export async function saveCohortNotificationMeta(input: {
 
     const nextMeta: CohortNotificationMeta = {
       config: nextConfig,
-      announcements: nextAnnouncements.slice(0, 12),
+      announcements: nextAnnouncements.slice(0, 20),
     };
     const packedSummary = packCohortNotifMeta(nextMeta);
 
@@ -1319,11 +1319,67 @@ export async function saveCohortNotificationMeta(input: {
 
     cohortNotifDocIds.set(input.cohortId, docId);
     cohortNotifMetaCache.set(input.cohortId, nextMeta);
+    memoryCache.delete(`notifMeta:${input.cohortId}`);
     invalidateMemoryPrefix('lectures:');
     invalidateCohortCatalog(input.cohortId);
     return nextMeta;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchCohortNotificationMeta(
+  cohortId: string,
+  forceRefresh = false
+): Promise<CohortNotificationMeta> {
+  if (!cohortId) return { config: {}, announcements: [] };
+  const docId = cohortNotifDocIds.get(cohortId) || makeNotifMetaDocId(cohortId);
+  return cachedRead(
+    `notifMeta:${cohortId}`,
+    45_000,
+    async () => {
+      try {
+        const snap = await withFirestoreRetry(() => getDoc(doc(db, 'lectures', docId)));
+        if (!snap.exists()) {
+          return cohortNotifMetaCache.get(cohortId) || { config: {}, announcements: [] };
+        }
+        const data = snap.data() as { summary?: string };
+        const unpacked = unpackCohortNotifMeta(data.summary, cohortId);
+        cohortNotifDocIds.set(cohortId, snap.id);
+        cohortNotifMetaCache.set(cohortId, unpacked);
+        return unpacked;
+      } catch (error) {
+        if (isPermissionDeniedError(error)) {
+          // Student getDoc on non-existent notif_<cohortId> fails resource.data check cleanly
+          return cohortNotifMetaCache.get(cohortId) || { config: {}, announcements: [] };
+        }
+        return cohortNotifMetaCache.get(cohortId) || { config: {}, announcements: [] };
+      }
+    },
+    forceRefresh
+  );
+}
+
+export async function countRegisteredStudents(cohortId = 'all'): Promise<number> {
+  try {
+    if (cohortId === 'all') {
+      const [studentsSnap, preSnap] = await Promise.all([
+        withFirestoreRetry(() => getCountFromServer(collection(db, 'students'))),
+        withFirestoreRetry(() =>
+          getCountFromServer(
+            query(collection(db, 'preEnrolledStudents'), where('status', '==', 'pending'))
+          )
+        ),
+      ]);
+      return studentsSnap.data().count + preSnap.data().count;
+    }
+
+    const studentsSnap = await withFirestoreRetry(() =>
+      getCountFromServer(query(collection(db, 'students'), where('cohortId', '==', cohortId)))
+    );
+    return studentsSnap.data().count;
+  } catch {
+    return 0;
   }
 }
 

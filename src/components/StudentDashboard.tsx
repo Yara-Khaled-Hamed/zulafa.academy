@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
-  ExternalLink,
   HardDriveDownload,
   Lock,
   Play,
@@ -41,7 +40,6 @@ import {
   SUBJECT_OPTIONS,
   type Cohort,
   type CohortLevelSchedulesMap,
-  type CohortNotificationConfig,
   type Lecture,
   type Quiz,
   type QuizSubmission,
@@ -60,7 +58,6 @@ interface StudentDashboardProps {
   student: StudentProfile;
   cohort?: Cohort | null;
   levelSchedules?: CohortLevelSchedulesMap;
-  cohortNotifConfig?: CohortNotificationConfig | null;
   lectures: Lecture[];
   quizzes: Quiz[];
   submissions: QuizSubmission[];
@@ -126,7 +123,6 @@ export function StudentDashboard({
   student,
   cohort,
   levelSchedules,
-  cohortNotifConfig,
   lectures,
   quizzes,
   submissions,
@@ -161,7 +157,10 @@ export function StudentDashboard({
   );
   const [pushDismissed, setPushDismissed] = useState(() => {
     try {
-      return localStorage.getItem(`zulfi_push_prompt_dismissed_${student.uid}`) === '1';
+      const raw = localStorage.getItem(`zulfi_push_prompt_dismissed_${student.uid}`);
+      if (!raw) return false;
+      const ts = Number(raw);
+      return Number.isFinite(ts) && ts > 1 && Date.now() - ts < 3 * 24 * 60 * 60 * 1000;
     } catch {
       return false;
     }
@@ -1028,13 +1027,8 @@ export function StudentDashboard({
           {!supervisorCohortMode &&
             student.cohortId &&
             !pushDismissed &&
-            (!pushEnabledLocally ||
-              Boolean(cohortNotifConfig?.telegramInviteUrl) ||
-              Boolean(cohortNotifConfig?.ntfyTopic)) &&
-            (pushSupport.supported ||
-              pushSupport.needsIosInstall ||
-              Boolean(cohortNotifConfig?.telegramInviteUrl) ||
-              Boolean(cohortNotifConfig?.ntfyTopic)) && (
+            (!pushEnabledLocally || Boolean(pushNoticeMsg)) &&
+            (pushSupport.supported || pushSupport.needsIosInstall) && (
               <div className="bg-[#FFFDF8] border border-[#E8DFC8] rounded-xl p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
                   <Bell className="w-5 h-5 text-[#C89020] shrink-0 mt-0.5" />
@@ -1046,12 +1040,10 @@ export function StudentDashboard({
                       {pushNoticeMsg
                         ? pushNoticeMsg
                         : pushSupport.needsIosInstall
-                        ? 'على الآيفون والآيباد: أضف المنصة إلى «الشاشة الرئيسية» لتفعيل تنبيهات التطبيق، أو اشترك مباشرة عبر قناة تيليجرام / ntfy أدناه.'
+                        ? 'على الآيفون والآيباد: أضف المنصة إلى «الشاشة الرئيسية» لتفعيل تنبيهات التطبيق على جوالك.'
                         : pushSupport.permission === 'denied'
-                        ? 'تم حظر إشعارات المتصفح في إعدادات الموقع. اسمح بها من الإعدادات أو استخدم قناة تيليجرام / تطبيق ntfy بالأسفل.'
-                        : pushEnabledLocally
-                        ? `تم تفعيل إشعارات المتصفح في ${student.cohortName}. يمكنك أيضاً الاشتراك في تنبيهات الجوال الخارجية:`
-                        : `فعّل التنبيهات ليصلك إشعار فور نزول أي محاضرة جديدة أو فتح اختبار في ${student.cohortName}.`}
+                        ? 'تم حظر إشعارات المتصفح في إعدادات الموقع. اسمح بها من إعدادات المتصفح لتصلك إشعارات المحاضرات والاختبارات على جوالك.'
+                        : `فعّل التنبيهات ليصلك إشعار فور نزول أي محاضرة جديدة أو فتح اختبار في ${student.cohortName} حتى لو كانت الشاشة مغلقة.`}
                     </p>
                   </div>
                 </div>
@@ -1097,34 +1089,15 @@ export function StudentDashboard({
                       {pushBusy ? 'جارٍ التفعيل...' : 'تفعيل الإشعارات'}
                     </button>
                   )}
-                  {cohortNotifConfig?.telegramInviteUrl && (
-                    <a
-                      href={cohortNotifConfig.telegramInviteUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#0F5A45] bg-white text-[#0F5A45] text-xs font-semibold rounded-lg hover:bg-[#F5EFE0] whitespace-nowrap"
-                    >
-                      <span>قناة تيليجرام</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                  )}
-                  {cohortNotifConfig?.ntfyTopic && (
-                    <a
-                      href={`https://ntfy.sh/${encodeURIComponent(cohortNotifConfig.ntfyTopic)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#C89020] bg-white text-[#9E6B0D] text-xs font-semibold rounded-lg hover:bg-[#F5EFE0] whitespace-nowrap"
-                    >
-                      <span>تنبيهات ntfy للجوال</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                  )}
                   <button
                     type="button"
                     onClick={() => {
                       setPushDismissed(true);
                       try {
-                        localStorage.setItem(`zulfi_push_prompt_dismissed_${student.uid}`, '1');
+                        localStorage.setItem(
+                          `zulfi_push_prompt_dismissed_${student.uid}`,
+                          String(Date.now())
+                        );
                       } catch {
                         // Ignore storage errors
                       }

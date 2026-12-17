@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, BookOpen, CheckCheck, ClipboardCheck, ExternalLink, LogIn, LogOut, Megaphone, UserCog } from 'lucide-react';
+import { Bell, BookOpen, CheckCheck, ClipboardCheck, LogIn, LogOut, Megaphone, UserCog } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
-import type { AppNotificationItem, CohortNotificationConfig } from '../types/academy';
+import type { AppNotificationItem } from '../types/academy';
 
 export type ActiveSection = 'lectures' | 'quizzes' | 'grades' | 'admin';
 
@@ -18,7 +18,6 @@ interface NavbarProps {
   seenNotificationIds?: Set<string>;
   onSelectNotification?: (item: AppNotificationItem) => void;
   onMarkAllNotificationsRead?: () => void;
-  cohortNotifConfig?: CohortNotificationConfig | null;
 }
 
 function formatNotifTimeArabic(ts: number): string {
@@ -49,7 +48,6 @@ export function Navbar({
   seenNotificationIds,
   onSelectNotification,
   onMarkAllNotificationsRead,
-  cohortNotifConfig,
 }: NavbarProps) {
   const showAdminTab = isAuthenticated && isAdmin && adminUnlocked;
   const showStudentLinks = isAuthenticated && (hasProfile || showAdminTab);
@@ -70,11 +68,6 @@ export function Navbar({
 
   const unreadNotifications = notifications.filter((item) => !seenNotificationIds?.has(item.id));
   const unreadCount = unreadNotifications.length;
-
-  const ntfyUrl = cohortNotifConfig?.ntfyTopic?.trim()
-    ? `https://ntfy.sh/${encodeURIComponent(cohortNotifConfig.ntfyTopic.trim())}`
-    : '';
-  const telegramInviteUrl = cohortNotifConfig?.telegramInviteUrl?.trim() || '';
 
   return (
     <header className="sticky top-0 z-30 bg-[#FFFDF8]/95 backdrop-blur-sm border-b border-[#E8DFC8]">
@@ -256,34 +249,6 @@ export function Navbar({
                       ))
                     )}
                   </div>
-
-                  {(telegramInviteUrl || ntfyUrl) && (
-                    <div className="px-4 py-2.5 bg-[#FBF9F4] border-t border-[#E8DFC8] flex flex-wrap items-center gap-2 text-[11px]">
-                      <span className="text-slate-600 font-medium">تنبيهات الجوال الخارجية:</span>
-                      {telegramInviteUrl && (
-                        <a
-                          href={telegramInviteUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#0F5A45] text-white font-semibold hover:bg-[#0B4635]"
-                        >
-                          <span>قناة تيليجرام</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
-                      {ntfyUrl && (
-                        <a
-                          href={ntfyUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#C89020] bg-white text-[#9E6B0D] font-semibold hover:bg-[#F5EFE0]"
-                        >
-                          <span>تطبيق ntfy</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
-                    </div>
-                  )}
                 </div>
               )}
             </div>

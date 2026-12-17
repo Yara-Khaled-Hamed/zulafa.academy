@@ -270,7 +270,7 @@ export function classifyNotificationError(err: unknown): { status: number; error
     return {
       status: 503,
       error:
-        'ميزة الجدولة السحابية (Firebase Admin) غير مفعلة على هذه الاستضافة، لكن يمكنك الإرسال فوراً مجاناً عبر Web Push أو تيليجرام أو ntfy من لوحة المشرف.',
+        'ميزة الجدولة السحابية (Firebase Admin) غير مفعلة على هذه الاستضافة، لكن يمكنك الإرسال فوراً مجاناً عبر Web Push وجرس المنصة من لوحة المشرف.',
     };
   }
 
@@ -285,7 +285,7 @@ export function classifyNotificationError(err: unknown): { status: number; error
     return {
       status: 403,
       error:
-        'تعذر الوصول عبر Firebase Admin IAM. استخدم الإرسال المباشر المجاني (Web Push / Telegram / ntfy) الذي يعمل بدون أي صلاحيات سحابية.',
+        'تعذر الوصول عبر Firebase Admin IAM. استخدم الإرسال المباشر (Web Push وجرس المنصة) الذي يعمل بدون أي صلاحيات سحابية.',
     };
   }
 

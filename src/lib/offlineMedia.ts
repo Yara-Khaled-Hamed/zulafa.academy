@@ -10,6 +10,7 @@ import {
 import type {
   Cohort,
   CohortLevelSchedulesMap,
+  CohortNotificationMeta,
   Lecture,
   Quiz,
   QuizSubmission,
@@ -365,7 +366,9 @@ interface SerializedSubmission extends Omit<QuizSubmission, 'submittedAt'> {
   submittedAtMs?: number;
 }
 
-interface SerializedStudentProfile extends Omit<StudentProfile, 'createdAt' | 'updatedAt'> {}
+interface SerializedStudentProfile extends Omit<StudentProfile, 'createdAt' | 'updatedAt'> {
+  createdAtMs?: number;
+}
 
 interface SerializedCohort extends Omit<Cohort, 'createdAt' | 'updatedAt'> {}
 
@@ -375,6 +378,7 @@ export interface CohortCatalogSnapshot {
   lectures: Lecture[];
   quizzes: Quiz[];
   levelSchedules?: CohortLevelSchedulesMap;
+  notifMeta?: CohortNotificationMeta;
   cachedAt: number;
 }
 
@@ -384,6 +388,7 @@ interface StoredCohortCatalog {
   lectures: SerializedLecture[];
   quizzes: SerializedQuiz[];
   levelSchedules?: CohortLevelSchedulesMap;
+  notifMeta?: CohortNotificationMeta;
   cachedAt: number;
 }
 
@@ -393,6 +398,8 @@ export interface WorkspaceSnapshot {
   lectures: Lecture[];
   quizzes: Quiz[];
   levelSchedules?: CohortLevelSchedulesMap;
+  notifMeta?: CohortNotificationMeta;
+  studentEnrolledAtMs?: number;
   submissions: QuizSubmission[];
   submissionsCachedAt?: number;
   isAdmin: boolean;
@@ -409,6 +416,8 @@ interface StoredWorkspaceSnapshot {
   lectures?: SerializedLecture[];
   quizzes?: SerializedQuiz[];
   levelSchedules?: CohortLevelSchedulesMap;
+  notifMeta?: CohortNotificationMeta;
+  studentEnrolledAtMs?: number;
   submissions: SerializedSubmission[];
   submissionsCachedAt?: number;
   isAdmin: boolean;
@@ -474,6 +483,7 @@ export function saveCohortCatalog(
     lectures: Lecture[];
     quizzes: Quiz[];
     levelSchedules?: CohortLevelSchedulesMap;
+    notifMeta?: CohortNotificationMeta;
   }
 ): void {
   if (!cohortId) return;
@@ -482,12 +492,15 @@ export function saveCohortCatalog(
     const existingCohort = catalog.cohort !== undefined ? catalog.cohort : prevCatalog?.cohort;
     const existingSchedules =
       catalog.levelSchedules !== undefined ? catalog.levelSchedules : prevCatalog?.levelSchedules;
+    const existingNotifMeta =
+      catalog.notifMeta !== undefined ? catalog.notifMeta : prevCatalog?.notifMeta;
     const payload: StoredCohortCatalog = {
       cohortId,
       cohort: serializeCohort(existingCohort),
       lectures: serializeLectures(catalog.lectures),
       quizzes: serializeQuizzes(catalog.quizzes),
       ...(existingSchedules ? { levelSchedules: existingSchedules } : {}),
+      ...(existingNotifMeta ? { notifMeta: existingNotifMeta } : {}),
       cachedAt: Date.now(),
     };
     localStorage.setItem(`${COHORT_CATALOG_PREFIX}${cohortId}`, JSON.stringify(payload));
@@ -508,6 +521,7 @@ export function loadCohortCatalog(cohortId: string): CohortCatalogSnapshot | nul
       lectures: deserializeLectures(parsed.lectures),
       quizzes: deserializeQuizzes(parsed.quizzes),
       levelSchedules: parsed.levelSchedules,
+      notifMeta: parsed.notifMeta,
       cachedAt: parsed.cachedAt || 0,
     };
   } catch {
@@ -552,6 +566,7 @@ export function saveWorkspaceSnapshot(
         lectures: snapshot.lectures,
         quizzes: snapshot.quizzes,
         levelSchedules: snapshot.levelSchedules,
+        ...(snapshot.notifMeta !== undefined ? { notifMeta: snapshot.notifMeta } : {}),
       });
     }
 
@@ -566,13 +581,34 @@ export function saveWorkspaceSnapshot(
           pinHash: snapshot.studentProfile.pinHash,
           mustChangePassword: snapshot.studentProfile.mustChangePassword,
           status: snapshot.studentProfile.status,
+          ...(snapshot.studentProfile.createdAt
+            ? { createdAtMs: snapshot.studentProfile.createdAt.toMillis() }
+            : {}),
         }
       : null;
+
+    let resolvedEnrolledAtMs = snapshot.studentEnrolledAtMs;
+    if (resolvedEnrolledAtMs === undefined) {
+      try {
+        const prevRaw = localStorage.getItem(`${WORKSPACE_CACHE_PREFIX}${uid}`);
+        if (prevRaw) {
+          const prevParsed = JSON.parse(prevRaw) as Partial<StoredWorkspaceSnapshot>;
+          if (typeof prevParsed.studentEnrolledAtMs === 'number') {
+            resolvedEnrolledAtMs = prevParsed.studentEnrolledAtMs;
+          }
+        }
+      } catch {
+        // Ignore storage read errors
+      }
+    }
 
     const now = Date.now();
     const payload: StoredWorkspaceSnapshot = {
       studentProfile: serializedProfile,
       ...(snapshot.cohort !== undefined ? { cohort: serializeCohort(snapshot.cohort) } : {}),
+      ...(typeof resolvedEnrolledAtMs === 'number'
+        ? { studentEnrolledAtMs: resolvedEnrolledAtMs }
+        : {}),
       // Store lectures/quizzes inline only if no cohortId exists; otherwise cohort catalog holds them cleanly
       ...(targetCohortId
         ? {}
@@ -580,6 +616,7 @@ export function saveWorkspaceSnapshot(
             lectures: serializeLectures(snapshot.lectures),
             quizzes: serializeQuizzes(snapshot.quizzes),
             ...(snapshot.levelSchedules ? { levelSchedules: snapshot.levelSchedules } : {}),
+            ...(snapshot.notifMeta ? { notifMeta: snapshot.notifMeta } : {}),
           }),
       submissions: snapshot.submissions.map((s) => {
         const { submittedAt, ...rest } = s;
@@ -619,12 +656,25 @@ export function loadWorkspaceSnapshot(uid: string): WorkspaceSnapshot | null {
       ? cohortCatalog.quizzes
       : deserializeQuizzes(parsed.quizzes);
 
+    let hydratedProfile: StudentProfile | null = null;
+    if (parsed.studentProfile) {
+      const { createdAtMs, ...profileRest } = parsed.studentProfile;
+      hydratedProfile = {
+        ...profileRest,
+        ...(typeof createdAtMs === 'number' && createdAtMs > 0
+          ? { createdAt: Timestamp.fromMillis(createdAtMs) }
+          : {}),
+      };
+    }
+
     return {
-      studentProfile: parsed.studentProfile,
+      studentProfile: hydratedProfile,
       cohort: cohortCatalog?.cohort ?? parsed.cohort ?? null,
       lectures,
       quizzes,
       levelSchedules: cohortCatalog?.levelSchedules ?? parsed.levelSchedules,
+      notifMeta: cohortCatalog?.notifMeta ?? parsed.notifMeta,
+      studentEnrolledAtMs: parsed.studentEnrolledAtMs,
       submissions: (parsed.submissions || []).map(({ submittedAtMs, ...rest }) => ({
         ...rest,
         ...(typeof submittedAtMs === 'number'

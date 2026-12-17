@@ -3,6 +3,7 @@ import { Bell, X } from 'lucide-react';
 import { deleteUser, onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth } from './lib/firebase';
 import {
+  EXISTING_STUDENTS_NOTIF_CUTOFF_MS,
   showLocalBrowserNotification,
   subscribeForegroundPushMessages,
   syncPushSubscriptionIfGranted,
@@ -12,6 +13,7 @@ import { lazyWithRetry } from './lib/lazyWithRetry';
 import {
   clearAcademyMemoryCache,
   createOrUpdateStudentProfile,
+  fetchCohortNotificationMeta,
   getCachedCohortLevelSchedules,
   getCachedCohortNotificationMeta,
   getCohortById,
@@ -65,6 +67,7 @@ import type {
   AppNotificationItem,
   Cohort,
   CohortLevelSchedulesMap,
+  CohortNotificationMeta,
   Lecture,
   PreEnrolledStudent,
   Quiz,
@@ -153,13 +156,17 @@ function ZulfiAcademyApp() {
   const [lectures, setLectures] = useState<Lecture[]>([]);
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
   const [cohortLevelSchedules, setCohortLevelSchedules] = useState<CohortLevelSchedulesMap>({});
+  const [cohortNotifMetaState, setCohortNotifMetaState] = useState<CohortNotificationMeta>({
+    config: {},
+    announcements: [],
+  });
+  const [studentEnrolledAtMs, setStudentEnrolledAtMs] = useState<number | null>(null);
   const [submissions, setSubmissions] = useState<QuizSubmission[]>([]);
   const [completedLectureIds, setCompletedLectureIds] = useState<Set<string>>(() => new Set());
   const [dataLoading, setDataLoading] = useState(false);
   const [externalAuthError, setExternalAuthError] = useState('');
   const [foregroundNotice, setForegroundNotice] = useState<ForegroundPushPayload | null>(null);
   const [notifNowMs, setNotifNowMs] = useState(() => Date.now());
-  const [notifMetaTick, setNotifMetaTick] = useState(0);
   const [seenNotificationIds, setSeenNotificationIds] = useState<Set<string>>(() => new Set());
 
   const [navState, setNavState] = useState<ZulfiNavState>(INITIAL_NAV_STATE);
@@ -381,6 +388,7 @@ function ZulfiAcademyApp() {
           !isPendingFirstSignup &&
           Boolean(
             snapshot?.studentProfile &&
+              snapshot.studentProfile.createdAt &&
               !snapshot.studentProfile.mustChangePassword &&
               now - (snapshot.cachedAt || 0) < PROFILE_REVALIDATE_TTL_MS
           );
@@ -430,6 +438,7 @@ function ZulfiAcademyApp() {
 
         let profile = initialProfile;
         let pre: PreEnrolledStudent | null = null;
+        let claimedPreCreatedAtMs: number | undefined;
         let activeCohorts: Cohort[] = [];
 
         if (adminFlag || (!profile && currentUser.email)) {
@@ -493,6 +502,7 @@ function ZulfiAcademyApp() {
             // If admin assigned a personal password with no forced change, activate profile immediately
             if (!pre.mustChangePassword) {
               try {
+                claimedPreCreatedAtMs = pre.createdAt?.toMillis();
                 profile = await createOrUpdateStudentProfile({
                   uid: currentUser.uid,
                   fullName: pre.fullName,
@@ -553,39 +563,88 @@ function ZulfiAcademyApp() {
               now - (snapshot.submissionsCachedAt ?? snapshot.cachedAt) < SUBMISSIONS_TTL_MS
           );
 
-          const [lecList, quizList, subList, cohortObj] = await Promise.all([
-            catalogFresh && existingCatalog
-              ? Promise.resolve(existingCatalog.lectures)
-              : listLecturesForCohort(profile.cohortId, false, forceRefresh),
-            catalogFresh && existingCatalog
-              ? Promise.resolve(existingCatalog.quizzes)
-              : listQuizzesForCohort(profile.cohortId, false, forceRefresh),
-            submissionsFresh && snapshot
-              ? Promise.resolve(snapshot.submissions)
-              : listSubmissionsForStudent(currentUser.uid, forceRefresh),
-            catalogFresh && existingCatalog?.cohort
-              ? Promise.resolve(existingCatalog.cohort)
-              : activeCohorts.find((c) => c.id === profile.cohortId)
-              ? Promise.resolve(activeCohorts.find((c) => c.id === profile.cohortId)!)
-              : getCohortById(profile.cohortId, forceRefresh).catch(() => null),
-          ]);
+          const profileCreatedMs = profile.createdAt?.toMillis();
+          const shouldLookupPreCreatedAt =
+            typeof profileCreatedMs === 'number' &&
+            profileCreatedMs > EXISTING_STUDENTS_NOTIF_CUTOFF_MS &&
+            typeof claimedPreCreatedAtMs !== 'number' &&
+            (forceRefresh || typeof snapshot?.studentEnrolledAtMs !== 'number');
+
+          const [lecList, quizList, subList, cohortObj, fetchedNotifMeta, preRecordForDate] =
+            await Promise.all([
+              catalogFresh && existingCatalog
+                ? Promise.resolve(existingCatalog.lectures)
+                : listLecturesForCohort(profile.cohortId, false, forceRefresh),
+              catalogFresh && existingCatalog
+                ? Promise.resolve(existingCatalog.quizzes)
+                : listQuizzesForCohort(profile.cohortId, false, forceRefresh),
+              submissionsFresh && snapshot
+                ? Promise.resolve(snapshot.submissions)
+                : listSubmissionsForStudent(currentUser.uid, forceRefresh),
+              catalogFresh && existingCatalog?.cohort
+                ? Promise.resolve(existingCatalog.cohort)
+                : activeCohorts.find((c) => c.id === profile.cohortId)
+                ? Promise.resolve(activeCohorts.find((c) => c.id === profile.cohortId)!)
+                : getCohortById(profile.cohortId, forceRefresh).catch(() => null),
+              fetchCohortNotificationMeta(profile.cohortId, forceRefresh).catch(
+                () =>
+                  existingCatalog?.notifMeta ?? getCachedCohortNotificationMeta(profile.cohortId)
+              ),
+              shouldLookupPreCreatedAt && profile.email
+                ? getPreEnrolledStudent(profile.email).catch(() => null)
+                : Promise.resolve(null),
+            ]);
 
           const nextSchedules =
             (catalogFresh && existingCatalog?.levelSchedules) ||
             getCachedCohortLevelSchedules(profile.cohortId);
 
+          const nextNotifMeta =
+            fetchedNotifMeta.announcements.length > 0
+              ? fetchedNotifMeta
+              : existingCatalog?.notifMeta ?? fetchedNotifMeta;
+
+          let resolvedEnrolledAtMs: number | undefined = snapshot?.studentEnrolledAtMs;
+          if (typeof claimedPreCreatedAtMs === 'number') {
+            resolvedEnrolledAtMs =
+              typeof profileCreatedMs === 'number'
+                ? Math.min(profileCreatedMs, claimedPreCreatedAtMs)
+                : claimedPreCreatedAtMs;
+          } else if (typeof profileCreatedMs === 'number') {
+            if (profileCreatedMs <= EXISTING_STUDENTS_NOTIF_CUTOFF_MS) {
+              resolvedEnrolledAtMs = profileCreatedMs;
+            } else {
+              const preMs = preRecordForDate?.createdAt?.toMillis();
+              const candidateMs =
+                typeof preMs === 'number' ? Math.min(profileCreatedMs, preMs) : profileCreatedMs;
+              resolvedEnrolledAtMs =
+                typeof resolvedEnrolledAtMs === 'number'
+                  ? Math.min(resolvedEnrolledAtMs, candidateMs)
+                  : candidateMs;
+            }
+          }
+
           setActiveCohort(cohortObj);
           setLectures(lecList);
           setQuizzes(quizList);
           setCohortLevelSchedules(nextSchedules);
+          setCohortNotifMetaState(nextNotifMeta);
+          setStudentEnrolledAtMs(
+            typeof resolvedEnrolledAtMs === 'number' ? resolvedEnrolledAtMs : null
+          );
           setSubmissions(subList);
 
           if (verifiedSession && (!adminFlag || adminSession)) {
+            const notifMetaChanged =
+              JSON.stringify(nextNotifMeta) !== JSON.stringify(existingCatalog?.notifMeta || null);
+            const enrolledChanged = resolvedEnrolledAtMs !== snapshot?.studentEnrolledAtMs;
             const snapshotUnchanged =
               canTrustCachedProfile &&
               catalogFresh &&
               submissionsFresh &&
               canTrustCachedNonAdmin &&
+              !notifMetaChanged &&
+              !enrolledChanged &&
               hydratedUidRef.current === currentUser.uid;
             if (!snapshotUnchanged) {
               saveWorkspaceSnapshot(currentUser.uid, {
@@ -594,6 +653,8 @@ function ZulfiAcademyApp() {
                 lectures: lecList,
                 quizzes: quizList,
                 levelSchedules: nextSchedules,
+                notifMeta: nextNotifMeta,
+                studentEnrolledAtMs: resolvedEnrolledAtMs,
                 submissions: subList,
                 submissionsCachedAt:
                   submissionsFresh && snapshot
@@ -604,7 +665,7 @@ function ZulfiAcademyApp() {
                 adminCheckedAt: canTrustCachedNonAdmin
                   ? snapshot?.adminCheckedAt || now
                   : now,
-                skipCatalogSave: catalogFresh && Boolean(existingCatalog?.cohort),
+                skipCatalogSave: catalogFresh && Boolean(existingCatalog?.cohort) && !notifMetaChanged,
               });
             }
             setLastActiveUid(currentUser.uid);
@@ -622,6 +683,7 @@ function ZulfiAcademyApp() {
         } else {
           setPinUnlocked(false);
           setPreEnrolled(pre);
+          setStudentEnrolledAtMs(pre?.createdAt?.toMillis() ?? null);
 
           if (adminFlag && adminSession && activeCohorts.length > 0) {
             const targetCohortId =
@@ -636,36 +698,48 @@ function ZulfiAcademyApp() {
               existingCatalog && now - existingCatalog.cachedAt < ADMIN_CATALOG_TTL_MS
             );
 
-            const [lecList, quizList] = await Promise.all([
+            const [lecList, quizList, fetchedNotifMeta] = await Promise.all([
               catalogFresh && existingCatalog
                 ? Promise.resolve(existingCatalog.lectures)
                 : listLecturesForCohort(targetCohortId, false, forceRefresh),
               catalogFresh && existingCatalog
                 ? Promise.resolve(existingCatalog.quizzes)
                 : listQuizzesForCohort(targetCohortId, false, forceRefresh),
+              fetchCohortNotificationMeta(targetCohortId, forceRefresh).catch(
+                () => existingCatalog?.notifMeta ?? getCachedCohortNotificationMeta(targetCohortId)
+              ),
             ]);
             const nextSchedules =
               (catalogFresh && existingCatalog?.levelSchedules) ||
               getCachedCohortLevelSchedules(targetCohortId);
+            const nextNotifMeta =
+              fetchedNotifMeta.announcements.length > 0
+                ? fetchedNotifMeta
+                : existingCatalog?.notifMeta ?? fetchedNotifMeta;
+
             setLectures(lecList);
             setQuizzes(quizList);
             setCohortLevelSchedules(nextSchedules);
+            setCohortNotifMetaState(nextNotifMeta);
             setSubmissions([]);
 
             const targetCohortObj =
               activeCohorts.find((c) => c.id === targetCohortId) || null;
+            const notifMetaChanged =
+              JSON.stringify(nextNotifMeta) !== JSON.stringify(existingCatalog?.notifMeta || null);
             saveWorkspaceSnapshot(currentUser.uid, {
               studentProfile: null,
               cohort: targetCohortObj,
               lectures: lecList,
               quizzes: quizList,
               levelSchedules: nextSchedules,
+              notifMeta: nextNotifMeta,
               submissions: [],
               isAdmin: true,
               adminName: adminCtx.adminName,
               adminCheckedAt: now,
               supervisorCohortId: targetCohortId,
-              skipCatalogSave: catalogFresh,
+              skipCatalogSave: catalogFresh && !notifMetaChanged,
             });
             hydratedUidRef.current = currentUser.uid;
 
@@ -679,6 +753,7 @@ function ZulfiAcademyApp() {
               setLectures([]);
               setQuizzes([]);
               setCohortLevelSchedules({});
+              setCohortNotifMetaState({ config: {}, announcements: [] });
               setSubmissions([]);
             }
             if (!silent && adminSession) {
@@ -738,6 +813,16 @@ function ZulfiAcademyApp() {
           setLectures(snapshot.lectures);
           setQuizzes(snapshot.quizzes);
           setCohortLevelSchedules(snapshot.levelSchedules || {});
+          const hydratedCohortId =
+            snapshot.studentProfile?.cohortId || snapshot.supervisorCohortId || '';
+          setCohortNotifMetaState(
+            snapshot.notifMeta || getCachedCohortNotificationMeta(hydratedCohortId)
+          );
+          setStudentEnrolledAtMs(
+            typeof snapshot.studentEnrolledAtMs === 'number'
+              ? snapshot.studentEnrolledAtMs
+              : snapshot.studentProfile?.createdAt?.toMillis() ?? null
+          );
           setSubmissions(snapshot.submissions);
           if (snapshot.supervisorCohortId) {
             setSupervisorCohortId(snapshot.supervisorCohortId);
@@ -801,6 +886,8 @@ function ZulfiAcademyApp() {
         setLectures([]);
         setQuizzes([]);
         setCohortLevelSchedules({});
+        setCohortNotifMetaState({ config: {}, announcements: [] });
+        setStudentEnrolledAtMs(null);
         setSubmissions([]);
         setDataLoading(false);
         setAuthReady(true);
@@ -840,21 +927,24 @@ function ZulfiAcademyApp() {
           .catch(() => {});
         return;
       }
-      if (scope === 'lectures' || scope === 'schedules') {
-        setNotifMetaTick((n) => n + 1);
-      }
       if ((scope === 'lectures' || scope === 'schedules') && targetCohortId) {
-        void listLecturesForCohort(targetCohortId, false, false)
-          .then((lecList) => {
+        void Promise.all([
+          listLecturesForCohort(targetCohortId, false, false),
+          fetchCohortNotificationMeta(targetCohortId, true).catch(() =>
+            getCachedCohortNotificationMeta(targetCohortId)
+          ),
+        ])
+          .then(([lecList, nextMeta]) => {
             const nextSchedules = getCachedCohortLevelSchedules(targetCohortId);
             setLectures(lecList);
             setCohortLevelSchedules(nextSchedules);
-            setNotifMetaTick((n) => n + 1);
+            setCohortNotifMetaState(nextMeta);
             saveCohortCatalog(targetCohortId, {
               cohort: activeCohort,
               lectures: lecList,
               quizzes,
               levelSchedules: nextSchedules,
+              notifMeta: nextMeta,
             });
           })
           .catch(() => {});
@@ -878,7 +968,7 @@ function ZulfiAcademyApp() {
         preferredSupervisorCohortId: supervisorCohortId,
         silent: true,
         forceRefresh: true,
-      }).then(() => setNotifMetaTick((n) => n + 1));
+      });
     },
     [
       activeCohort,
@@ -901,21 +991,32 @@ function ZulfiAcademyApp() {
       setLectures(cached.lectures);
       setQuizzes(cached.quizzes);
       setCohortLevelSchedules(cached.levelSchedules || {});
+      const meta =
+        cached.notifMeta ||
+        (await fetchCohortNotificationMeta(nextCohortId).catch(() =>
+          getCachedCohortNotificationMeta(nextCohortId)
+        ));
+      setCohortNotifMetaState(meta);
       return;
     }
-    const [lecList, quizList] = await Promise.all([
+    const [lecList, quizList, nextMeta] = await Promise.all([
       listLecturesForCohort(nextCohortId, false).catch(() => [] as Lecture[]),
       listQuizzesForCohort(nextCohortId, false).catch(() => [] as Quiz[]),
+      fetchCohortNotificationMeta(nextCohortId).catch(() =>
+        getCachedCohortNotificationMeta(nextCohortId)
+      ),
     ]);
     const nextSchedules = getCachedCohortLevelSchedules(nextCohortId);
     setLectures(lecList);
     setQuizzes(quizList);
     setCohortLevelSchedules(nextSchedules);
+    setCohortNotifMetaState(nextMeta);
     saveCohortCatalog(nextCohortId, {
       cohort: nextCohortObj,
       lectures: lecList,
       quizzes: quizList,
       levelSchedules: nextSchedules,
+      notifMeta: nextMeta,
     });
   };
 
@@ -974,11 +1075,43 @@ function ZulfiAcademyApp() {
 
   const activePushCohortId = studentProfile?.cohortId || selectedSupervisorCohort?.id || '';
 
-  const cohortNotifMeta = useMemo(() => {
-    void lectures.length;
-    void notifMetaTick;
-    return getCachedCohortNotificationMeta(activePushCohortId);
-  }, [activePushCohortId, lectures.length, notifMetaTick]);
+  useEffect(() => {
+    if (!canViewPortal) return;
+    setNotifNowMs(Date.now());
+    const syncNotifMeta = (force = false) => {
+      if (!activePushCohortId || !navigator.onLine) return;
+      void fetchCohortNotificationMeta(activePushCohortId, force)
+        .then((nextMeta) => {
+          setCohortNotifMetaState((prev) => {
+            if (JSON.stringify(prev) === JSON.stringify(nextMeta)) return prev;
+            const cached = loadCohortCatalog(activePushCohortId);
+            if (cached) {
+              saveCohortCatalog(activePushCohortId, {
+                ...cached,
+                notifMeta: nextMeta,
+              });
+            }
+            return nextMeta;
+          });
+        })
+        .catch(() => {});
+    };
+
+    syncNotifMeta(false);
+    const interval = window.setInterval(() => {
+      setNotifNowMs(Date.now());
+      syncNotifMeta(false);
+    }, 60_000);
+    const onFocus = () => {
+      setNotifNowMs(Date.now());
+      syncNotifMeta(false);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [activePushCohortId, canViewPortal]);
 
   useEffect(() => {
     if (!user?.uid) {
@@ -1014,27 +1147,32 @@ function ZulfiAcademyApp() {
     [user?.uid]
   );
 
-  useEffect(() => {
-    if (!canViewPortal) return;
-    setNotifNowMs(Date.now());
-    const interval = window.setInterval(() => setNotifNowMs(Date.now()), 30_000);
-    const onFocus = () => setNotifNowMs(Date.now());
-    window.addEventListener('focus', onFocus);
-    return () => {
-      window.clearInterval(interval);
-      window.removeEventListener('focus', onFocus);
-    };
-  }, [canViewPortal]);
+  // Existing students (added before EXISTING_STUDENTS_NOTIF_CUTOFF_MS) receive all notifications;
+  // newly added students only receive notifications issued after their addition timestamp.
+  const notifStartCutoffMs = useMemo(() => {
+    if (isAdmin && !studentProfile) return 0;
+    const effectiveAddedMs =
+      typeof studentEnrolledAtMs === 'number'
+        ? studentEnrolledAtMs
+        : studentProfile?.createdAt?.toMillis() ?? null;
+    if (typeof effectiveAddedMs !== 'number' || effectiveAddedMs <= EXISTING_STUDENTS_NOTIF_CUTOFF_MS) {
+      return 0;
+    }
+    return effectiveAddedMs;
+  }, [isAdmin, studentEnrolledAtMs, studentProfile]);
 
   const appNotifications = useMemo<AppNotificationItem[]>(() => {
     if (!canViewPortal) return [];
     const items: AppNotificationItem[] = [];
-    const recentCutoffMs = notifNowMs - 14 * 24 * 60 * 60 * 1000;
 
     for (const lec of lectures) {
       if (!lec.isPublished) continue;
       const relMs = Date.parse(lec.releaseAt);
-      if (Number.isFinite(relMs) && relMs <= notifNowMs && relMs >= recentCutoffMs) {
+      if (
+        Number.isFinite(relMs) &&
+        relMs <= notifNowMs &&
+        (notifStartCutoffMs === 0 || relMs >= notifStartCutoffMs)
+      ) {
         items.push({
           id: `lec_${lec.id}`,
           kind: 'lecture',
@@ -1050,7 +1188,12 @@ function ZulfiAcademyApp() {
       if (!qz.isPublished) continue;
       const openMs = Date.parse(qz.openAt);
       const closeMs = Date.parse(qz.closeAt);
-      if (Number.isFinite(openMs) && openMs <= notifNowMs && (!Number.isFinite(closeMs) || closeMs > notifNowMs)) {
+      if (
+        Number.isFinite(openMs) &&
+        openMs <= notifNowMs &&
+        (!Number.isFinite(closeMs) || closeMs > notifNowMs) &&
+        (notifStartCutoffMs === 0 || openMs >= notifStartCutoffMs)
+      ) {
         items.push({
           id: `quiz_${qz.id}`,
           kind: 'quiz',
@@ -1062,8 +1205,11 @@ function ZulfiAcademyApp() {
       }
     }
 
-    for (const ann of cohortNotifMeta.announcements) {
+    for (const ann of cohortNotifMetaState.announcements) {
       const createdMs = Date.parse(ann.createdAt);
+      if (notifStartCutoffMs > 0 && (!Number.isFinite(createdMs) || createdMs < notifStartCutoffMs)) {
+        continue;
+      }
       items.push({
         id: `ann_${ann.id}`,
         kind: 'announcement',
@@ -1074,8 +1220,15 @@ function ZulfiAcademyApp() {
       });
     }
 
-    return items.sort((a, b) => b.timestampMs - a.timestampMs).slice(0, 30);
-  }, [canViewPortal, cohortNotifMeta.announcements, lectures, notifNowMs, quizzes]);
+    return items.sort((a, b) => b.timestampMs - a.timestampMs).slice(0, 50);
+  }, [
+    canViewPortal,
+    cohortNotifMetaState.announcements,
+    lectures,
+    notifNowMs,
+    notifStartCutoffMs,
+    quizzes,
+  ]);
 
   useEffect(() => {
     if (!canViewPortal || !user?.uid || appNotifications.length === 0) return;
@@ -1088,7 +1241,7 @@ function ZulfiAcademyApp() {
       notifiedSet = new Set();
     }
 
-    const freshCutoffMs = notifNowMs - 48 * 60 * 60 * 1000;
+    const freshCutoffMs = Math.max(notifNowMs - 48 * 60 * 60 * 1000, notifStartCutoffMs);
     const newlyDue = appNotifications.filter(
       (item) => item.timestampMs >= freshCutoffMs && !notifiedSet.has(item.id)
     );
@@ -1120,7 +1273,7 @@ function ZulfiAcademyApp() {
     } catch {
       // Ignore storage quota errors
     }
-  }, [appNotifications, canViewPortal, notifNowMs, user?.uid]);
+  }, [appNotifications, canViewPortal, notifNowMs, notifStartCutoffMs, user?.uid]);
 
   useEffect(() => {
     if (!canViewPortal || !user?.uid || !activePushCohortId) return;
@@ -1191,7 +1344,6 @@ function ZulfiAcademyApp() {
         activeSection={navState.activeSection}
         notifications={appNotifications}
         seenNotificationIds={seenNotificationIds}
-        cohortNotifConfig={cohortNotifMeta.config}
         onSelectNotification={(item) => {
           markNotificationsSeen([item.id]);
           const parsed = parseNavHashTarget(item.url);
@@ -1337,7 +1489,6 @@ function ZulfiAcademyApp() {
               student={effectiveStudentViewProfile}
               cohort={activeCohort || selectedSupervisorCohort}
               levelSchedules={cohortLevelSchedules}
-              cohortNotifConfig={cohortNotifMeta.config}
               lectures={lectures}
               quizzes={quizzes}
               submissions={submissions}
