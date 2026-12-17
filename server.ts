@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import express, { type Request, type Response } from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { Readable } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'stream/web';
@@ -1024,10 +1025,37 @@ async function startServer() {
     }
   });
 
+  const httpServer = http.createServer(app);
+
   if (!IS_PROD) {
+    const disableHmr = process.env.DISABLE_HMR === 'true' || Boolean(process.env.K_SERVICE);
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: disableHmr ? false : { server: httpServer },
+        ...(disableHmr ? { ws: false, watch: null } : {}),
+      },
+      plugins: disableHmr
+        ? [
+            {
+              name: 'zulfi-disable-hmr-websocket',
+              enforce: 'post',
+              transform(code: string, id: string) {
+                if (id.replace(/\\/g, '/').endsWith('/vite/dist/client/client.mjs')) {
+                  return {
+                    code: code.replace(
+                      'transport.connect(createHMRHandler(handleMessage));',
+                      'void 0;'
+                    ),
+                    map: null,
+                  };
+                }
+                return undefined;
+              },
+            },
+          ]
+        : [],
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1057,7 +1085,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Zulfi Academy server listening on port ${PORT}`);
   });
 }
