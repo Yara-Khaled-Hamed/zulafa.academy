@@ -23,5 +23,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["dist", "firestore.rules.test.ts"]
+  "exclude": ["dist", "firestore.rules.test.ts", "functions"]
 }

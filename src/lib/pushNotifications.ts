@@ -898,6 +898,20 @@ export async function dispatchFreeBroadcast(payload: {
   return aggregated;
 }
 
+export async function isNotificationLoggedOnServer(refKey: string): Promise<boolean> {
+  if (!refKey) return false;
+  try {
+    const snap = await getDoc(doc(db, 'notificationLogs', refKey));
+    if (snap.exists()) {
+      writeDispatchedRef(refKey);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function dispatchLectureNotificationIfDue(
   lec: Lecture
 ): Promise<{ dispatched: boolean; sentCount: number }> {
@@ -909,7 +923,7 @@ export async function dispatchLectureNotificationIfDue(
 
   const refKey = `lecture_${lec.id}`;
   const dispatchedMap = readDispatchedRefs();
-  if (dispatchedMap[refKey]) {
+  if (dispatchedMap[refKey] || (await isNotificationLoggedOnServer(refKey))) {
     return { dispatched: false, sentCount: 0 };
   }
 
@@ -951,7 +965,7 @@ export async function dispatchQuizNotificationIfDue(
 
   const refKey = `quiz_${qz.id}`;
   const dispatchedMap = readDispatchedRefs();
-  if (dispatchedMap[refKey]) {
+  if (dispatchedMap[refKey] || (await isNotificationLoggedOnServer(refKey))) {
     return { dispatched: false, sentCount: 0 };
   }
 
@@ -985,14 +999,14 @@ export async function dispatchDueBatchInBackground(
   const nowMs = Date.now();
   const dispatchedMap = readDispatchedRefs();
 
-  const dueLectures = lectures.filter((lec) => {
+  const candidateLectures = lectures.filter((lec) => {
     if (!lec.isPublished) return false;
     if (dispatchedMap[`lecture_${lec.id}`]) return false;
     const relMs = Date.parse(lec.releaseAt);
     return Number.isFinite(relMs) && relMs <= nowMs && relMs >= nowMs - lectureLookbackMs;
   });
 
-  const dueQuizzes = quizzes.filter((qz) => {
+  const candidateQuizzes = quizzes.filter((qz) => {
     if (!qz.isPublished) return false;
     if (dispatchedMap[`quiz_${qz.id}`]) return false;
     const openMs = Date.parse(qz.openAt);
@@ -1003,6 +1017,16 @@ export async function dispatchDueBatchInBackground(
       (!Number.isFinite(closeMs) || closeMs > nowMs)
     );
   });
+
+  if (candidateLectures.length === 0 && candidateQuizzes.length === 0) return 0;
+
+  const [lectureLoggedFlags, quizLoggedFlags] = await Promise.all([
+    Promise.all(candidateLectures.map((l) => isNotificationLoggedOnServer(`lecture_${l.id}`))),
+    Promise.all(candidateQuizzes.map((q) => isNotificationLoggedOnServer(`quiz_${q.id}`))),
+  ]);
+
+  const dueLectures = candidateLectures.filter((_, idx) => !lectureLoggedFlags[idx]);
+  const dueQuizzes = candidateQuizzes.filter((_, idx) => !quizLoggedFlags[idx]);
 
   if (dueLectures.length === 0 && dueQuizzes.length === 0) return 0;
 

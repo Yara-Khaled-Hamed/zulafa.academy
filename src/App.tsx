@@ -3,6 +3,7 @@ import { Bell, X } from 'lucide-react';
 import { deleteUser, onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth } from './lib/firebase';
 import {
+  dispatchDueBatchInBackground,
   EXISTING_STUDENTS_NOTIF_CUTOFF_MS,
   showLocalBrowserNotification,
   subscribeForegroundPushMessages,
@@ -1131,6 +1132,24 @@ function ZulfiAcademyApp() {
       cohortId: activePushCohortId,
     });
   }, [activePushCohortId, canViewPortal, user?.uid]);
+
+  useEffect(() => {
+    if (!isAdmin || !adminUnlocked || navState.activeSection === 'admin') return;
+    if (lectures.length === 0 && quizzes.length === 0) return;
+
+    const runAutoDispatch = () => {
+      if (!navigator.onLine) return;
+      void dispatchDueBatchInBackground(lectures, quizzes, 12 * 60 * 60 * 1000).catch(() => {});
+    };
+
+    runAutoDispatch();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        runAutoDispatch();
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [adminUnlocked, isAdmin, lectures, navState.activeSection, quizzes]);
 
   useEffect(() => {
     if (!user?.uid) {

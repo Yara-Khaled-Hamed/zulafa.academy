@@ -25,6 +25,7 @@ import {
   fetchAdminVapidKeyPair,
   fetchServerVapidPublicKeyDetailed,
   getMyDevicePushStatus,
+  isNotificationLoggedOnServer,
   readDispatchedRefs,
   sendSelfTestWebPushNotification,
   writeDispatchedRef,
@@ -279,7 +280,7 @@ export function AdminNotificationsTab({
 
       for (const lec of dueLectures) {
         const refKey = `lecture_${lec.id}`;
-        if (dispatchedMap[refKey]) {
+        if (dispatchedMap[refKey] || (await isNotificationLoggedOnServer(refKey))) {
           skippedAlreadySent += 1;
           continue;
         }
@@ -309,7 +310,7 @@ export function AdminNotificationsTab({
 
       for (const qz of dueQuizzes) {
         const refKey = `quiz_${qz.id}`;
-        if (dispatchedMap[refKey]) {
+        if (dispatchedMap[refKey] || (await isNotificationLoggedOnServer(refKey))) {
           skippedAlreadySent += 1;
           continue;
         }

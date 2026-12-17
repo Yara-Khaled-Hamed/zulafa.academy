@@ -55,7 +55,7 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown) {
 }
 
 export default async function handler(req: VercelLikeReq, res: ServerResponse) {
-  if (req.method !== 'POST') {
+  if (req.method !== 'POST' && req.method !== 'GET') {
     sendJson(res, 405, { error: 'Method Not Allowed' });
     return;
   }
@@ -64,6 +64,16 @@ export default async function handler(req: VercelLikeReq, res: ServerResponse) {
     const authCheck = await authorizeDispatchRequest(req.headers.authorization);
     if (authCheck.ok === false) {
       sendJson(res, authCheck.status, { error: authCheck.error });
+      return;
+    }
+
+    if (req.method === 'GET') {
+      if (authCheck.mode !== 'cron') {
+        sendJson(res, 405, { error: 'GET is reserved for scheduled cron jobs.' });
+        return;
+      }
+      const summary = await dispatchDueNotifications();
+      sendJson(res, 200, { ok: true, mode: 'auto', ...summary });
       return;
     }
 
