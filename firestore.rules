@@ -486,7 +486,10 @@ service cloud.firestore {
     match /pushSubscriptions/{subscriptionId} {
       allow get: if isValidId(subscriptionId) && (
         isAdmin()
-        || (isVerified() && existing().uid == request.auth.uid)
+        || (isVerified() && (
+          (resource == null && subscriptionId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$'))
+          || (resource != null && existing().uid == request.auth.uid)
+        ))
       );
       allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(subscriptionId)

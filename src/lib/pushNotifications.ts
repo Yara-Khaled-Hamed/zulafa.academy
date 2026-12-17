@@ -456,13 +456,26 @@ export async function enableStudentPushNotifications(input: {
               }
               backgroundPushSaved = true;
             } catch (err) {
+              const fbCode =
+                typeof (err as { code?: unknown })?.code === 'string'
+                  ? String((err as { code?: string }).code)
+                  : '';
+              const rawMsg = err instanceof Error ? err.message : String(err);
               try {
                 handleFirestoreError(err, OperationType.WRITE, `pushSubscriptions/${subDocId}`);
-              } catch (wrappedErr) {
-                errorReason =
-                  wrappedErr instanceof Error
-                    ? 'تعذر حفظ اشتراك الجهاز في قاعدة البيانات.'
-                    : 'تعذر حفظ اشتراك الجهاز.';
+              } catch {
+                const lower = `${fbCode} ${rawMsg}`.toLowerCase();
+                if (lower.includes('unavailable') || lower.includes('offline')) {
+                  errorReason =
+                    'تعذر الاتصال بقاعدة البيانات لحفظ اشتراك الجهاز. تحقق من اتصال الإنترنت ثم أعد المحاولة.';
+                } else if (lower.includes('permission')) {
+                  errorReason =
+                    'تعذر حفظ اشتراك الجهاز في قاعدة البيانات لعدم توفر صلاحية الكتابة على هذه الدفعة.';
+                } else {
+                  errorReason = fbCode
+                    ? `تعذر حفظ اشتراك الجهاز في قاعدة البيانات (${fbCode}).`
+                    : 'تعذر حفظ اشتراك الجهاز في قاعدة البيانات.';
+                }
               }
             }
           }
