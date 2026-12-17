@@ -579,6 +579,13 @@ async function startServer() {
           return;
         }
 
+        const bodyTyped = body as { delayMs?: unknown };
+        const delayMsRaw = typeof bodyTyped.delayMs === 'number' ? bodyTyped.delayMs : 0;
+        const delayMs = Math.min(6000, Math.max(0, Math.floor(delayMsRaw)));
+        if (delayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+
         const result = await dispatchFreeMultiChannelNotification({
           title,
           body: messageBody,

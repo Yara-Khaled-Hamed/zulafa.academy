@@ -112,6 +112,12 @@ export default async function handler(req: VercelLikeReq, res: ServerResponse) {
         return;
       }
 
+      const delayMsRaw = typeof body.delayMs === 'number' ? body.delayMs : 0;
+      const delayMs = Math.min(6000, Math.max(0, Math.floor(delayMsRaw)));
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+
       const result = await dispatchFreeMultiChannelNotification({
         title,
         body: messageBody,

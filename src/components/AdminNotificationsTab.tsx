@@ -26,6 +26,7 @@ import {
   fetchServerVapidPublicKeyDetailed,
   getMyDevicePushStatus,
   readDispatchedRefs,
+  sendSelfTestWebPushNotification,
   writeDispatchedRef,
   type BroadcastProgress,
 } from '../lib/pushNotifications';
@@ -79,6 +80,7 @@ export function AdminNotificationsTab({
     ReturnType<typeof getMyDevicePushStatus>
   > | null>(null);
   const [activatingMyDevice, setActivatingMyDevice] = useState(false);
+  const [testingMyDevice, setTestingMyDevice] = useState(false);
 
   const refreshChannelData = useCallback(async () => {
     try {
@@ -185,6 +187,37 @@ export function AdminNotificationsTab({
       });
     } finally {
       setActivatingMyDevice(false);
+    }
+  };
+
+  const handleTestMyDevice = async () => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    setTestingMyDevice(true);
+    onFeedback({
+      type: 'ok',
+      text: 'تم إرسال طلب الإشعار للخادم — أغلقي التطبيق أو اقفلي الشاشة فوراً، وسيصل الإشعار خلال ٤ ثوانٍ.',
+    });
+    try {
+      const res = await sendSelfTestWebPushNotification(uid);
+      if (res.sent > 0) {
+        onFeedback({
+          type: 'ok',
+          text: 'تم إرسال الإشعار التجريبي عبر خادم Web Push إلى هذا الجهاز بنجاح.',
+        });
+      } else {
+        onFeedback({
+          type: 'err',
+          text: res.error || 'تعذر وصول الإشعار التجريبي لهذا الجهاز. أعد ربط الجهاز ثم جرّب مجدداً.',
+        });
+      }
+    } catch (err) {
+      onFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر إرسال الإشعار التجريبي.',
+      });
+    } finally {
+      setTestingMyDevice(false);
     }
   };
 
@@ -494,21 +527,34 @@ export function AdminNotificationsTab({
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={activatingMyDevice || cohorts.length === 0}
-            onClick={() => void handleActivateMyDevice()}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold shrink-0 cursor-pointer bg-[#0F5A45] text-white hover:bg-[#0B4635] disabled:opacity-60"
-          >
-            <Bell className="w-3.5 h-3.5" />
-            <span>
-              {activatingMyDevice
-                ? 'جارٍ التسجيل...'
-                : myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb
-                ? 'إعادة ربط هذا الجهاز'
-                : 'تفعيل هذا الجهاز الآن'}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb && (
+              <button
+                type="button"
+                disabled={testingMyDevice || activatingMyDevice}
+                onClick={() => void handleTestMyDevice()}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer border border-[#0F5A45] text-[#0F5A45] bg-white hover:bg-[#F5EFE0] disabled:opacity-60"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{testingMyDevice ? 'يُرسل خلال ثوانٍ...' : 'تجربة إشعار خارج التطبيق'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={activatingMyDevice || cohorts.length === 0}
+              onClick={() => void handleActivateMyDevice()}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer bg-[#0F5A45] text-white hover:bg-[#0B4635] disabled:opacity-60"
+            >
+              <Bell className="w-3.5 h-3.5" />
+              <span>
+                {activatingMyDevice
+                  ? 'جارٍ التسجيل...'
+                  : myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb
+                  ? 'إعادة ربط هذا الجهاز'
+                  : 'تفعيل هذا الجهاز الآن'}
+              </span>
+            </button>
+          </div>
         </div>
       )}
 

@@ -38,6 +38,7 @@ interface LocalPushSyncState {
   syncedAt: number;
   webPushActive?: boolean;
   vapidPublicKey?: string;
+  explicitlyDisabled?: boolean;
 }
 
 function getPushSyncKey(uid: string): string {
@@ -56,6 +57,7 @@ export function readLocalPushSyncState(uid: string): LocalPushSyncState | null {
         syncedAt: typeof parsed.syncedAt === 'number' ? parsed.syncedAt : 0,
         webPushActive: Boolean(parsed.webPushActive),
         vapidPublicKey: typeof parsed.vapidPublicKey === 'string' ? parsed.vapidPublicKey : '',
+        explicitlyDisabled: Boolean(parsed.explicitlyDisabled),
       };
     }
     return null;
@@ -143,6 +145,42 @@ export function getPushSupportInfo(): PushSupportInfo {
   };
 }
 
+async function waitForServiceWorkerActive(
+  reg: ServiceWorkerRegistration | undefined,
+  timeoutMs = 10000
+): Promise<ServiceWorkerRegistration | undefined> {
+  if (!reg) return undefined;
+  if (reg.active) return reg;
+  const worker = reg.installing || reg.waiting;
+  if (!worker) {
+    const readyReg = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), timeoutMs)),
+    ]);
+    return readyReg?.active ? readyReg : undefined;
+  }
+
+  return new Promise<ServiceWorkerRegistration | undefined>((resolve) => {
+    let settled = false;
+    const done = (result: ServiceWorkerRegistration | undefined) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      worker.removeEventListener('statechange', onState);
+      resolve(result);
+    };
+    const onState = () => {
+      if (worker.state === 'activated' || reg.active) {
+        done(reg);
+      } else if (worker.state === 'redundant') {
+        done(undefined);
+      }
+    };
+    const timer = window.setTimeout(() => done(reg.active ? reg : undefined), timeoutMs);
+    worker.addEventListener('statechange', onState);
+  });
+}
+
 async function getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | undefined> {
   if (!('serviceWorker' in navigator)) return undefined;
   try {
@@ -157,21 +195,13 @@ async function getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegist
         .register('/push-sw.js', { scope: '/' })
         .catch(() => undefined);
     }
-    if (reg?.active) return reg;
+    const activeReg = await waitForServiceWorkerActive(reg, 10000);
+    if (activeReg?.active) return activeReg;
 
-    const readyPromise = navigator.serviceWorker.ready;
-    const timeoutPromise = new Promise<undefined>((resolve) =>
-      window.setTimeout(() => resolve(undefined), 5500)
-    );
-    const readyReg = await Promise.race([readyPromise, timeoutPromise]);
-    if (readyReg) return readyReg;
-    if (reg) return reg;
-
-    // Last-resort direct push service worker registration (e.g. dev mode when /sw.js isn't bundled)
     const fallback = await navigator.serviceWorker
       .register('/push-sw.js', { scope: '/' })
       .catch(() => undefined);
-    return fallback;
+    return await waitForServiceWorkerActive(fallback, 6000);
   } catch {
     return undefined;
   }
@@ -592,6 +622,7 @@ export async function disableStudentPushNotifications(uid: string): Promise<void
     cohortId: cached?.cohortId || '',
     syncedAt: Date.now(),
     webPushActive: false,
+    explicitlyDisabled: true,
   });
 }
 
@@ -606,10 +637,17 @@ export async function syncPushSubscriptionIfGranted(input: {
   const cached = readLocalPushSyncState(input.uid);
   if (
     cached &&
-    cached.enabled === false &&
-    cached.webPushActive === false &&
-    cached.cohortId &&
+    cached.explicitlyDisabled === true &&
     Date.now() - cached.syncedAt < PUSH_SYNC_TTL_MS
+  ) {
+    return;
+  }
+
+  if (
+    cached &&
+    cached.enabled === false &&
+    !cached.explicitlyDisabled &&
+    Date.now() - cached.syncedAt < 30_000
   ) {
     return;
   }
@@ -621,8 +659,13 @@ export async function syncPushSubscriptionIfGranted(input: {
     cached.webPushActive === true &&
     cached.vapidPublicKey
   ) {
-    const serverKey = await fetchServerVapidPublicKey();
+    const [serverKey, swReg] = await Promise.all([
+      fetchServerVapidPublicKey(),
+      getActiveServiceWorkerRegistration(),
+    ]);
+    const activeBrowserSub = await swReg?.pushManager?.getSubscription().catch(() => null);
     if (
+      activeBrowserSub &&
       serverKey?.publicKey &&
       serverKey.publicKey === cached.vapidPublicKey &&
       Date.now() - cached.syncedAt < PUSH_SYNC_TTL_MS
@@ -705,6 +748,7 @@ async function postBroadcastChunk(bodyPayload: Record<string, unknown>, forceTok
   const idToken = await currentUser.getIdToken(forceTokenRefresh);
   const resp = await fetch('/api/notifications/dispatch', {
     method: 'POST',
+    keepalive: true,
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
@@ -733,6 +777,7 @@ export async function dispatchFreeBroadcast(payload: {
   webPushTargets: Array<{ docId: string; token: string }>;
   ntfyTopics?: string[];
   telegramTargets?: Array<{ chatId: string; botToken?: string }>;
+  delayMs?: number;
   onProgress?: (progress: BroadcastProgress) => void;
 }): Promise<FreeBroadcastResponse> {
   const currentUser = auth.currentUser;
@@ -790,6 +835,9 @@ export async function dispatchFreeBroadcast(payload: {
           url: payload.url || '/#/',
           appOrigin,
           tag: payload.tag,
+          ...(typeof payload.delayMs === 'number' && payload.delayMs > 0
+            ? { delayMs: payload.delayMs }
+            : {}),
           webPushTargets: chunk,
           ntfyTopics: isFirstChunk ? payload.ntfyTopics || [] : [],
           telegramTargets: isFirstChunk ? payload.telegramTargets || [] : [],
@@ -1044,5 +1092,40 @@ export async function fetchAdminVapidKeyPair(): Promise<{
     publicKey: String(data.publicKey || ''),
     privateKey: String(data.privateKey || ''),
     persistent: Boolean(data.persistent),
+  };
+}
+
+export async function sendSelfTestWebPushNotification(uid: string): Promise<{
+  sent: number;
+  failed: number;
+  error?: string;
+}> {
+  const subDocId = getSubscriptionDocId(uid);
+  const snap = await getDoc(doc(db, 'pushSubscriptions', subDocId));
+  if (!snap.exists()) {
+    throw new Error('لم يتم العثور على اشتراك هذا الجهاز في قاعدة البيانات. اضغط تفعيل الجهاز أولاً.');
+  }
+  const data = snap.data() as { token?: string; enabled?: boolean };
+  if (!data.enabled || !data.token) {
+    throw new Error('اشتراك هذا الجهاز غير مفعّل. اضغط تفعيل الجهاز أولاً.');
+  }
+
+  const res = await dispatchFreeBroadcast({
+    title: 'أكاديمية زلفى — تجربة إشعار خارج التطبيق',
+    body: 'الحمد لله! إشعارات الجوال في الخلفية تعمل بنجاح حتى عند إغلاق التطبيق.',
+    url: '/#/',
+    tag: `zulfi-self-test-${Date.now()}`,
+    delayMs: 4000,
+    webPushTargets: [{ docId: subDocId, token: data.token }],
+  });
+
+  if (res.staleDocIds.length > 0) {
+    await disableStalePushSubscriptions(res.staleDocIds);
+  }
+
+  return {
+    sent: res.webPushSent,
+    failed: res.webPushFailed,
+    error: res.webPushErrors[0],
   };
 }

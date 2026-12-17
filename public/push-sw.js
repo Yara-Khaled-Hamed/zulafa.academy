@@ -11,16 +11,16 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('push', (event) => {
-  if (!event.data) return;
-
   let payload = {};
-  try {
-    payload = event.data.json() || {};
-  } catch {
+  if (event.data) {
     try {
-      payload = { body: event.data.text() };
+      payload = event.data.json() || {};
     } catch {
-      payload = {};
+      try {
+        payload = { body: event.data.text() };
+      } catch {
+        payload = {};
+      }
     }
   }
 
