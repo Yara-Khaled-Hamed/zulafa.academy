@@ -19,6 +19,7 @@ export interface PushSupportInfo {
 }
 
 export interface ForegroundPushPayload {
+  id?: string;
   title: string;
   body: string;
   url: string;
@@ -449,6 +450,7 @@ export interface FreeBroadcastResponse {
   webPushSent: number;
   webPushFailed: number;
   webPushTotal: number;
+  webPushErrors: string[];
   staleDocIds: string[];
   ntfySent: number;
   ntfyFailed: number;
@@ -456,6 +458,46 @@ export interface FreeBroadcastResponse {
   telegramSent: number;
   telegramFailed: number;
   telegramErrors: string[];
+  failedBatches?: number;
+}
+
+export interface BroadcastProgress {
+  batchIndex: number;
+  totalBatches: number;
+  processedDevices: number;
+  totalDevices: number;
+  sentSoFar: number;
+  failedSoFar: number;
+}
+
+const WEB_PUSH_BATCH_SIZE = 120;
+
+async function postBroadcastChunk(bodyPayload: Record<string, unknown>, forceTokenRefresh = false) {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('يجب تسجيل الدخول كمشرف أولاً.');
+  }
+  const idToken = await currentUser.getIdToken(forceTokenRefresh);
+  const resp = await fetch('/api/notifications/dispatch', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(bodyPayload),
+  });
+
+  const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!resp.ok) {
+    const errMsg =
+      typeof data.error === 'string' && data.error
+        ? data.error
+        : `تعذر إرسال الإشعارات حالياً (HTTP ${resp.status}).`;
+    const err = new Error(errMsg) as Error & { status?: number };
+    err.status = resp.status;
+    throw err;
+  }
+  return data as unknown as FreeBroadcastResponse;
 }
 
 export async function dispatchFreeBroadcast(payload: {
@@ -466,40 +508,117 @@ export async function dispatchFreeBroadcast(payload: {
   webPushTargets: Array<{ docId: string; token: string }>;
   ntfyTopics: string[];
   telegramTargets: Array<{ chatId: string; botToken?: string }>;
+  onProgress?: (progress: BroadcastProgress) => void;
 }): Promise<FreeBroadcastResponse> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
     throw new Error('يجب تسجيل الدخول كمشرف أولاً.');
   }
-  const idToken = await currentUser.getIdToken();
-  const resp = await fetch('/api/notifications/dispatch', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({
+
+  const allTargets = Array.isArray(payload.webPushTargets) ? payload.webPushTargets : [];
+  const chunks: Array<Array<{ docId: string; token: string }>> = [];
+  if (allTargets.length === 0) {
+    chunks.push([]);
+  } else {
+    for (let i = 0; i < allTargets.length; i += WEB_PUSH_BATCH_SIZE) {
+      chunks.push(allTargets.slice(i, i + WEB_PUSH_BATCH_SIZE));
+    }
+  }
+
+  const aggregated: FreeBroadcastResponse = {
+    ok: true,
+    mode: 'broadcast',
+    webPushSent: 0,
+    webPushFailed: 0,
+    webPushTotal: allTargets.length,
+    webPushErrors: [],
+    staleDocIds: [],
+    ntfySent: 0,
+    ntfyFailed: 0,
+    ntfyErrors: [],
+    telegramSent: 0,
+    telegramFailed: 0,
+    telegramErrors: [],
+    failedBatches: 0,
+  };
+
+  const webPushErrSet = new Set<string>();
+  const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  let processedDevices = 0;
+
+  for (let idx = 0; idx < chunks.length; idx += 1) {
+    const chunk = chunks[idx];
+    const isFirstChunk = idx === 0;
+    const bodyPayload = {
       action: 'broadcast',
       title: payload.title,
       body: payload.body,
       url: payload.url || '/#/',
-      appOrigin: typeof window !== 'undefined' ? window.location.origin : '',
+      appOrigin,
       tag: payload.tag,
-      webPushTargets: payload.webPushTargets,
-      ntfyTopics: payload.ntfyTopics,
-      telegramTargets: payload.telegramTargets,
-    }),
-  });
+      webPushTargets: chunk,
+      ntfyTopics: isFirstChunk ? payload.ntfyTopics : [],
+      telegramTargets: isFirstChunk ? payload.telegramTargets : [],
+    };
 
-  const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!resp.ok) {
-    throw new Error(
-      typeof data.error === 'string' && data.error
-        ? data.error
-        : `تعذر إرسال الإشعارات حالياً (HTTP ${resp.status}).`
-    );
+    let chunkResult: FreeBroadcastResponse | null = null;
+    let lastError: unknown = null;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        chunkResult = await postBroadcastChunk(bodyPayload, attempt > 0);
+        break;
+      } catch (err) {
+        lastError = err;
+        const status = (err as { status?: number })?.status;
+        if (status === 400 || status === 403) break;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+
+    if (chunkResult) {
+      aggregated.webPushSent += chunkResult.webPushSent || 0;
+      aggregated.webPushFailed += chunkResult.webPushFailed || 0;
+      if (Array.isArray(chunkResult.staleDocIds)) {
+        aggregated.staleDocIds.push(...chunkResult.staleDocIds);
+      }
+      if (Array.isArray(chunkResult.webPushErrors)) {
+        for (const msg of chunkResult.webPushErrors) {
+          if (webPushErrSet.size < 5) webPushErrSet.add(msg);
+        }
+      }
+      if (isFirstChunk) {
+        aggregated.ntfySent += chunkResult.ntfySent || 0;
+        aggregated.ntfyFailed += chunkResult.ntfyFailed || 0;
+        aggregated.ntfyErrors.push(...(chunkResult.ntfyErrors || []));
+        aggregated.telegramSent += chunkResult.telegramSent || 0;
+        aggregated.telegramFailed += chunkResult.telegramFailed || 0;
+        aggregated.telegramErrors.push(...(chunkResult.telegramErrors || []));
+      }
+    } else {
+      if (chunks.length === 1 && lastError instanceof Error) {
+        throw lastError;
+      }
+      aggregated.failedBatches = (aggregated.failedBatches || 0) + 1;
+      aggregated.webPushFailed += chunk.length;
+      if (lastError instanceof Error && webPushErrSet.size < 5) {
+        webPushErrSet.add(lastError.message);
+      }
+    }
+
+    processedDevices += chunk.length;
+    payload.onProgress?.({
+      batchIndex: idx + 1,
+      totalBatches: chunks.length,
+      processedDevices,
+      totalDevices: allTargets.length,
+      sentSoFar: aggregated.webPushSent,
+      failedSoFar: aggregated.webPushFailed,
+    });
   }
-  return data as unknown as FreeBroadcastResponse;
+
+  aggregated.webPushErrors = Array.from(webPushErrSet);
+  return aggregated;
 }
 
 export async function fetchAdminVapidKeyPair(): Promise<{

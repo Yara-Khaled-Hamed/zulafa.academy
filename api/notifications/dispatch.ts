@@ -11,28 +11,40 @@ import {
 
 type VercelLikeReq = IncomingMessage & { body?: unknown };
 
-async function readJsonBody(req: VercelLikeReq): Promise<Record<string, unknown>> {
+const MAX_DISPATCH_BODY_BYTES = 4 * 1024 * 1024;
+
+async function readJsonBody(
+  req: VercelLikeReq
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; status: number; error: string }> {
   if (req.body && typeof req.body === 'object') {
-    return req.body as Record<string, unknown>;
+    return { ok: true, data: req.body as Record<string, unknown> };
   }
   if (typeof req.body === 'string') {
+    if (Buffer.byteLength(req.body, 'utf8') > MAX_DISPATCH_BODY_BYTES) {
+      return { ok: false, status: 413, error: 'حجم دفعة الإشعارات كبير جداً.' };
+    }
     try {
-      return JSON.parse(req.body) as Record<string, unknown>;
+      return { ok: true, data: JSON.parse(req.body) as Record<string, unknown> };
     } catch {
-      return {};
+      return { ok: false, status: 400, error: 'تنسيق بيانات الطلب غير صالح.' };
     }
   }
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer));
-    if (chunks.reduce((acc, b) => acc + b.length, 0) > 512 * 1024) break;
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer);
+    totalBytes += buf.length;
+    if (totalBytes > MAX_DISPATCH_BODY_BYTES) {
+      return { ok: false, status: 413, error: 'حجم دفعة الإشعارات كبير جداً.' };
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
-  if (!raw) return {};
+  if (!raw) return { ok: true, data: {} };
   try {
-    return JSON.parse(raw) as Record<string, unknown>;
+    return { ok: true, data: JSON.parse(raw) as Record<string, unknown> };
   } catch {
-    return {};
+    return { ok: false, status: 400, error: 'تعذر قراءة بيانات طلب الإرسال.' };
   }
 }
 
@@ -48,21 +60,27 @@ export default async function handler(req: VercelLikeReq, res: ServerResponse) {
     return;
   }
 
-  const authCheck = await authorizeDispatchRequest(req.headers.authorization);
-  if (authCheck.ok === false) {
-    sendJson(res, authCheck.status, { error: authCheck.error });
-    return;
-  }
-
-  const body = await readJsonBody(req);
-  const action =
-    body.action === 'broadcast'
-      ? 'broadcast'
-      : body.action === 'get-vapid-pair'
-      ? 'get-vapid-pair'
-      : 'auto';
-
   try {
+    const authCheck = await authorizeDispatchRequest(req.headers.authorization);
+    if (authCheck.ok === false) {
+      sendJson(res, authCheck.status, { error: authCheck.error });
+      return;
+    }
+
+    const parsedBody = await readJsonBody(req);
+    if (parsedBody.ok === false) {
+      sendJson(res, parsedBody.status, { error: parsedBody.error });
+      return;
+    }
+
+    const body = parsedBody.data;
+    const action =
+      body.action === 'broadcast'
+        ? 'broadcast'
+        : body.action === 'get-vapid-pair'
+        ? 'get-vapid-pair'
+        : 'auto';
+
     if (action === 'get-vapid-pair') {
       if (authCheck.mode !== 'admin') {
         sendJson(res, 403, { error: 'هذه الصلاحية للمشرفين فقط.' });
@@ -116,6 +134,7 @@ export default async function handler(req: VercelLikeReq, res: ServerResponse) {
     const summary = await dispatchDueNotifications();
     sendJson(res, 200, { ok: true, mode: 'auto', ...summary });
   } catch (err: unknown) {
+    console.error('[api/notifications/dispatch]', err);
     const classified = classifyNotificationError(err);
     sendJson(res, classified.status, { error: classified.error });
   }

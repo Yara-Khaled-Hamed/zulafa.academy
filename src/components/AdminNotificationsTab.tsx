@@ -10,6 +10,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  countPushSubscriptionsForCohort,
   disableStalePushSubscriptions,
   getAllCachedCohortNotificationMetas,
   listAllLectures,
@@ -21,6 +22,7 @@ import {
   dispatchFreeBroadcast,
   fetchAdminVapidKeyPair,
   fetchServerVapidPublicKey,
+  type BroadcastProgress,
 } from '../lib/pushNotifications';
 import type { Cohort, CohortNotificationConfig, Lecture, Quiz } from '../types/academy';
 
@@ -124,6 +126,10 @@ export function AdminNotificationsTab({
     persistent: boolean;
   } | null>(null);
   const [vapidLoading, setVapidLoading] = useState(false);
+  const [dispatchProgress, setDispatchProgress] = useState<{
+    source: 'auto' | 'manual';
+    progress: BroadcastProgress;
+  } | null>(null);
 
   useEffect(() => {
     if (!configCohortId && cohorts.length > 0) {
@@ -133,9 +139,9 @@ export function AdminNotificationsTab({
 
   const refreshChannelData = useCallback(async () => {
     try {
-      const [, subs, keyInfo] = await Promise.all([
+      const [, activeCount, keyInfo] = await Promise.all([
         listAllLectures().catch(() => [] as Lecture[]),
-        listPushSubscriptionsForCohort('all').catch(() => []),
+        countPushSubscriptionsForCohort('all'),
         fetchServerVapidPublicKey(),
       ]);
       const cached = getAllCachedCohortNotificationMetas();
@@ -144,7 +150,7 @@ export function AdminNotificationsTab({
         nextMap[cId] = meta.config || {};
       }
       setChannelConfigs(nextMap);
-      setSubCount(subs.length);
+      setSubCount(activeCount);
       if (keyInfo) {
         setServerKeyStatus({
           persistent: keyInfo.persistent,
@@ -322,12 +328,13 @@ export function AdminNotificationsTab({
             webPushTargets,
             ntfyTopics,
             telegramTargets,
+            onProgress: (progress) => setDispatchProgress({ source: 'auto', progress }),
           });
           webPushSent += res.webPushSent;
           ntfySent += res.ntfySent;
           telegramSent += res.telegramSent;
           staleAll.push(...res.staleDocIds);
-          errors.push(...res.ntfyErrors, ...res.telegramErrors);
+          errors.push(...res.ntfyErrors, ...res.telegramErrors, ...(res.webPushErrors || []));
         }
 
         writeDispatchedRef(refKey);
@@ -358,12 +365,13 @@ export function AdminNotificationsTab({
             webPushTargets,
             ntfyTopics,
             telegramTargets,
+            onProgress: (progress) => setDispatchProgress({ source: 'auto', progress }),
           });
           webPushSent += res.webPushSent;
           ntfySent += res.ntfySent;
           telegramSent += res.telegramSent;
           staleAll.push(...res.staleDocIds);
-          errors.push(...res.ntfyErrors, ...res.telegramErrors);
+          errors.push(...res.ntfyErrors, ...res.telegramErrors, ...(res.webPushErrors || []));
         }
 
         writeDispatchedRef(refKey);
@@ -387,7 +395,7 @@ export function AdminNotificationsTab({
       if (errors.length > 0) {
         onFeedback({
           type: 'err',
-          text: `تم إرسال ${dispatchedCount} محتوى، مع بعض الملاحظات: ${errors[0]}`,
+          text: `تمت معالجة ${dispatchedCount} محتوى (Web Push نجح: ${webPushSent})، مع ملاحظة: ${errors[0]}`,
         });
       } else {
         onFeedback({
@@ -404,6 +412,7 @@ export function AdminNotificationsTab({
         text: err instanceof Error ? err.message : 'تعذر فحص وإرسال الإشعارات المستحقة.',
       });
     } finally {
+      setDispatchProgress(null);
       setAutoBusy(false);
     }
   };
@@ -419,7 +428,9 @@ export function AdminNotificationsTab({
     onFeedback(null);
     try {
       const subs = await listPushSubscriptionsForCohort(targetCohortId);
-      setSubCount(subs.length);
+      if (targetCohortId === 'all') {
+        setSubCount(subs.length);
+      }
       const { targetCohorts, webPushTargets, ntfyTopics, telegramTargets } =
         buildChannelTargetsForCohort(targetCohortId, subs);
 
@@ -437,6 +448,7 @@ export function AdminNotificationsTab({
       );
 
       let webPushSent = 0;
+      let webPushFailed = 0;
       let ntfySent = 0;
       let telegramSent = 0;
       const channelErrors: string[] = [];
@@ -449,11 +461,13 @@ export function AdminNotificationsTab({
           webPushTargets,
           ntfyTopics,
           telegramTargets,
+          onProgress: (progress) => setDispatchProgress({ source: 'manual', progress }),
         });
         webPushSent = res.webPushSent;
+        webPushFailed = res.webPushFailed;
         ntfySent = res.ntfySent;
         telegramSent = res.telegramSent;
-        channelErrors.push(...res.ntfyErrors, ...res.telegramErrors);
+        channelErrors.push(...res.ntfyErrors, ...res.telegramErrors, ...(res.webPushErrors || []));
 
         if (res.staleDocIds.length > 0) {
           await disableStalePushSubscriptions(res.staleDocIds);
@@ -467,7 +481,7 @@ export function AdminNotificationsTab({
       if (channelErrors.length > 0) {
         onFeedback({
           type: 'err',
-          text: `تم نشر الإشعار داخل جرس المنصة، لكن تعذر الإرسال لإحدى القنوات: ${channelErrors[0]}`,
+          text: `تم نشر الإشعار داخل جرس المنصة (نجح Web Push: ${webPushSent}، تعذر: ${webPushFailed} · ntfy: ${ntfySent} · تيليجرام: ${telegramSent}). ملاحظة: ${channelErrors[0]}`,
         });
       } else {
         onFeedback({
@@ -481,6 +495,7 @@ export function AdminNotificationsTab({
         text: err instanceof Error ? err.message : 'تعذر إرسال الإشعار.',
       });
     } finally {
+      setDispatchProgress(null);
       setManualBusy(false);
     }
   };
@@ -526,13 +541,44 @@ export function AdminNotificationsTab({
 
             <button
               type="button"
-              disabled={autoBusy}
+              disabled={autoBusy || manualBusy}
               onClick={() => void handleTriggerDueDispatch()}
               className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-5 bg-[#0F5A45] text-white text-sm font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer"
             >
               <RefreshCw className={`w-4 h-4 ${autoBusy ? 'animate-spin' : ''}`} />
-              <span>{autoBusy ? 'جارٍ الفحص والإرسال...' : 'فحص وإرسال المستحق الآن'}</span>
+              <span>{autoBusy ? 'جارٍ الفحص والإرسال على دفعات...' : 'فحص وإرسال المستحق الآن'}</span>
             </button>
+
+            {dispatchProgress?.source === 'auto' && dispatchProgress.progress.totalDevices > 0 && (
+              <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3 space-y-1.5 text-xs tabular-nums">
+                <div className="flex items-center justify-between text-[#082E23] font-semibold">
+                  <span>
+                    دفعة {dispatchProgress.progress.batchIndex} من {dispatchProgress.progress.totalBatches}
+                  </span>
+                  <span>
+                    {dispatchProgress.progress.processedDevices} / {dispatchProgress.progress.totalDevices} جهاز
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-[#EFE8D5] overflow-hidden">
+                  <div
+                    className="h-full bg-[#0F5A45] transition-all"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          (dispatchProgress.progress.processedDevices /
+                            Math.max(1, dispatchProgress.progress.totalDevices)) *
+                            100
+                        )
+                      )}%`,
+                    }}
+                  />
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  نجح حتى الآن: {dispatchProgress.progress.sentSoFar} · تعذر: {dispatchProgress.progress.failedSoFar}
+                </p>
+              </div>
+            )}
 
             {autoResult && (
               <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3.5 text-xs text-slate-700 space-y-1 tabular-nums">
@@ -812,13 +858,45 @@ export function AdminNotificationsTab({
             />
           </div>
 
+          {dispatchProgress?.source === 'manual' && dispatchProgress.progress.totalDevices > 0 && (
+            <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3.5 space-y-1.5 text-xs tabular-nums">
+              <div className="flex items-center justify-between text-[#082E23] font-semibold">
+                <span>
+                  جارٍ الإرسال على دفعات ({dispatchProgress.progress.batchIndex} من{' '}
+                  {dispatchProgress.progress.totalBatches})
+                </span>
+                <span>
+                  {dispatchProgress.progress.processedDevices} / {dispatchProgress.progress.totalDevices} جهاز
+                </span>
+              </div>
+              <div className="h-2 rounded-full bg-[#EFE8D5] overflow-hidden">
+                <div
+                  className="h-full bg-[#0F5A45] transition-all"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round(
+                        (dispatchProgress.progress.processedDevices /
+                          Math.max(1, dispatchProgress.progress.totalDevices)) *
+                          100
+                      )
+                    )}%`,
+                  }}
+                />
+              </div>
+              <p className="text-[11px] text-slate-600">
+                نجح حتى الآن: {dispatchProgress.progress.sentSoFar} · تعذر: {dispatchProgress.progress.failedSoFar}
+              </p>
+            </div>
+          )}
+
           <button
             type="submit"
-            disabled={manualBusy}
+            disabled={manualBusy || autoBusy}
             className="inline-flex items-center justify-center gap-2 py-2.5 px-6 bg-[#0F5A45] text-white text-sm font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer"
           >
             <Send className="w-4 h-4" />
-            <span>{manualBusy ? 'جارٍ الإرسال...' : 'إرسال الإشعار الآن عبر القنوات المفعّلة'}</span>
+            <span>{manualBusy ? 'جارٍ الإرسال على دفعات...' : 'إرسال الإشعار الآن عبر القنوات المفعّلة'}</span>
           </button>
         </form>
       </div>

@@ -68,9 +68,8 @@ export function Navbar({
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [bellOpen]);
 
-  const unreadCount = notifications.reduce((acc, item) => {
-    return seenNotificationIds?.has(item.id) ? acc : acc + 1;
-  }, 0);
+  const unreadNotifications = notifications.filter((item) => !seenNotificationIds?.has(item.id));
+  const unreadCount = unreadNotifications.length;
 
   const ntfyUrl = cohortNotifConfig?.ntfyTopic?.trim()
     ? `https://ntfy.sh/${encodeURIComponent(cohortNotifConfig.ntfyTopic.trim())}`
@@ -178,13 +177,13 @@ export function Navbar({
                 type="button"
                 onClick={() => setBellOpen((prev) => !prev)}
                 className="relative inline-flex items-center justify-center w-9 h-9 border border-[#E8DFC8] bg-white text-[#082E23] rounded-lg hover:bg-[#F5EFE0] cursor-pointer"
-                aria-label="الإشعارات والتنبيهات"
-                title="الإشعارات والتنبيهات"
+                aria-label="الإشعارات غير المقروءة"
+                title="الإشعارات غير المقروءة"
               >
                 <Bell className={`w-4 h-4 ${unreadCount > 0 ? 'text-[#C89020]' : 'text-slate-600'}`} />
                 {unreadCount > 0 && (
                   <span className="absolute -top-1.5 -left-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#C89020] text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-xs">
-                    {unreadCount > 9 ? '9+' : unreadCount}
+                    {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}
               </button>
@@ -193,11 +192,11 @@ export function Navbar({
                 <div
                   className="fixed sm:absolute left-3 right-3 sm:left-0 sm:right-auto top-16 sm:top-full sm:mt-2 sm:w-96 bg-[#FFFDF8] border border-[#E8DFC8] rounded-xl shadow-lg z-50 overflow-hidden"
                   role="dialog"
-                  aria-label="قائمة الإشعارات"
+                  aria-label="قائمة الإشعارات غير المقروءة"
                 >
                   <div className="px-4 py-3 bg-[#F5EFE0] border-b border-[#E8DFC8] flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-[#082E23]">
-                      الإشعارات الحديثة ({notifications.length})
+                      الإشعارات غير المقروءة ({unreadCount})
                     </span>
                     {unreadCount > 0 && onMarkAllNotificationsRead && (
                       <button
@@ -212,56 +211,49 @@ export function Navbar({
                   </div>
 
                   <div className="max-h-80 overflow-y-auto divide-y divide-[#EFE8D5]">
-                    {notifications.length === 0 ? (
+                    {unreadNotifications.length === 0 ? (
                       <p className="px-4 py-8 text-center text-xs text-slate-500">
-                        لا توجد تنبيهات جديدة حالياً. ستظهر هنا المحاضرات والاختبارات فور موعدها.
+                        لا توجد إشعارات غير مقروءة حالياً.
                       </p>
                     ) : (
-                      notifications.slice(0, 15).map((item) => {
-                        const isUnread = !seenNotificationIds?.has(item.id);
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              setBellOpen(false);
-                              onSelectNotification?.(item);
-                            }}
-                            className={`w-full text-right px-4 py-3 flex items-start gap-2.5 transition-colors cursor-pointer ${
-                              isUnread ? 'bg-[#FBF7EC] hover:bg-[#F5EFE0]' : 'bg-white hover:bg-[#FBF9F4]'
-                            }`}
-                          >
-                            <span className="mt-0.5 shrink-0">
-                              {item.kind === 'quiz' ? (
-                                <ClipboardCheck className="w-4 h-4 text-[#C89020]" />
-                              ) : item.kind === 'announcement' ? (
-                                <Megaphone className="w-4 h-4 text-[#0F5A45]" />
-                              ) : (
-                                <BookOpen className="w-4 h-4 text-[#0F5A45]" />
-                              )}
-                            </span>
-                            <div className="min-w-0 flex-1 space-y-0.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <p className="text-xs font-bold text-[#082E23] truncate">
-                                  {item.title}
-                                </p>
-                                <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
-                                  {formatNotifTimeArabic(item.timestampMs)}
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-slate-600 line-clamp-2 leading-relaxed">
-                                {item.body}
-                              </p>
-                            </div>
-                            {isUnread && (
-                              <span
-                                className="w-2 h-2 rounded-full bg-[#C89020] shrink-0 mt-1.5"
-                                aria-label="غير مقروء"
-                              />
+                      unreadNotifications.slice(0, 25).map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            setBellOpen(false);
+                            onSelectNotification?.(item);
+                          }}
+                          className="w-full text-right px-4 py-3 flex items-start gap-2.5 bg-[#FBF7EC] hover:bg-[#F5EFE0] transition-colors cursor-pointer"
+                        >
+                          <span className="mt-0.5 shrink-0">
+                            {item.kind === 'quiz' ? (
+                              <ClipboardCheck className="w-4 h-4 text-[#C89020]" />
+                            ) : item.kind === 'announcement' ? (
+                              <Megaphone className="w-4 h-4 text-[#0F5A45]" />
+                            ) : (
+                              <BookOpen className="w-4 h-4 text-[#0F5A45]" />
                             )}
-                          </button>
-                        );
-                      })
+                          </span>
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-xs font-bold text-[#082E23] truncate">
+                                {item.title}
+                              </p>
+                              <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
+                                {formatNotifTimeArabic(item.timestampMs)}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 line-clamp-2 leading-relaxed">
+                              {item.body}
+                            </p>
+                          </div>
+                          <span
+                            className="w-2 h-2 rounded-full bg-[#C89020] shrink-0 mt-1.5"
+                            aria-label="غير مقروء"
+                          />
+                        </button>
+                      ))
                     )}
                   </div>
 

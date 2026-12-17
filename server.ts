@@ -386,7 +386,7 @@ function buildAcademySystemInstruction(ctx?: ChatContextInput): string {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '512kb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   app.post('/api/chat', async (req: Request, res: Response) => {
     const body = (req.body || {}) as {
@@ -517,31 +517,31 @@ async function startServer() {
   });
 
   app.post('/api/notifications/dispatch', async (req: Request, res: Response) => {
-    const authCheck = await authorizeDispatchRequest(req.headers.authorization);
-    if (authCheck.ok === false) {
-      res.status(authCheck.status).json({ error: authCheck.error });
-      return;
-    }
-
-    const body = (req.body || {}) as {
-      action?: unknown;
-      title?: unknown;
-      body?: unknown;
-      url?: unknown;
-      appOrigin?: unknown;
-      tag?: unknown;
-      webPushTargets?: unknown;
-      ntfyTopics?: unknown;
-      telegramTargets?: unknown;
-    };
-    const action =
-      body.action === 'broadcast'
-        ? 'broadcast'
-        : body.action === 'get-vapid-pair'
-        ? 'get-vapid-pair'
-        : 'auto';
-
     try {
+      const authCheck = await authorizeDispatchRequest(req.headers.authorization);
+      if (authCheck.ok === false) {
+        res.status(authCheck.status).json({ error: authCheck.error });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        action?: unknown;
+        title?: unknown;
+        body?: unknown;
+        url?: unknown;
+        appOrigin?: unknown;
+        tag?: unknown;
+        webPushTargets?: unknown;
+        ntfyTopics?: unknown;
+        telegramTargets?: unknown;
+      };
+      const action =
+        body.action === 'broadcast'
+          ? 'broadcast'
+          : body.action === 'get-vapid-pair'
+          ? 'get-vapid-pair'
+          : 'auto';
+
       if (action === 'get-vapid-pair') {
         if (authCheck.mode !== 'admin') {
           res.status(403).json({ error: 'هذه الصلاحية للمشرفين فقط.' });
@@ -594,6 +594,7 @@ async function startServer() {
       const summary = await dispatchDueNotifications();
       res.json({ ok: true, mode: 'auto', ...summary });
     } catch (err: unknown) {
+      console.error('[server /api/notifications/dispatch]', err);
       const classified = classifyNotificationError(err);
       res.status(classified.status).json({ error: classified.error });
     }

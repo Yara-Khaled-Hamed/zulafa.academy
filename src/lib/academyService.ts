@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   documentId,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
@@ -1326,24 +1327,52 @@ export async function saveCohortNotificationMeta(input: {
   }
 }
 
+export async function countPushSubscriptionsForCohort(cohortId = 'all'): Promise<number> {
+  const path = 'pushSubscriptions';
+  try {
+    const q =
+      cohortId === 'all'
+        ? query(collection(db, path), where('enabled', '==', true))
+        : query(collection(db, path), where('cohortId', '==', cohortId));
+    const snap = await withFirestoreRetry(() => getCountFromServer(q));
+    return snap.data().count;
+  } catch {
+    return 0;
+  }
+}
+
 export async function listPushSubscriptionsForCohort(
   cohortId: string
 ): Promise<PushSubscriptionRecord[]> {
   const path = 'pushSubscriptions';
   try {
-    const q =
-      cohortId === 'all'
-        ? query(collection(db, path), where('enabled', '==', true), limit(1000))
-        : query(
-            collection(db, path),
-            where('cohortId', '==', cohortId),
-            where('enabled', '==', true),
-            limit(1000)
-          );
-    const snap = await withFirestoreRetry(() => getDocs(q));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<PushSubscriptionRecord, 'id'>) }))
-      .filter((item) => item.enabled === true && typeof item.token === 'string' && item.token.length >= 20);
+    let rawDocs: PushSubscriptionRecord[];
+    if (cohortId === 'all') {
+      rawDocs = await fetchAllCollectionDocsPaginated<Omit<PushSubscriptionRecord, 'id'>>(
+        path,
+        2000,
+        50000
+      );
+    } else {
+      const q = query(collection(db, path), where('cohortId', '==', cohortId), limit(50000));
+      const snap = await withFirestoreRetry(() => getDocs(q));
+      rawDocs = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<PushSubscriptionRecord, 'id'>),
+      }));
+    }
+
+    const seenTokens = new Set<string>();
+    const activeSubs: PushSubscriptionRecord[] = [];
+    for (const item of rawDocs) {
+      if (item.enabled !== true || typeof item.token !== 'string') continue;
+      const trimmed = item.token.trim();
+      if (trimmed.length < 20 || !trimmed.startsWith('{')) continue;
+      if (seenTokens.has(trimmed)) continue;
+      seenTokens.add(trimmed);
+      activeSubs.push({ ...item, token: trimmed });
+    }
+    return activeSubs;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -1351,17 +1380,21 @@ export async function listPushSubscriptionsForCohort(
 
 export async function disableStalePushSubscriptions(docIds: string[]): Promise<void> {
   if (!docIds || docIds.length === 0) return;
-  try {
-    const batch = writeBatch(db);
-    for (const id of docIds.slice(0, 400)) {
-      batch.update(doc(db, 'pushSubscriptions', id), {
-        enabled: false,
-        updatedAt: serverTimestamp(),
-      });
+  const uniqueIds = Array.from(new Set(docIds.filter(Boolean)));
+  for (let i = 0; i < uniqueIds.length; i += 400) {
+    const slice = uniqueIds.slice(i, i + 400);
+    try {
+      const batch = writeBatch(db);
+      for (const id of slice) {
+        batch.update(doc(db, 'pushSubscriptions', id), {
+          enabled: false,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await withFirestoreRetry(() => batch.commit());
+    } catch {
+      // Non-critical cleanup failure; continue remaining slices
     }
-    await withFirestoreRetry(() => batch.commit());
-  } catch {
-    // Non-critical cleanup failure
   }
 }
 

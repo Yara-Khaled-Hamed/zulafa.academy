@@ -1074,7 +1074,7 @@ function ZulfiAcademyApp() {
       });
     }
 
-    return items.sort((a, b) => b.timestampMs - a.timestampMs).slice(0, 20);
+    return items.sort((a, b) => b.timestampMs - a.timestampMs).slice(0, 30);
   }, [canViewPortal, cohortNotifMeta.announcements, lectures, notifNowMs, quizzes]);
 
   useEffect(() => {
@@ -1097,6 +1097,7 @@ function ZulfiAcademyApp() {
 
     const latest = newlyDue[0];
     setForegroundNotice({
+      id: latest.id,
       title: latest.title,
       body: latest.body,
       url: latest.url,
@@ -1234,6 +1235,9 @@ function ZulfiAcademyApp() {
                 <button
                   type="button"
                   onClick={() => {
+                    if (foregroundNotice.id) {
+                      markNotificationsSeen([foregroundNotice.id]);
+                    }
                     const parsed = parseNavHashTarget(foregroundNotice.url);
                     if (parsed) {
                       pushNavState(() => ({ ...parsed, accountModalOpen: false }));
@@ -1247,7 +1251,12 @@ function ZulfiAcademyApp() {
                 <button
                   type="button"
                   aria-label="إغلاق التنبيه"
-                  onClick={() => setForegroundNotice(null)}
+                  onClick={() => {
+                    if (foregroundNotice.id) {
+                      markNotificationsSeen([foregroundNotice.id]);
+                    }
+                    setForegroundNotice(null);
+                  }}
                   className="p-1 text-[#E8DFC8] hover:text-white cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -1350,6 +1359,7 @@ function ZulfiAcademyApp() {
                 window.scrollTo({ top: 0, behavior: 'auto' });
               }}
               onSelectLectureId={(lecId) => {
+                if (lecId) markNotificationsSeen([`lec_${lecId}`]);
                 pushNavState(() => ({
                   lectureId: lecId,
                   quizId: null,
@@ -1357,12 +1367,14 @@ function ZulfiAcademyApp() {
                 window.scrollTo({ top: 0, behavior: 'auto' });
               }}
               onSelectQuizId={(qId) => {
+                if (qId) markNotificationsSeen([`quiz_${qId}`]);
                 pushNavState(() => ({
                   quizId: qId,
                 }));
                 window.scrollTo({ top: 0, behavior: 'auto' });
               }}
               onOpenQuizFromLecture={(qId) => {
+                if (qId) markNotificationsSeen([`quiz_${qId}`]);
                 pushNavState(() => ({
                   quizId: qId,
                 }));

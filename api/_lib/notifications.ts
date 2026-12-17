@@ -9,7 +9,6 @@ import { getMessaging } from 'firebase-admin/messaging';
 import {
   generateVAPIDKeys,
   sendNotification,
-  setVapidDetails,
   type PushSubscription as WebPushSubscription,
 } from 'web-push';
 
@@ -85,10 +84,14 @@ export function getAdminDb(): Firestore {
   return getFirestore(app);
 }
 
+function cleanEnvSecret(value: string | undefined): string {
+  return (value || '').trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
 export function getOrCreateVapidKeys(): VapidKeyBundle {
-  const envPublic = process.env.VAPID_PUBLIC_KEY?.trim() || '';
-  const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim() || '';
-  const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:admin@zulfa.academy';
+  const envPublic = cleanEnvSecret(process.env.VAPID_PUBLIC_KEY);
+  const envPrivate = cleanEnvSecret(process.env.VAPID_PRIVATE_KEY);
+  const subject = cleanEnvSecret(process.env.VAPID_SUBJECT) || 'mailto:admin@zulfa.academy';
 
   if (envPublic && envPrivate) {
     cachedVapidBundle = {
@@ -170,6 +173,7 @@ async function verifyAdminViaCallerFirestoreRest(
         headers: {
           Authorization: `Bearer ${idToken}`,
         },
+        signal: AbortSignal.timeout(6000),
       });
       return resp.ok;
     } catch {
@@ -294,6 +298,7 @@ export interface MultiChannelDispatchResult {
   webPushSent: number;
   webPushFailed: number;
   webPushTotal: number;
+  webPushErrors: string[];
   staleDocIds: string[];
   ntfySent: number;
   ntfyFailed: number;
@@ -338,6 +343,58 @@ function buildAbsoluteTargetUrl(urlPath: string, appOrigin?: string): string {
   return cleanPath;
 }
 
+async function runWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const idx = nextIdx++;
+        if (idx >= items.length) break;
+        results[idx] = await worker(items[idx]);
+      }
+    })
+  );
+  return results;
+}
+
+function sendWithTimeout(
+  sub: WebPushSubscription,
+  payloadJson: string,
+  vapid: VapidKeyBundle
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('Push endpoint timed out'));
+    }, 9000);
+
+    sendNotification(sub, payloadJson, {
+      TTL: 86400,
+      timeout: 8000,
+      vapidDetails: {
+        subject: vapid.subject,
+        publicKey: vapid.publicKey,
+        privateKey: vapid.privateKey,
+      },
+    })
+      .then(() => {
+        clearTimeout(timer);
+        resolve();
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 export async function dispatchFreeMultiChannelNotification(
   input: MultiChannelDispatchInput
 ): Promise<MultiChannelDispatchResult> {
@@ -351,6 +408,7 @@ export async function dispatchFreeMultiChannelNotification(
   let webPushFailed = 0;
   let webPushTotal = 0;
   const staleDocIds: string[] = [];
+  const webPushErrorsSet = new Set<string>();
 
   const rawTargets = Array.isArray(input.webPushTargets) ? input.webPushTargets : [];
   const uniqueSubs = new Map<string, { docId: string; sub: WebPushSubscription }>();
@@ -365,7 +423,6 @@ export async function dispatchFreeMultiChannelNotification(
   webPushTotal = uniqueSubs.size;
   if (uniqueSubs.size > 0) {
     const vapid = getOrCreateVapidKeys();
-    setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
     const payloadJson = JSON.stringify({
       title,
       body,
@@ -374,30 +431,29 @@ export async function dispatchFreeMultiChannelNotification(
     });
 
     const entries = Array.from(uniqueSubs.values());
-    const results = await Promise.allSettled(
-      entries.map(async (entry) => {
-        try {
-          await sendNotification(entry.sub, payloadJson, { TTL: 86400 });
-          return { ok: true as const, docId: entry.docId };
-        } catch (err: unknown) {
-          const statusCode = (err as { statusCode?: number })?.statusCode;
-          return { ok: false as const, docId: entry.docId, statusCode };
-        }
-      })
-    );
+    const results = await runWithConcurrency(entries, 25, async (entry) => {
+      try {
+        await sendWithTimeout(entry.sub, payloadJson, vapid);
+        return { ok: true as const, docId: entry.docId };
+      } catch (err: unknown) {
+        const statusCode = (err as { statusCode?: number })?.statusCode;
+        const message = err instanceof Error ? err.message : String(err);
+        return { ok: false as const, docId: entry.docId, statusCode, message };
+      }
+    });
 
     for (const r of results) {
-      if (r.status === 'fulfilled') {
-        if (r.value.ok) {
-          webPushSent += 1;
-        } else {
-          webPushFailed += 1;
-          if (r.value.statusCode === 404 || r.value.statusCode === 410) {
-            staleDocIds.push(r.value.docId);
-          }
-        }
+      if (r.ok) {
+        webPushSent += 1;
       } else {
         webPushFailed += 1;
+        if (r.statusCode === 404 || r.statusCode === 410) {
+          staleDocIds.push(r.docId);
+        } else if (webPushErrorsSet.size < 3 && r.message) {
+          webPushErrorsSet.add(
+            r.statusCode ? `HTTP ${r.statusCode}: ${r.message.slice(0, 80)}` : r.message.slice(0, 80)
+          );
+        }
       }
     }
   }
@@ -418,6 +474,7 @@ export async function dispatchFreeMultiChannelNotification(
       const resp = await fetch('https://ntfy.sh', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(8000),
         body: JSON.stringify({
           topic,
           title,
@@ -464,6 +521,7 @@ export async function dispatchFreeMultiChannelNotification(
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(8000),
           body: JSON.stringify({
             chat_id: target.chatId,
             text: lines.join('\n'),
@@ -492,6 +550,7 @@ export async function dispatchFreeMultiChannelNotification(
     webPushSent,
     webPushFailed,
     webPushTotal,
+    webPushErrors: Array.from(webPushErrorsSet),
     staleDocIds,
     ntfySent,
     ntfyFailed,
