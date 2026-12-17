@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
+import { cert, getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore, Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
@@ -72,6 +72,28 @@ export function getAdminApp(): App {
     return getApp();
   }
   const { projectId } = getResolvedProjectInfo();
+  const saRaw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (saRaw) {
+    try {
+      const parsed = JSON.parse(saRaw) as {
+        project_id?: string;
+        client_email?: string;
+        private_key?: string;
+      };
+      if (parsed.client_email && parsed.private_key) {
+        return initializeApp({
+          credential: cert({
+            projectId: parsed.project_id || projectId,
+            clientEmail: parsed.client_email,
+            privateKey: parsed.private_key.replace(/\\n/g, '\n'),
+          }),
+          projectId: parsed.project_id || projectId || undefined,
+        });
+      }
+    } catch {
+      // Fall back to projectId-only initialization
+    }
+  }
   return projectId ? initializeApp({ projectId }) : initializeApp();
 }
 
@@ -377,6 +399,7 @@ function sendWithTimeout(
 
     sendNotification(sub, payloadJson, {
       TTL: 86400,
+      urgency: 'high',
       timeout: 8000,
       vapidDetails: {
         subject: vapid.subject,

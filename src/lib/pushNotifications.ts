@@ -30,6 +30,7 @@ interface LocalPushSyncState {
   cohortId: string;
   syncedAt: number;
   webPushActive?: boolean;
+  vapidPublicKey?: string;
 }
 
 function getPushSyncKey(uid: string): string {
@@ -47,6 +48,7 @@ export function readLocalPushSyncState(uid: string): LocalPushSyncState | null {
         cohortId: parsed.cohortId,
         syncedAt: typeof parsed.syncedAt === 'number' ? parsed.syncedAt : 0,
         webPushActive: Boolean(parsed.webPushActive),
+        vapidPublicKey: typeof parsed.vapidPublicKey === 'string' ? parsed.vapidPublicKey : '',
       };
     }
     return null;
@@ -138,10 +140,14 @@ async function getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegist
   if (!('serviceWorker' in navigator)) return undefined;
   try {
     const existing = await navigator.serviceWorker.getRegistration('/');
-    if (existing) return existing;
+    if (existing) {
+      if (existing.active) return existing;
+    } else {
+      await navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined);
+    }
     const readyPromise = navigator.serviceWorker.ready;
     const timeoutPromise = new Promise<undefined>((resolve) =>
-      window.setTimeout(() => resolve(undefined), 3500)
+      window.setTimeout(() => resolve(undefined), 4000)
     );
     return await Promise.race([readyPromise, timeoutPromise]);
   } catch {
@@ -271,6 +277,7 @@ export async function enableStudentPushNotifications(input: {
   }
 
   let backgroundPushSaved = false;
+  let activeVapidPublicKey = '';
 
   try {
     if (info.pushManagerSupported) {
@@ -278,6 +285,10 @@ export async function enableStudentPushNotifications(input: {
         getActiveServiceWorkerRegistration(),
         fetchServerVapidPublicKey(),
       ]);
+
+      if (keyInfo?.publicKey) {
+        activeVapidPublicKey = keyInfo.publicKey;
+      }
 
       if (swReg && swReg.pushManager && keyInfo?.publicKey) {
         const appServerKey = urlBase64ToUint8Array(keyInfo.publicKey);
@@ -354,6 +365,7 @@ export async function enableStudentPushNotifications(input: {
     cohortId: input.cohortId,
     syncedAt: Date.now(),
     webPushActive: backgroundPushSaved,
+    vapidPublicKey: activeVapidPublicKey,
   });
 
   if (!input.silentTestNotice) {
@@ -421,14 +433,22 @@ export async function syncPushSubscriptionIfGranted(input: {
   ) {
     return;
   }
+
   if (
     cached &&
     cached.enabled === true &&
     cached.cohortId === input.cohortId &&
     cached.webPushActive &&
-    Date.now() - cached.syncedAt < PUSH_SYNC_TTL_MS
+    cached.vapidPublicKey
   ) {
-    return;
+    const serverKey = await fetchServerVapidPublicKey();
+    if (
+      serverKey?.publicKey &&
+      serverKey.publicKey === cached.vapidPublicKey &&
+      Date.now() - cached.syncedAt < PUSH_SYNC_TTL_MS
+    ) {
+      return;
+    }
   }
 
   await enableStudentPushNotifications({

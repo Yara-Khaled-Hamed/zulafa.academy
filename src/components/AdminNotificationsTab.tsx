@@ -116,6 +116,7 @@ export function AdminNotificationsTab({
   const [configSaving, setConfigSaving] = useState(false);
 
   const [subCount, setSubCount] = useState<number | null>(null);
+  const [targetCohortSubCount, setTargetCohortSubCount] = useState<number | null>(null);
   const [serverKeyStatus, setServerKeyStatus] = useState<{
     persistent: boolean;
     hasEnvTelegramToken: boolean;
@@ -165,6 +166,16 @@ export function AdminNotificationsTab({
   useEffect(() => {
     void refreshChannelData();
   }, [refreshChannelData]);
+
+  useEffect(() => {
+    let active = true;
+    void countPushSubscriptionsForCohort(targetCohortId).then((cnt) => {
+      if (active) setTargetCohortSubCount(cnt);
+    });
+    return () => {
+      active = false;
+    };
+  }, [targetCohortId]);
 
   useEffect(() => {
     const cfg = channelConfigs[configCohortId] || {};
@@ -505,6 +516,19 @@ export function AdminNotificationsTab({
     return t ? `https://ntfy.sh/${encodeURIComponent(t)}` : '';
   }, [ntfyTopicInput]);
 
+  const selectedTargetChannelsSummary = useMemo(() => {
+    const targetIds = targetCohortId === 'all' ? cohorts.map((c) => c.id) : [targetCohortId];
+    let ntfyCount = 0;
+    let tgCount = 0;
+    for (const cId of targetIds) {
+      const cfg = channelConfigs[cId];
+      if (!cfg) continue;
+      if (cfg.ntfyTopic?.trim()) ntfyCount += 1;
+      if (cfg.telegramChatId?.trim()) tgCount += 1;
+    }
+    return { ntfyCount, tgCount };
+  }, [channelConfigs, cohorts, targetCohortId]);
+
   return (
     <div className="space-y-6">
       {/* Overview strip of free notification channels */}
@@ -514,8 +538,8 @@ export function AdminNotificationsTab({
             نظام الإشعارات المجاني متعدد القنوات (بدون Firebase Admin أو حسابات مدفوعة)
           </p>
           <p className="text-xs text-slate-600 leading-relaxed">
-            تعمل التنبيهات تلقائياً داخل جرس المنصة والمتصفح فور موعد المحاضرة أو الاختبار، مع دعم مجاني للإرسال الخارجي عبر{' '}
-            <strong>Web Push</strong> و<strong>ntfy.sh</strong> و<strong>تيليجرام</strong>.
+            تصل إشعارات الخلفية لهواتف الطلبة والشاشة مغلقة عبر{' '}
+            <strong>Web Push</strong> و<strong>ntfy.sh</strong> و<strong>تيليجرام</strong>، وتظهر تلقائياً في جرس المنصة.
           </p>
         </div>
         <div className="flex items-center gap-3 text-xs shrink-0 tabular-nums">
@@ -524,6 +548,51 @@ export function AdminNotificationsTab({
           </div>
         </div>
       </div>
+
+      {/* Prominent Vercel persistent VAPID keys warning */}
+      {serverKeyStatus && !serverKeyStatus.persistent && (
+        <div className="bg-[#FFF8E7] border border-[#C89020]/60 rounded-xl p-4 sm:px-5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="space-y-1 text-xs text-[#082E23] leading-relaxed">
+            <p className="font-bold text-[#9E6B0D]">
+              تنبيه مهم للنشر على Vercel: ثبّت مفاتيح الإشعارات لضمان وصولها لهواتف الطلبة والشاشة مغلقة
+            </p>
+            <p className="text-slate-700">
+              بدون تثبيت <code dir="ltr" className="font-mono font-semibold">VAPID_PUBLIC_KEY</code> و
+              <code dir="ltr" className="font-mono font-semibold">VAPID_PRIVATE_KEY</code> في إعدادات{' '}
+              <strong>Vercel → Environment Variables</strong> تتغير المفاتيح تلقائياً مع إعادة تشغيل الخادم فتفقد الهواتف الربط. انسخهما الآن وأضفهما في Vercel ثم أعد النشر (Redeploy).
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={vapidLoading}
+            onClick={async () => {
+              setVapidLoading(true);
+              try {
+                const pair = vapidPair || (await fetchAdminVapidKeyPair());
+                setVapidPair(pair);
+                await navigator.clipboard?.writeText(
+                  `VAPID_PUBLIC_KEY=${pair.publicKey}\nVAPID_PRIVATE_KEY=${pair.privateKey}`
+                );
+                onFeedback({
+                  type: 'ok',
+                  text: 'تم نسخ VAPID_PUBLIC_KEY و VAPID_PRIVATE_KEY — أضفهما في Vercel Environment Variables ثم أعد النشر.',
+                });
+              } catch (err) {
+                onFeedback({
+                  type: 'err',
+                  text: err instanceof Error ? err.message : 'تعذر نسخ مفاتيح VAPID.',
+                });
+              } finally {
+                setVapidLoading(false);
+              }
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#0F5A45] text-white text-xs font-semibold rounded-lg hover:bg-[#0B4635] disabled:opacity-60 shrink-0 cursor-pointer"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>{vapidLoading ? 'جارٍ التجهيز...' : 'نسخ مفاتيح Vercel الآن'}</span>
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left Column: Auto Check + Free Channels Setup */}
@@ -830,6 +899,23 @@ export function AdminNotificationsTab({
                 <option value="/#/grades">صفحة نتائجي</option>
               </select>
             </div>
+          </div>
+
+          <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-3.5 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-700 tabular-nums">
+            <span>
+              أجهزة Web Push للوجهة المحددة:{' '}
+              <strong className="text-[#0F5A45]">
+                {targetCohortSubCount === null ? '...' : targetCohortSubCount}
+              </strong>
+            </span>
+            <span>
+              قنوات ntfy المربوطة:{' '}
+              <strong className="text-[#0F5A45]">{selectedTargetChannelsSummary.ntfyCount}</strong>
+            </span>
+            <span>
+              قنوات تيليجرام المربوطة:{' '}
+              <strong className="text-[#0F5A45]">{selectedTargetChannelsSummary.tgCount}</strong>
+            </span>
           </div>
 
           <div className="space-y-1">

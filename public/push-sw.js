@@ -21,7 +21,7 @@ self.addEventListener('push', (event) => {
     data.body ||
     'يتوفر محتوى علمي جديد الآن في منصة أكاديمية زلفى.';
   const targetUrl = payload.url || data.url || notif.click_action || '/#/';
-  const tag = payload.tag || data.tag || notif.tag || 'zulfi-academy-alert';
+  const tag = payload.tag || data.tag || notif.tag || `zulfi-alert-${Date.now()}`;
 
   event.waitUntil(
     self.registration.showNotification(title, {
@@ -32,6 +32,7 @@ self.addEventListener('push', (event) => {
       lang: 'ar',
       tag,
       renotify: true,
+      vibrate: [200, 100, 200],
       data: { url: targetUrl },
     })
   );
