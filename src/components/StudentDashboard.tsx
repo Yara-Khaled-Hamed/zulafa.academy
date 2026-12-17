@@ -1299,12 +1299,14 @@ export function StudentDashboard({
                 {visibleQuizzes.map((quiz) => {
                   const state = getQuizWindowState(quiz, nowMs);
                   const sub = submissionByQuizId.get(quiz.id);
-                  const openMs = quiz.openTimestamp
-                    ? quiz.openTimestamp.toMillis()
-                    : Date.parse(quiz.openAt);
-                  const closeMs = quiz.closeTimestamp
-                    ? quiz.closeTimestamp.toMillis()
-                    : Date.parse(quiz.closeAt);
+                  const openMs =
+                    typeof quiz.openTimestamp?.toMillis === 'function'
+                      ? quiz.openTimestamp.toMillis()
+                      : Date.parse(quiz.openAt);
+                  const closeMs =
+                    typeof quiz.closeTimestamp?.toMillis === 'function'
+                      ? quiz.closeTimestamp.toMillis()
+                      : Date.parse(quiz.closeAt);
 
                   return (
                     <article

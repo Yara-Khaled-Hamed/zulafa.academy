@@ -11,12 +11,15 @@ export function lazyWithRetry<T extends ComponentType<any>>(
       sessionStorage.removeItem(RELOAD_GUARD_KEY);
       return mod;
     } catch (firstErr) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise((resolve) => setTimeout(resolve, 350));
       try {
         const mod = await importer();
         sessionStorage.removeItem(RELOAD_GUARD_KEY);
         return mod;
       } catch (secondErr) {
+        if (typeof caches !== 'undefined') {
+          await caches.delete('zulfi-lazy-chunks').catch(() => {});
+        }
         if (!sessionStorage.getItem(RELOAD_GUARD_KEY)) {
           sessionStorage.setItem(RELOAD_GUARD_KEY, '1');
           window.location.reload();

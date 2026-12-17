@@ -24,7 +24,30 @@ export class ErrorBoundary extends Component<Props, State> {
     console.error('ErrorBoundary caught error:', error, errorInfo);
   }
 
-  private handleReset = () => {
+  private handleReset = async () => {
+    try {
+      sessionStorage.removeItem('zulfi_chunk_reload');
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (
+          k &&
+          (k.startsWith('zulfi_workspace_v1_') || k.startsWith('zulfi_cohort_catalog_v1_'))
+        ) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+    } catch {
+      // Ignore storage errors
+    }
+    try {
+      if (typeof caches !== 'undefined') {
+        await caches.delete('zulfi-lazy-chunks').catch(() => {});
+      }
+    } catch {
+      // Ignore cache API errors
+    }
     this.setState({ hasError: false });
     window.location.reload();
   };

@@ -148,7 +148,10 @@ export function buildCohortWeeklySchedule(
     const subjectLatestLec = new Map<string, { ts: number; summary: string }>();
 
     for (const lec of lectures) {
-      const ts = lec.releaseTimestamp ? lec.releaseTimestamp.toMillis() : Date.parse(lec.releaseAt);
+      const ts =
+        typeof lec.releaseTimestamp?.toMillis === 'function'
+          ? lec.releaseTimestamp.toMillis()
+          : Date.parse(lec.releaseAt);
       if (Number.isNaN(ts)) continue;
       const day = formatArabicWeekday(lec.releaseAt);
       const time = formatArabicTimeOnly(lec.releaseAt);
@@ -231,7 +234,10 @@ export function buildCohortWeeklySchedule(
     const subjectLatestQuiz = new Map<string, { ts: number; summary: string }>();
 
     for (const q of quizzes) {
-      const ts = q.openTimestamp ? q.openTimestamp.toMillis() : Date.parse(q.openAt);
+      const ts =
+        typeof q.openTimestamp?.toMillis === 'function'
+          ? q.openTimestamp.toMillis()
+          : Date.parse(q.openAt);
       if (Number.isNaN(ts)) continue;
       const day = formatArabicWeekday(q.openAt);
       const time = formatArabicTimeOnly(q.openAt);
@@ -297,9 +303,10 @@ export function fromLocalDateTimeInput(localValue: string): string {
 }
 
 export function getLectureAvailability(lecture: Lecture, nowMs: number): 'released' | 'upcoming' {
-  const releaseMs = lecture.releaseTimestamp
-    ? lecture.releaseTimestamp.toMillis()
-    : Date.parse(lecture.releaseAt);
+  const releaseMs =
+    typeof lecture.releaseTimestamp?.toMillis === 'function'
+      ? lecture.releaseTimestamp.toMillis()
+      : Date.parse(lecture.releaseAt);
   if (Number.isNaN(releaseMs)) return 'released';
   return nowMs >= releaseMs ? 'released' : 'upcoming';
 }
@@ -323,9 +330,10 @@ export function getAcademicWeekBounds(nowMs: number): { startMs: number; endMs: 
 }
 
 export function isLectureReleasedThisWeek(lecture: Lecture, nowMs: number): boolean {
-  const releaseMs = lecture.releaseTimestamp
-    ? lecture.releaseTimestamp.toMillis()
-    : Date.parse(lecture.releaseAt);
+  const releaseMs =
+    typeof lecture.releaseTimestamp?.toMillis === 'function'
+      ? lecture.releaseTimestamp.toMillis()
+      : Date.parse(lecture.releaseAt);
   if (Number.isNaN(releaseMs) || releaseMs > nowMs) return false;
   const { startMs, endMs } = getAcademicWeekBounds(nowMs);
   return releaseMs >= startMs && releaseMs <= endMs;
@@ -334,8 +342,14 @@ export function isLectureReleasedThisWeek(lecture: Lecture, nowMs: number): bool
 export type QuizWindowState = 'upcoming' | 'open' | 'closed';
 
 export function getQuizWindowState(quiz: Quiz, nowMs: number): QuizWindowState {
-  const openMs = quiz.openTimestamp ? quiz.openTimestamp.toMillis() : Date.parse(quiz.openAt);
-  const closeMs = quiz.closeTimestamp ? quiz.closeTimestamp.toMillis() : Date.parse(quiz.closeAt);
+  const openMs =
+    typeof quiz.openTimestamp?.toMillis === 'function'
+      ? quiz.openTimestamp.toMillis()
+      : Date.parse(quiz.openAt);
+  const closeMs =
+    typeof quiz.closeTimestamp?.toMillis === 'function'
+      ? quiz.closeTimestamp.toMillis()
+      : Date.parse(quiz.closeAt);
   if (Number.isNaN(openMs) || Number.isNaN(closeMs)) return 'open';
   if (nowMs < openMs) return 'upcoming';
   if (nowMs > closeMs) return 'closed';

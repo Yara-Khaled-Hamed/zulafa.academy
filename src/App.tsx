@@ -98,6 +98,23 @@ const INITIAL_NAV_STATE: ZulfiNavState = {
   accountModalOpen: false,
 };
 
+function safeToMillis(ts: unknown): number | null {
+  if (!ts) return null;
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (typeof (ts as { toMillis?: unknown }).toMillis === 'function') {
+    try {
+      const ms = (ts as { toMillis: () => number }).toMillis();
+      return typeof ms === 'number' && Number.isFinite(ms) ? ms : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof (ts as { seconds?: unknown }).seconds === 'number') {
+    return (ts as { seconds: number }).seconds * 1000;
+  }
+  return null;
+}
+
 function buildNavHash(state: ZulfiNavState): string {
   if (state.accountModalOpen) return '#/account';
   if (state.loginViewOpen) return '#/login';
@@ -503,7 +520,7 @@ function ZulfiAcademyApp() {
             // If admin assigned a personal password with no forced change, activate profile immediately
             if (!pre.mustChangePassword) {
               try {
-                claimedPreCreatedAtMs = pre.createdAt?.toMillis();
+                claimedPreCreatedAtMs = safeToMillis(pre.createdAt) ?? undefined;
                 profile = await createOrUpdateStudentProfile({
                   uid: currentUser.uid,
                   fullName: pre.fullName,
@@ -564,7 +581,7 @@ function ZulfiAcademyApp() {
               now - (snapshot.submissionsCachedAt ?? snapshot.cachedAt) < SUBMISSIONS_TTL_MS
           );
 
-          const profileCreatedMs = profile.createdAt?.toMillis();
+          const profileCreatedMs = safeToMillis(profile.createdAt) ?? undefined;
           const shouldLookupPreCreatedAt =
             typeof profileCreatedMs === 'number' &&
             profileCreatedMs > EXISTING_STUDENTS_NOTIF_CUTOFF_MS &&
@@ -615,7 +632,7 @@ function ZulfiAcademyApp() {
             if (profileCreatedMs <= EXISTING_STUDENTS_NOTIF_CUTOFF_MS) {
               resolvedEnrolledAtMs = profileCreatedMs;
             } else {
-              const preMs = preRecordForDate?.createdAt?.toMillis();
+              const preMs = safeToMillis(preRecordForDate?.createdAt) ?? undefined;
               const candidateMs =
                 typeof preMs === 'number' ? Math.min(profileCreatedMs, preMs) : profileCreatedMs;
               resolvedEnrolledAtMs =
@@ -684,7 +701,7 @@ function ZulfiAcademyApp() {
         } else {
           setPinUnlocked(false);
           setPreEnrolled(pre);
-          setStudentEnrolledAtMs(pre?.createdAt?.toMillis() ?? null);
+          setStudentEnrolledAtMs(safeToMillis(pre?.createdAt));
 
           if (adminFlag && adminSession && activeCohorts.length > 0) {
             const targetCohortId =
@@ -822,7 +839,7 @@ function ZulfiAcademyApp() {
           setStudentEnrolledAtMs(
             typeof snapshot.studentEnrolledAtMs === 'number'
               ? snapshot.studentEnrolledAtMs
-              : snapshot.studentProfile?.createdAt?.toMillis() ?? null
+              : safeToMillis(snapshot.studentProfile?.createdAt)
           );
           setSubmissions(snapshot.submissions);
           if (snapshot.supervisorCohortId) {
@@ -1192,7 +1209,7 @@ function ZulfiAcademyApp() {
     const effectiveAddedMs =
       typeof studentEnrolledAtMs === 'number'
         ? studentEnrolledAtMs
-        : studentProfile?.createdAt?.toMillis() ?? null;
+        : safeToMillis(studentProfile?.createdAt);
     if (typeof effectiveAddedMs !== 'number' || effectiveAddedMs <= EXISTING_STUDENTS_NOTIF_CUTOFF_MS) {
       return 0;
     }
@@ -1203,8 +1220,8 @@ function ZulfiAcademyApp() {
     if (!canViewPortal) return [];
     const items: AppNotificationItem[] = [];
 
-    for (const lec of lectures) {
-      if (!lec.isPublished) continue;
+    for (const lec of Array.isArray(lectures) ? lectures : []) {
+      if (!lec || !lec.isPublished) continue;
       const relMs = Date.parse(lec.releaseAt);
       if (
         Number.isFinite(relMs) &&
@@ -1222,8 +1239,8 @@ function ZulfiAcademyApp() {
       }
     }
 
-    for (const qz of quizzes) {
-      if (!qz.isPublished) continue;
+    for (const qz of Array.isArray(quizzes) ? quizzes : []) {
+      if (!qz || !qz.isPublished) continue;
       const openMs = Date.parse(qz.openAt);
       const closeMs = Date.parse(qz.closeAt);
       if (
@@ -1243,7 +1260,11 @@ function ZulfiAcademyApp() {
       }
     }
 
-    for (const ann of cohortNotifMetaState.announcements) {
+    const announcements = Array.isArray(cohortNotifMetaState?.announcements)
+      ? cohortNotifMetaState.announcements
+      : [];
+    for (const ann of announcements) {
+      if (!ann) continue;
       const createdMs = Date.parse(ann.createdAt);
       if (notifStartCutoffMs > 0 && (!Number.isFinite(createdMs) || createdMs < notifStartCutoffMs)) {
         continue;
@@ -1261,7 +1282,7 @@ function ZulfiAcademyApp() {
     return items.sort((a, b) => b.timestampMs - a.timestampMs).slice(0, 50);
   }, [
     canViewPortal,
-    cohortNotifMetaState.announcements,
+    cohortNotifMetaState?.announcements,
     lectures,
     notifNowMs,
     notifStartCutoffMs,
