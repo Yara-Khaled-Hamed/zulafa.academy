@@ -1,5 +1,7 @@
-import { LogOut, LogIn, UserCog } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Bell, BookOpen, CheckCheck, ClipboardCheck, ExternalLink, LogIn, LogOut, Megaphone, UserCog } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import type { AppNotificationItem, CohortNotificationConfig } from '../types/academy';
 
 export type ActiveSection = 'lectures' | 'quizzes' | 'grades' | 'admin';
 
@@ -12,6 +14,26 @@ interface NavbarProps {
   onNavigate: (section: ActiveSection) => void;
   onOpenAccount?: () => void;
   onAuthAction: () => void;
+  notifications?: AppNotificationItem[];
+  seenNotificationIds?: Set<string>;
+  onSelectNotification?: (item: AppNotificationItem) => void;
+  onMarkAllNotificationsRead?: () => void;
+  cohortNotifConfig?: CohortNotificationConfig | null;
+}
+
+function formatNotifTimeArabic(ts: number): string {
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60_000));
+  if (diffMin < 2) return 'الآن';
+  if (diffMin < 60) return `منذ ${diffMin} د`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `منذ ${diffHr} س`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `منذ ${diffDay} يوم`;
+  try {
+    return new Date(ts).toLocaleDateString('ar-EG', { month: 'short', day: 'numeric' });
+  } catch {
+    return '';
+  }
 }
 
 export function Navbar({
@@ -23,9 +45,37 @@ export function Navbar({
   onNavigate,
   onOpenAccount,
   onAuthAction,
+  notifications = [],
+  seenNotificationIds,
+  onSelectNotification,
+  onMarkAllNotificationsRead,
+  cohortNotifConfig,
 }: NavbarProps) {
   const showAdminTab = isAuthenticated && isAdmin && adminUnlocked;
   const showStudentLinks = isAuthenticated && (hasProfile || showAdminTab);
+
+  const [bellOpen, setBellOpen] = useState(false);
+  const bellRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!bellOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (bellRef.current && !bellRef.current.contains(e.target as Node)) {
+        setBellOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [bellOpen]);
+
+  const unreadCount = notifications.reduce((acc, item) => {
+    return seenNotificationIds?.has(item.id) ? acc : acc + 1;
+  }, 0);
+
+  const ntfyUrl = cohortNotifConfig?.ntfyTopic?.trim()
+    ? `https://ntfy.sh/${encodeURIComponent(cohortNotifConfig.ntfyTopic.trim())}`
+    : '';
+  const telegramInviteUrl = cohortNotifConfig?.telegramInviteUrl?.trim() || '';
 
   return (
     <header className="sticky top-0 z-30 bg-[#FFFDF8]/95 backdrop-blur-sm border-b border-[#E8DFC8]">
@@ -118,9 +168,134 @@ export function Navbar({
           )}
         </nav>
 
-        {/* Zone 3: Install App + Account settings + primary auth button */}
+        {/* Zone 3: Install App + Bell + Account settings + primary auth button */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <PWAInstallButton />
+
+          {showStudentLinks && (
+            <div className="relative" ref={bellRef}>
+              <button
+                type="button"
+                onClick={() => setBellOpen((prev) => !prev)}
+                className="relative inline-flex items-center justify-center w-9 h-9 border border-[#E8DFC8] bg-white text-[#082E23] rounded-lg hover:bg-[#F5EFE0] cursor-pointer"
+                aria-label="الإشعارات والتنبيهات"
+                title="الإشعارات والتنبيهات"
+              >
+                <Bell className={`w-4 h-4 ${unreadCount > 0 ? 'text-[#C89020]' : 'text-slate-600'}`} />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1.5 -left-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#C89020] text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-xs">
+                    {unreadCount > 9 ? '9+' : unreadCount}
+                  </span>
+                )}
+              </button>
+
+              {bellOpen && (
+                <div
+                  className="fixed sm:absolute left-3 right-3 sm:left-0 sm:right-auto top-16 sm:top-full sm:mt-2 sm:w-96 bg-[#FFFDF8] border border-[#E8DFC8] rounded-xl shadow-lg z-50 overflow-hidden"
+                  role="dialog"
+                  aria-label="قائمة الإشعارات"
+                >
+                  <div className="px-4 py-3 bg-[#F5EFE0] border-b border-[#E8DFC8] flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#082E23]">
+                      الإشعارات الحديثة ({notifications.length})
+                    </span>
+                    {unreadCount > 0 && onMarkAllNotificationsRead && (
+                      <button
+                        type="button"
+                        onClick={() => onMarkAllNotificationsRead()}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F5A45] hover:underline cursor-pointer"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5" />
+                        <span>تحديد الكل كمقروء</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-80 overflow-y-auto divide-y divide-[#EFE8D5]">
+                    {notifications.length === 0 ? (
+                      <p className="px-4 py-8 text-center text-xs text-slate-500">
+                        لا توجد تنبيهات جديدة حالياً. ستظهر هنا المحاضرات والاختبارات فور موعدها.
+                      </p>
+                    ) : (
+                      notifications.slice(0, 15).map((item) => {
+                        const isUnread = !seenNotificationIds?.has(item.id);
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setBellOpen(false);
+                              onSelectNotification?.(item);
+                            }}
+                            className={`w-full text-right px-4 py-3 flex items-start gap-2.5 transition-colors cursor-pointer ${
+                              isUnread ? 'bg-[#FBF7EC] hover:bg-[#F5EFE0]' : 'bg-white hover:bg-[#FBF9F4]'
+                            }`}
+                          >
+                            <span className="mt-0.5 shrink-0">
+                              {item.kind === 'quiz' ? (
+                                <ClipboardCheck className="w-4 h-4 text-[#C89020]" />
+                              ) : item.kind === 'announcement' ? (
+                                <Megaphone className="w-4 h-4 text-[#0F5A45]" />
+                              ) : (
+                                <BookOpen className="w-4 h-4 text-[#0F5A45]" />
+                              )}
+                            </span>
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-xs font-bold text-[#082E23] truncate">
+                                  {item.title}
+                                </p>
+                                <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
+                                  {formatNotifTimeArabic(item.timestampMs)}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-600 line-clamp-2 leading-relaxed">
+                                {item.body}
+                              </p>
+                            </div>
+                            {isUnread && (
+                              <span
+                                className="w-2 h-2 rounded-full bg-[#C89020] shrink-0 mt-1.5"
+                                aria-label="غير مقروء"
+                              />
+                            )}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {(telegramInviteUrl || ntfyUrl) && (
+                    <div className="px-4 py-2.5 bg-[#FBF9F4] border-t border-[#E8DFC8] flex flex-wrap items-center gap-2 text-[11px]">
+                      <span className="text-slate-600 font-medium">تنبيهات الجوال الخارجية:</span>
+                      {telegramInviteUrl && (
+                        <a
+                          href={telegramInviteUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#0F5A45] text-white font-semibold hover:bg-[#0B4635]"
+                        >
+                          <span>قناة تيليجرام</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                      {ntfyUrl && (
+                        <a
+                          href={ntfyUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#C89020] bg-white text-[#9E6B0D] font-semibold hover:bg-[#F5EFE0]"
+                        >
+                          <span>تطبيق ntfy</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {showStudentLinks && onOpenAccount && (
             <button

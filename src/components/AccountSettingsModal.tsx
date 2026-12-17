@@ -398,13 +398,15 @@ export function AccountSettingsModal({
                           setPushSupport(getPushSupportInfo());
                           if (res.status === 'enabled') {
                             setPushEnabled(true);
-                            setSuccessMsg('تم تفعيل إشعارات المحاضرات والاختبارات لهذا الجهاز.');
+                            setSuccessMsg(
+                              res.backgroundPush
+                                ? 'تم تفعيل إشعارات الخلفية والمتصفح لهذا الجهاز بنجاح.'
+                                : 'تم تفعيل إشعارات المتصفح داخل المنصة بنجاح.'
+                            );
                           } else if (res.status === 'denied') {
                             setErrorMsg('تم حظر إذن الإشعارات في المتصفح.');
-                          } else if (res.status === 'missing_vapid') {
-                            setErrorMsg('مفتاح إشعارات الويب (VAPID) غير مضبوط في إعدادات الموقع.');
                           } else {
-                            setErrorMsg('المتصفح الحالي لا يدعم إشعارات الخلفية.');
+                            setErrorMsg('المتصفح الحالي لا يدعم إشعارات الويب.');
                           }
                         }
                       } catch {

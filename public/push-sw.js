@@ -6,7 +6,7 @@ self.addEventListener('push', (event) => {
     payload = event.data.json() || {};
   } catch {
     try {
-      payload = { notification: { body: event.data.text() } };
+      payload = { body: event.data.text() };
     } catch {
       payload = {};
     }
@@ -14,13 +14,14 @@ self.addEventListener('push', (event) => {
 
   const notif = payload.notification || {};
   const data = payload.data || {};
-  const title = notif.title || data.title || 'أكاديمية زلفى للعلم الشرعي';
+  const title = payload.title || notif.title || data.title || 'أكاديمية زلفى للعلم الشرعي';
   const body =
+    payload.body ||
     notif.body ||
     data.body ||
     'يتوفر محتوى علمي جديد الآن في منصة أكاديمية زلفى.';
-  const targetUrl = data.url || notif.click_action || '/#/';
-  const tag = data.tag || notif.tag || 'zulfi-academy-alert';
+  const targetUrl = payload.url || data.url || notif.click_action || '/#/';
+  const tag = payload.tag || data.tag || notif.tag || 'zulfi-academy-alert';
 
   event.waitUntil(
     self.registration.showNotification(title, {

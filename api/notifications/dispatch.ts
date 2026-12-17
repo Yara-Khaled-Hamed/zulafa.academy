@@ -3,7 +3,10 @@ import {
   authorizeDispatchRequest,
   classifyNotificationError,
   dispatchDueNotifications,
-  dispatchManualCohortNotification,
+  dispatchFreeMultiChannelNotification,
+  getOrCreateVapidKeys,
+  type TelegramTargetInput,
+  type WebPushTargetInput,
 } from '../_lib/notifications.js';
 
 type VercelLikeReq = IncomingMessage & { body?: unknown };
@@ -22,7 +25,7 @@ async function readJsonBody(req: VercelLikeReq): Promise<Record<string, unknown>
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer));
-    if (chunks.reduce((acc, b) => acc + b.length, 0) > 65536) break;
+    if (chunks.reduce((acc, b) => acc + b.length, 0) > 512 * 1024) break;
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
@@ -52,31 +55,61 @@ export default async function handler(req: VercelLikeReq, res: ServerResponse) {
   }
 
   const body = await readJsonBody(req);
-  const action = body.action === 'manual' ? 'manual' : 'auto';
+  const action =
+    body.action === 'broadcast'
+      ? 'broadcast'
+      : body.action === 'get-vapid-pair'
+      ? 'get-vapid-pair'
+      : 'auto';
 
   try {
-    if (action === 'manual') {
+    if (action === 'get-vapid-pair') {
       if (authCheck.mode !== 'admin') {
-        sendJson(res, 403, { error: 'الإرسال اليدوي متاح للمشرفين فقط.' });
+        sendJson(res, 403, { error: 'هذه الصلاحية للمشرفين فقط.' });
+        return;
+      }
+      const bundle = getOrCreateVapidKeys();
+      sendJson(res, 200, {
+        ok: true,
+        publicKey: bundle.publicKey,
+        privateKey: bundle.privateKey,
+        persistent: bundle.persistent,
+      });
+      return;
+    }
+
+    if (action === 'broadcast') {
+      if (authCheck.mode !== 'admin') {
+        sendJson(res, 403, { error: 'الإرسال المباشر متاح للمشرفين فقط.' });
         return;
       }
       const title = typeof body.title === 'string' ? body.title.trim() : '';
       const messageBody = typeof body.body === 'string' ? body.body.trim() : '';
-      const cohortId = typeof body.cohortId === 'string' ? body.cohortId.trim() : 'all';
       const url = typeof body.url === 'string' ? body.url.trim() : '/#/';
+      const appOrigin = typeof body.appOrigin === 'string' ? body.appOrigin.trim() : undefined;
+      const tag = typeof body.tag === 'string' ? body.tag.trim() : undefined;
 
       if (title.length < 2 || messageBody.length < 2) {
         sendJson(res, 400, { error: 'يرجى إدخال عنوان ونص الإشعار قبل الإرسال.' });
         return;
       }
 
-      const result = await dispatchManualCohortNotification({
-        cohortId,
+      const result = await dispatchFreeMultiChannelNotification({
         title,
         body: messageBody,
         url,
+        appOrigin,
+        tag,
+        webPushTargets: Array.isArray(body.webPushTargets)
+          ? (body.webPushTargets as WebPushTargetInput[])
+          : [],
+        ntfyTopics: Array.isArray(body.ntfyTopics) ? (body.ntfyTopics as string[]) : [],
+        telegramTargets: Array.isArray(body.telegramTargets)
+          ? (body.telegramTargets as TelegramTargetInput[])
+          : [],
       });
-      sendJson(res, 200, { ok: true, mode: 'manual', ...result });
+
+      sendJson(res, 200, { ok: true, mode: 'broadcast', ...result });
       return;
     }
 

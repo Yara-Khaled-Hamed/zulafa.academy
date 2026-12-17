@@ -32,15 +32,19 @@ import { invalidateCohortCatalog } from './offlineMedia';
 import { sanitizeEmailInput } from './scheduleUtils';
 import {
   FIELD_LIMITS,
+  type AcademyAnnouncement,
   type AdminEmailEntry,
   type AdminRecord,
   type Cohort,
   type CohortLevelSchedulesMap,
+  type CohortNotificationConfig,
+  type CohortNotificationMeta,
   type Lecture,
   type LectureMaterial,
   type LevelScheduleSlot,
   type LevelWeeklySchedule,
   type PreEnrolledStudent,
+  type PushSubscriptionRecord,
   type Quiz,
   type QuizQuestion,
   type QuizSubmission,
@@ -60,13 +64,22 @@ const COHORT_LEVELS_MARKER = '[[ZULFI_LEVELS]]';
 const LECTURE_LEVEL_MARKER = '[[ZULFI_LEVEL]]';
 const SCHEDULE_META_TITLE = '__ZULFI_LEVEL_SCHEDULES__';
 const LEVEL_SCHEDULES_MARKER = '[[ZULFI_LEVEL_SCHEDULES]]';
+const NOTIF_META_TITLE = '__ZULFI_NOTIF_META__';
+const NOTIF_META_MARKER = '[[ZULFI_NOTIF_META]]';
 
 const cohortSchedulesCache = new Map<string, CohortLevelSchedulesMap>();
 const cohortScheduleDocIds = new Map<string, string>();
+const cohortNotifMetaCache = new Map<string, CohortNotificationMeta>();
+const cohortNotifDocIds = new Map<string, string>();
 
 function makeScheduleDocId(cohortId: string): string {
   const safe = cohortId.replace(/[^a-zA-Z0-9_-]/g, '_');
   return `sched_${safe}`.slice(0, FIELD_LIMITS.maxIdLength);
+}
+
+function makeNotifMetaDocId(cohortId: string): string {
+  const safe = cohortId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `notif_${safe}`.slice(0, FIELD_LIMITS.maxIdLength);
 }
 
 function isScheduleMetaLecture(data: Pick<Lecture, 'title' | 'summary'>): boolean {
@@ -74,6 +87,73 @@ function isScheduleMetaLecture(data: Pick<Lecture, 'title' | 'summary'>): boolea
     data.title === SCHEDULE_META_TITLE ||
     String(data.summary || '').startsWith(LEVEL_SCHEDULES_MARKER)
   );
+}
+
+function isNotifMetaLecture(data: Pick<Lecture, 'title' | 'summary'>): boolean {
+  return (
+    data.title === NOTIF_META_TITLE ||
+    String(data.summary || '').startsWith(NOTIF_META_MARKER)
+  );
+}
+
+function unpackCohortNotifMeta(rawSummary: string | undefined, cohortId: string): CohortNotificationMeta {
+  const raw = String(rawSummary || '');
+  const idx = raw.indexOf(NOTIF_META_MARKER);
+  if (idx === -1) return { config: {}, announcements: [] };
+  const payload = raw.slice(idx + NOTIF_META_MARKER.length).trim();
+  try {
+    const parsed = JSON.parse(payload) as {
+      c?: { n?: string; tc?: string; tu?: string };
+      a?: Array<{ i?: string; t?: string; b?: string; u?: string; d?: string }>;
+    };
+    const config: CohortNotificationConfig = {};
+    if (parsed?.c?.n && typeof parsed.c.n === 'string') config.ntfyTopic = parsed.c.n.trim();
+    if (parsed?.c?.tc && typeof parsed.c.tc === 'string') config.telegramChatId = parsed.c.tc.trim();
+    if (parsed?.c?.tu && typeof parsed.c.tu === 'string') config.telegramInviteUrl = parsed.c.tu.trim();
+
+    const announcements: AcademyAnnouncement[] = Array.isArray(parsed?.a)
+      ? parsed.a
+          .filter((item) => item && typeof item.t === 'string' && typeof item.b === 'string')
+          .map((item, i) => ({
+            id: String(item.i || `ann_${i}`),
+            cohortId,
+            title: String(item.t || '').slice(0, 120),
+            body: String(item.b || '').slice(0, 320),
+            url: typeof item.u === 'string' && item.u.startsWith('/') ? item.u : '/#/',
+            createdAt: String(item.d || new Date().toISOString()),
+          }))
+      : [];
+
+    return { config, announcements };
+  } catch {
+    return { config: {}, announcements: [] };
+  }
+}
+
+function packCohortNotifMeta(meta: CohortNotificationMeta): string {
+  const c: { n?: string; tc?: string; tu?: string } = {};
+  if (meta.config.ntfyTopic?.trim()) c.n = meta.config.ntfyTopic.trim().slice(0, 80);
+  if (meta.config.telegramChatId?.trim()) c.tc = meta.config.telegramChatId.trim().slice(0, 100);
+  if (meta.config.telegramInviteUrl?.trim()) c.tu = meta.config.telegramInviteUrl.trim().slice(0, 200);
+
+  let announcements = [...(meta.announcements || [])].slice(0, 12);
+  const buildEncoded = (items: AcademyAnnouncement[]) => {
+    const a = items.map((item) => ({
+      i: item.id.slice(0, 40),
+      t: item.title.slice(0, 120),
+      b: item.body.slice(0, 320),
+      u: item.url.startsWith('/') ? item.url.slice(0, 120) : '/#/',
+      d: item.createdAt.slice(0, 40),
+    }));
+    return `${NOTIF_META_MARKER}${JSON.stringify({ c, a })}`;
+  };
+
+  let encoded = buildEncoded(announcements);
+  while (encoded.length > FIELD_LIMITS.summaryMax && announcements.length > 0) {
+    announcements = announcements.slice(0, announcements.length - 1);
+    encoded = buildEncoded(announcements);
+  }
+  return encoded;
 }
 
 function normalizeScheduleSlots(rawSlots: unknown): LevelScheduleSlot[] {
@@ -161,6 +241,19 @@ function packLevelSchedulesSummary(map: CohortLevelSchedulesMap): string {
 export function getCachedCohortLevelSchedules(cohortId: string): CohortLevelSchedulesMap {
   if (!cohortId) return {};
   return cohortSchedulesCache.get(cohortId) || {};
+}
+
+export function getCachedCohortNotificationMeta(cohortId: string): CohortNotificationMeta {
+  if (!cohortId) return { config: {}, announcements: [] };
+  return cohortNotifMetaCache.get(cohortId) || { config: {}, announcements: [] };
+}
+
+export function getAllCachedCohortNotificationMetas(): Record<string, CohortNotificationMeta> {
+  const out: Record<string, CohortNotificationMeta> = {};
+  cohortNotifMetaCache.forEach((val, key) => {
+    out[key] = val;
+  });
+  return out;
 }
 
 export function getAllCachedLevelSchedules(): Record<string, CohortLevelSchedulesMap> {
@@ -1133,14 +1226,142 @@ export async function deleteCohort(cohortId: string): Promise<void> {
   try {
     await withFirestoreRetry(() => deleteDoc(doc(db, 'cohorts', cohortId)));
     const schedDocId = cohortScheduleDocIds.get(cohortId) || makeScheduleDocId(cohortId);
+    const notifDocId = cohortNotifDocIds.get(cohortId) || makeNotifMetaDocId(cohortId);
     await deleteDoc(doc(db, 'lectures', schedDocId)).catch(() => {});
+    await deleteDoc(doc(db, 'lectures', notifDocId)).catch(() => {});
     cohortScheduleDocIds.delete(cohortId);
     cohortSchedulesCache.delete(cohortId);
+    cohortNotifDocIds.delete(cohortId);
+    cohortNotifMetaCache.delete(cohortId);
     invalidateMemoryPrefix('cohorts:');
     invalidateMemoryPrefix(`cohort:${cohortId}`);
     invalidateCohortCatalog(cohortId);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveCohortNotificationMeta(input: {
+  cohortId: string;
+  config?: CohortNotificationConfig;
+  appendAnnouncement?: Omit<AcademyAnnouncement, 'id' | 'cohortId' | 'createdAt'>;
+}): Promise<CohortNotificationMeta> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يرجى تسجيل الدخول كمشرف.');
+
+  const docId = cohortNotifDocIds.get(input.cohortId) || makeNotifMetaDocId(input.cohortId);
+  const docRef = doc(db, 'lectures', docId);
+  const path = `lectures/${docId}`;
+
+  try {
+    const existingSnap = await withFirestoreRetry(() => getDoc(docRef));
+    const current: CohortNotificationMeta = existingSnap.exists()
+      ? unpackCohortNotifMeta(
+          (existingSnap.data() as { summary?: string }).summary,
+          input.cohortId
+        )
+      : getCachedCohortNotificationMeta(input.cohortId);
+
+    const nextConfig: CohortNotificationConfig =
+      input.config !== undefined ? { ...input.config } : { ...current.config };
+
+    const nextAnnouncements = [...(current.announcements || [])];
+    if (input.appendAnnouncement) {
+      nextAnnouncements.unshift({
+        id: `ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        cohortId: input.cohortId,
+        title: clampString(input.appendAnnouncement.title, 120),
+        body: clampString(input.appendAnnouncement.body, 320),
+        url: input.appendAnnouncement.url.startsWith('/')
+          ? input.appendAnnouncement.url.slice(0, 120)
+          : '/#/',
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    const nextMeta: CohortNotificationMeta = {
+      config: nextConfig,
+      announcements: nextAnnouncements.slice(0, 12),
+    };
+    const packedSummary = packCohortNotifMeta(nextMeta);
+
+    if (existingSnap.exists()) {
+      await withFirestoreRetry(() =>
+        updateDoc(docRef, {
+          summary: packedSummary,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    } else {
+      const baseDate = new Date('2020-01-01T00:00:00.000Z');
+      await withFirestoreRetry(() =>
+        setDoc(docRef, {
+          cohortId: input.cohortId,
+          title: NOTIF_META_TITLE,
+          subject: 'مادة المنهج',
+          lecturerName: 'إشعارات الدفعة',
+          orderIndex: 0,
+          releaseAt: baseDate.toISOString(),
+          releaseTimestamp: Timestamp.fromDate(baseDate),
+          durationMinutes: 1,
+          videoUrl: '',
+          audioUrl: '',
+          summary: packedSummary,
+          materials: [],
+          isPublished: true,
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+
+    cohortNotifDocIds.set(input.cohortId, docId);
+    cohortNotifMetaCache.set(input.cohortId, nextMeta);
+    invalidateMemoryPrefix('lectures:');
+    invalidateCohortCatalog(input.cohortId);
+    return nextMeta;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function listPushSubscriptionsForCohort(
+  cohortId: string
+): Promise<PushSubscriptionRecord[]> {
+  const path = 'pushSubscriptions';
+  try {
+    const q =
+      cohortId === 'all'
+        ? query(collection(db, path), where('enabled', '==', true), limit(1000))
+        : query(
+            collection(db, path),
+            where('cohortId', '==', cohortId),
+            where('enabled', '==', true),
+            limit(1000)
+          );
+    const snap = await withFirestoreRetry(() => getDocs(q));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<PushSubscriptionRecord, 'id'>) }))
+      .filter((item) => item.enabled === true && typeof item.token === 'string' && item.token.length >= 20);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function disableStalePushSubscriptions(docIds: string[]): Promise<void> {
+  if (!docIds || docIds.length === 0) return;
+  try {
+    const batch = writeBatch(db);
+    for (const id of docIds.slice(0, 400)) {
+      batch.update(doc(db, 'pushSubscriptions', id), {
+        enabled: false,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await withFirestoreRetry(() => batch.commit());
+  } catch {
+    // Non-critical cleanup failure
   }
 }
 
@@ -1740,6 +1961,7 @@ export async function listLecturesForCohort(
         const snap = await withFirestoreRetry(() => getDocs(q));
         const list: Lecture[] = [];
         let foundSchedules: CohortLevelSchedulesMap | null = null;
+        let foundNotifMeta: CohortNotificationMeta | null = null;
         for (const d of snap.docs) {
           const data = d.data() as Omit<Lecture, 'id'>;
           if (isScheduleMetaLecture(data)) {
@@ -1747,9 +1969,15 @@ export async function listLecturesForCohort(
             cohortScheduleDocIds.set(cohortId, d.id);
             continue;
           }
+          if (isNotifMetaLecture(data)) {
+            foundNotifMeta = unpackCohortNotifMeta(data.summary, cohortId);
+            cohortNotifDocIds.set(cohortId, d.id);
+            continue;
+          }
           list.push(hydrateLectureDoc(d.id, data));
         }
         cohortSchedulesCache.set(cohortId, foundSchedules || {});
+        cohortNotifMetaCache.set(cohortId, foundNotifMeta || { config: {}, announcements: [] });
         return list.sort(
           (a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt)
         );
@@ -1771,10 +1999,19 @@ export async function listAllLectures(forceRefresh = false): Promise<Lecture[]> 
         const rawList = await fetchAllCollectionDocsPaginated<Omit<Lecture, 'id'>>(path, 1500);
         const list: Lecture[] = [];
         const foundByCohort = new Map<string, CohortLevelSchedulesMap>();
+        const foundNotifByCohort = new Map<string, CohortNotificationMeta>();
         for (const item of rawList) {
           if (isScheduleMetaLecture(item)) {
             foundByCohort.set(item.cohortId, unpackLevelSchedulesSummary(item.summary));
             cohortScheduleDocIds.set(item.cohortId, item.id);
+            continue;
+          }
+          if (isNotifMetaLecture(item)) {
+            foundNotifByCohort.set(
+              item.cohortId,
+              unpackCohortNotifMeta(item.summary, item.cohortId)
+            );
+            cohortNotifDocIds.set(item.cohortId, item.id);
             continue;
           }
           list.push(hydrateLectureDoc(item.id, item));
@@ -1782,6 +2019,10 @@ export async function listAllLectures(forceRefresh = false): Promise<Lecture[]> 
         cohortSchedulesCache.clear();
         foundByCohort.forEach((schedMap, cId) => {
           cohortSchedulesCache.set(cId, schedMap);
+        });
+        cohortNotifMetaCache.clear();
+        foundNotifByCohort.forEach((notifMeta, cId) => {
+          cohortNotifMetaCache.set(cId, notifMeta);
         });
         return list.sort(
           (a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt)

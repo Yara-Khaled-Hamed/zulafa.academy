@@ -1,8 +1,9 @@
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, X } from 'lucide-react';
 import { deleteUser, onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth } from './lib/firebase';
 import {
+  showLocalBrowserNotification,
   subscribeForegroundPushMessages,
   syncPushSubscriptionIfGranted,
   type ForegroundPushPayload,
@@ -12,6 +13,7 @@ import {
   clearAcademyMemoryCache,
   createOrUpdateStudentProfile,
   getCachedCohortLevelSchedules,
+  getCachedCohortNotificationMeta,
   getCohortById,
   getPreEnrolledStudent,
   getStudentProfile,
@@ -60,6 +62,7 @@ const AdminConsole = lazyWithRetry(loadAdminConsole);
 const AccountSettingsModal = lazyWithRetry(loadAccountSettingsModal);
 
 import type {
+  AppNotificationItem,
   Cohort,
   CohortLevelSchedulesMap,
   Lecture,
@@ -155,6 +158,9 @@ function ZulfiAcademyApp() {
   const [dataLoading, setDataLoading] = useState(false);
   const [externalAuthError, setExternalAuthError] = useState('');
   const [foregroundNotice, setForegroundNotice] = useState<ForegroundPushPayload | null>(null);
+  const [notifNowMs, setNotifNowMs] = useState(() => Date.now());
+  const [notifMetaTick, setNotifMetaTick] = useState(0);
+  const [seenNotificationIds, setSeenNotificationIds] = useState<Set<string>>(() => new Set());
 
   const [navState, setNavState] = useState<ZulfiNavState>(INITIAL_NAV_STATE);
   const navStateRef = useRef<ZulfiNavState>(INITIAL_NAV_STATE);
@@ -834,12 +840,16 @@ function ZulfiAcademyApp() {
           .catch(() => {});
         return;
       }
+      if (scope === 'lectures' || scope === 'schedules') {
+        setNotifMetaTick((n) => n + 1);
+      }
       if ((scope === 'lectures' || scope === 'schedules') && targetCohortId) {
         void listLecturesForCohort(targetCohortId, false, false)
           .then((lecList) => {
             const nextSchedules = getCachedCohortLevelSchedules(targetCohortId);
             setLectures(lecList);
             setCohortLevelSchedules(nextSchedules);
+            setNotifMetaTick((n) => n + 1);
             saveCohortCatalog(targetCohortId, {
               cohort: activeCohort,
               lectures: lecList,
@@ -868,7 +878,7 @@ function ZulfiAcademyApp() {
         preferredSupervisorCohortId: supervisorCohortId,
         silent: true,
         forceRefresh: true,
-      });
+      }).then(() => setNotifMetaTick((n) => n + 1));
     },
     [
       activeCohort,
@@ -964,6 +974,153 @@ function ZulfiAcademyApp() {
 
   const activePushCohortId = studentProfile?.cohortId || selectedSupervisorCohort?.id || '';
 
+  const cohortNotifMeta = useMemo(() => {
+    void lectures.length;
+    void notifMetaTick;
+    return getCachedCohortNotificationMeta(activePushCohortId);
+  }, [activePushCohortId, lectures.length, notifMetaTick]);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      setSeenNotificationIds(new Set());
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(`zulfi_seen_notifs_${user.uid}`);
+      const parsed = raw ? (JSON.parse(raw) as string[]) : [];
+      setSeenNotificationIds(new Set(Array.isArray(parsed) ? parsed : []));
+    } catch {
+      setSeenNotificationIds(new Set());
+    }
+  }, [user?.uid]);
+
+  const markNotificationsSeen = useCallback(
+    (ids: string[]) => {
+      if (!user?.uid || ids.length === 0) return;
+      setSeenNotificationIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.add(id);
+        try {
+          localStorage.setItem(
+            `zulfi_seen_notifs_${user.uid}`,
+            JSON.stringify(Array.from(next).slice(-200))
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    [user?.uid]
+  );
+
+  useEffect(() => {
+    if (!canViewPortal) return;
+    setNotifNowMs(Date.now());
+    const interval = window.setInterval(() => setNotifNowMs(Date.now()), 30_000);
+    const onFocus = () => setNotifNowMs(Date.now());
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [canViewPortal]);
+
+  const appNotifications = useMemo<AppNotificationItem[]>(() => {
+    if (!canViewPortal) return [];
+    const items: AppNotificationItem[] = [];
+    const recentCutoffMs = notifNowMs - 14 * 24 * 60 * 60 * 1000;
+
+    for (const lec of lectures) {
+      if (!lec.isPublished) continue;
+      const relMs = Date.parse(lec.releaseAt);
+      if (Number.isFinite(relMs) && relMs <= notifNowMs && relMs >= recentCutoffMs) {
+        items.push({
+          id: `lec_${lec.id}`,
+          kind: 'lecture',
+          title: `محاضرة جديدة في ${lec.subject}`,
+          body: `${lec.title} — متاحة الآن للاستماع والمشاهدة.`,
+          url: `/#/lecture/${encodeURIComponent(lec.id)}`,
+          timestampMs: relMs,
+        });
+      }
+    }
+
+    for (const qz of quizzes) {
+      if (!qz.isPublished) continue;
+      const openMs = Date.parse(qz.openAt);
+      const closeMs = Date.parse(qz.closeAt);
+      if (Number.isFinite(openMs) && openMs <= notifNowMs && (!Number.isFinite(closeMs) || closeMs > notifNowMs)) {
+        items.push({
+          id: `quiz_${qz.id}`,
+          kind: 'quiz',
+          title: 'اختبار متاح الآن',
+          body: `${qz.title} — يُرجى الدخول وحل الاختبار قبل إغلاقه.`,
+          url: `/#/quiz/${encodeURIComponent(qz.id)}`,
+          timestampMs: openMs,
+        });
+      }
+    }
+
+    for (const ann of cohortNotifMeta.announcements) {
+      const createdMs = Date.parse(ann.createdAt);
+      items.push({
+        id: `ann_${ann.id}`,
+        kind: 'announcement',
+        title: ann.title,
+        body: ann.body,
+        url: ann.url || '/#/',
+        timestampMs: Number.isFinite(createdMs) ? createdMs : notifNowMs,
+      });
+    }
+
+    return items.sort((a, b) => b.timestampMs - a.timestampMs).slice(0, 20);
+  }, [canViewPortal, cohortNotifMeta.announcements, lectures, notifNowMs, quizzes]);
+
+  useEffect(() => {
+    if (!canViewPortal || !user?.uid || appNotifications.length === 0) return;
+    const storageKey = `zulfi_browser_notified_${user.uid}`;
+    let notifiedSet: Set<string>;
+    try {
+      const raw = localStorage.getItem(storageKey);
+      notifiedSet = new Set(raw ? (JSON.parse(raw) as string[]) : []);
+    } catch {
+      notifiedSet = new Set();
+    }
+
+    const freshCutoffMs = notifNowMs - 48 * 60 * 60 * 1000;
+    const newlyDue = appNotifications.filter(
+      (item) => item.timestampMs >= freshCutoffMs && !notifiedSet.has(item.id)
+    );
+
+    if (newlyDue.length === 0) return;
+
+    const latest = newlyDue[0];
+    setForegroundNotice({
+      title: latest.title,
+      body: latest.body,
+      url: latest.url,
+    });
+
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      void showLocalBrowserNotification({
+        title: latest.title,
+        body: latest.body,
+        url: latest.url,
+        tag: latest.id,
+      });
+    }
+
+    for (const item of appNotifications) {
+      notifiedSet.add(item.id);
+    }
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(Array.from(notifiedSet).slice(-250)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [appNotifications, canViewPortal, notifNowMs, user?.uid]);
+
   useEffect(() => {
     if (!canViewPortal || !user?.uid || !activePushCohortId) return;
 
@@ -1031,6 +1188,19 @@ function ZulfiAcademyApp() {
         adminUnlocked={adminUnlocked}
         hasProfile={studentReady}
         activeSection={navState.activeSection}
+        notifications={appNotifications}
+        seenNotificationIds={seenNotificationIds}
+        cohortNotifConfig={cohortNotifMeta.config}
+        onSelectNotification={(item) => {
+          markNotificationsSeen([item.id]);
+          const parsed = parseNavHashTarget(item.url);
+          if (parsed) {
+            pushNavState(() => ({ ...parsed, accountModalOpen: false }));
+          }
+        }}
+        onMarkAllNotificationsRead={() => {
+          markNotificationsSeen(appNotifications.map((n) => n.id));
+        }}
         onNavigate={(section) => {
           if (user) {
             pushNavState(() => ({
@@ -1158,6 +1328,7 @@ function ZulfiAcademyApp() {
               student={effectiveStudentViewProfile}
               cohort={activeCohort || selectedSupervisorCohort}
               levelSchedules={cohortLevelSchedules}
+              cohortNotifConfig={cohortNotifMeta.config}
               lectures={lectures}
               quizzes={quizzes}
               submissions={submissions}

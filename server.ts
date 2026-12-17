@@ -8,7 +8,10 @@ import {
   authorizeDispatchRequest,
   classifyNotificationError,
   dispatchDueNotifications,
-  dispatchManualCohortNotification,
+  dispatchFreeMultiChannelNotification,
+  getOrCreateVapidKeys,
+  type TelegramTargetInput,
+  type WebPushTargetInput,
 } from './api/_lib/notifications.js';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -383,7 +386,7 @@ function buildAcademySystemInstruction(ctx?: ChatContextInput): string {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '64kb' }));
+  app.use(express.json({ limit: '512kb' }));
 
   app.post('/api/chat', async (req: Request, res: Response) => {
     const body = (req.body || {}) as {
@@ -503,6 +506,16 @@ async function startServer() {
     }
   });
 
+  app.get('/api/notifications/public-key', (_req: Request, res: Response) => {
+    const bundle = getOrCreateVapidKeys();
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({
+      publicKey: bundle.publicKey,
+      persistent: bundle.persistent,
+      hasEnvTelegramToken: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
+    });
+  });
+
   app.post('/api/notifications/dispatch', async (req: Request, res: Response) => {
     const authCheck = await authorizeDispatchRequest(req.headers.authorization);
     if (authCheck.ok === false) {
@@ -512,36 +525,69 @@ async function startServer() {
 
     const body = (req.body || {}) as {
       action?: unknown;
-      cohortId?: unknown;
       title?: unknown;
       body?: unknown;
       url?: unknown;
+      appOrigin?: unknown;
+      tag?: unknown;
+      webPushTargets?: unknown;
+      ntfyTopics?: unknown;
+      telegramTargets?: unknown;
     };
-    const action = body.action === 'manual' ? 'manual' : 'auto';
+    const action =
+      body.action === 'broadcast'
+        ? 'broadcast'
+        : body.action === 'get-vapid-pair'
+        ? 'get-vapid-pair'
+        : 'auto';
 
     try {
-      if (action === 'manual') {
+      if (action === 'get-vapid-pair') {
         if (authCheck.mode !== 'admin') {
-          res.status(403).json({ error: 'الإرسال اليدوي متاح للمشرفين فقط.' });
+          res.status(403).json({ error: 'هذه الصلاحية للمشرفين فقط.' });
+          return;
+        }
+        const bundle = getOrCreateVapidKeys();
+        res.json({
+          ok: true,
+          publicKey: bundle.publicKey,
+          privateKey: bundle.privateKey,
+          persistent: bundle.persistent,
+        });
+        return;
+      }
+
+      if (action === 'broadcast') {
+        if (authCheck.mode !== 'admin') {
+          res.status(403).json({ error: 'الإرسال المباشر متاح للمشرفين فقط.' });
           return;
         }
         const title = typeof body.title === 'string' ? body.title.trim() : '';
         const messageBody = typeof body.body === 'string' ? body.body.trim() : '';
-        const cohortId = typeof body.cohortId === 'string' ? body.cohortId.trim() : 'all';
         const url = typeof body.url === 'string' ? body.url.trim() : '/#/';
+        const appOrigin = typeof body.appOrigin === 'string' ? body.appOrigin.trim() : undefined;
+        const tag = typeof body.tag === 'string' ? body.tag.trim() : undefined;
 
         if (title.length < 2 || messageBody.length < 2) {
           res.status(400).json({ error: 'يرجى إدخال عنوان ونص الإشعار قبل الإرسال.' });
           return;
         }
 
-        const result = await dispatchManualCohortNotification({
-          cohortId,
+        const result = await dispatchFreeMultiChannelNotification({
           title,
           body: messageBody,
           url,
+          appOrigin,
+          tag,
+          webPushTargets: Array.isArray(body.webPushTargets)
+            ? (body.webPushTargets as WebPushTargetInput[])
+            : [],
+          ntfyTopics: Array.isArray(body.ntfyTopics) ? (body.ntfyTopics as string[]) : [],
+          telegramTargets: Array.isArray(body.telegramTargets)
+            ? (body.telegramTargets as TelegramTargetInput[])
+            : [],
         });
-        res.json({ ok: true, mode: 'manual', ...result });
+        res.json({ ok: true, mode: 'broadcast', ...result });
         return;
       }
 

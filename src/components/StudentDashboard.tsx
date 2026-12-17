@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  ExternalLink,
   HardDriveDownload,
   Lock,
   Play,
@@ -40,6 +41,7 @@ import {
   SUBJECT_OPTIONS,
   type Cohort,
   type CohortLevelSchedulesMap,
+  type CohortNotificationConfig,
   type Lecture,
   type Quiz,
   type QuizSubmission,
@@ -58,6 +60,7 @@ interface StudentDashboardProps {
   student: StudentProfile;
   cohort?: Cohort | null;
   levelSchedules?: CohortLevelSchedulesMap;
+  cohortNotifConfig?: CohortNotificationConfig | null;
   lectures: Lecture[];
   quizzes: Quiz[];
   submissions: QuizSubmission[];
@@ -123,6 +126,7 @@ export function StudentDashboard({
   student,
   cohort,
   levelSchedules,
+  cohortNotifConfig,
   lectures,
   quizzes,
   submissions,
@@ -1024,8 +1028,13 @@ export function StudentDashboard({
           {!supervisorCohortMode &&
             student.cohortId &&
             !pushDismissed &&
-            !pushEnabledLocally &&
-            (pushSupport.supported || pushSupport.needsIosInstall) && (
+            (!pushEnabledLocally ||
+              Boolean(cohortNotifConfig?.telegramInviteUrl) ||
+              Boolean(cohortNotifConfig?.ntfyTopic)) &&
+            (pushSupport.supported ||
+              pushSupport.needsIosInstall ||
+              Boolean(cohortNotifConfig?.telegramInviteUrl) ||
+              Boolean(cohortNotifConfig?.ntfyTopic)) && (
               <div className="bg-[#FFFDF8] border border-[#E8DFC8] rounded-xl p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
                   <Bell className="w-5 h-5 text-[#C89020] shrink-0 mt-0.5" />
@@ -1037,16 +1046,18 @@ export function StudentDashboard({
                       {pushNoticeMsg
                         ? pushNoticeMsg
                         : pushSupport.needsIosInstall
-                        ? 'على الآيفون والآيباد: أضف المنصة أولاً إلى «الشاشة الرئيسية» (Add to Home Screen) من زر المشاركة ثم افتحها لتفعيل الإشعارات.'
+                        ? 'على الآيفون والآيباد: أضف المنصة إلى «الشاشة الرئيسية» لتفعيل تنبيهات التطبيق، أو اشترك مباشرة عبر قناة تيليجرام / ntfy أدناه.'
                         : pushSupport.permission === 'denied'
-                        ? 'تم حظر الإشعارات في إعدادات المتصفح. اسمح بها من إعدادات الموقع ثم أعد المحاولة.'
-                        : `فعّل التنبيهات ليصلك إشعار فور نزول أي محاضرة جديدة أو فتح اختبار في ${student.cohortName} حتى لو التطبيق مغلق.`}
+                        ? 'تم حظر إشعارات المتصفح في إعدادات الموقع. اسمح بها من الإعدادات أو استخدم قناة تيليجرام / تطبيق ntfy بالأسفل.'
+                        : pushEnabledLocally
+                        ? `تم تفعيل إشعارات المتصفح في ${student.cohortName}. يمكنك أيضاً الاشتراك في تنبيهات الجوال الخارجية:`
+                        : `فعّل التنبيهات ليصلك إشعار فور نزول أي محاضرة جديدة أو فتح اختبار في ${student.cohortName}.`}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  {!pushSupport.needsIosInstall && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {!pushSupport.needsIosInstall && !pushEnabledLocally && pushSupport.supported && (
                     <button
                       type="button"
                       disabled={pushBusy}
@@ -1061,18 +1072,19 @@ export function StudentDashboard({
                           setPushSupport(getPushSupportInfo());
                           if (res.status === 'enabled') {
                             setPushEnabledLocally(true);
+                            setPushNoticeMsg(
+                              res.backgroundPush
+                                ? 'تم تفعيل إشعارات الخلفية والمتصفح لهذا الجهاز بنجاح.'
+                                : 'تم تفعيل تنبيهات المتصفح داخل المنصة بنجاح.'
+                            );
                           } else if (res.status === 'denied') {
                             setPushNoticeMsg('تم رفض إذن الإشعارات من المتصفح.');
-                          } else if (res.status === 'missing_vapid') {
-                            setPushNoticeMsg(
-                              'مفتاح إشعارات الويب غير مضبوط بعد في إعدادات النشر (VAPID Key).'
-                            );
                           } else if (res.status === 'needs_ios_install') {
                             setPushNoticeMsg(
-                              'يرجى إضافة التطبيق إلى الشاشة الرئيسية أولاً لتفعيل الإشعارات.'
+                              'يرجى إضافة التطبيق إلى الشاشة الرئيسية أولاً لتفعيل إشعارات الآيفون.'
                             );
                           } else {
-                            setPushNoticeMsg('المتصفح الحالي لا يدعم إشعارات الخلفية.');
+                            setPushNoticeMsg('المتصفح الحالي لا يدعم تنبيهات الويب.');
                           }
                         } catch {
                           setPushNoticeMsg('تعذر تفعيل الإشعارات حالياً. حاول مرة أخرى.');
@@ -1084,6 +1096,28 @@ export function StudentDashboard({
                     >
                       {pushBusy ? 'جارٍ التفعيل...' : 'تفعيل الإشعارات'}
                     </button>
+                  )}
+                  {cohortNotifConfig?.telegramInviteUrl && (
+                    <a
+                      href={cohortNotifConfig.telegramInviteUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#0F5A45] bg-white text-[#0F5A45] text-xs font-semibold rounded-lg hover:bg-[#F5EFE0] whitespace-nowrap"
+                    >
+                      <span>قناة تيليجرام</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                  {cohortNotifConfig?.ntfyTopic && (
+                    <a
+                      href={`https://ntfy.sh/${encodeURIComponent(cohortNotifConfig.ntfyTopic)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#C89020] bg-white text-[#9E6B0D] text-xs font-semibold rounded-lg hover:bg-[#F5EFE0] whitespace-nowrap"
+                    >
+                      <span>تنبيهات ntfy للجوال</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
                   )}
                   <button
                     type="button"

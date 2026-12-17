@@ -6,17 +6,33 @@ import { getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore, Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
+import {
+  generateVAPIDKeys,
+  sendNotification,
+  setVapidDetails,
+  type PushSubscription as WebPushSubscription,
+} from 'web-push';
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'yarakhaledweschool@gmail.com';
 const INVALID_TOKEN_ERRORS = new Set([
   'messaging/registration-token-not-registered',
   'messaging/invalid-registration-token',
 ]);
+const TMP_VAPID_FILE = '/tmp/zulfi-vapid-keys.json';
 
 interface AppletConfigFile {
   projectId?: string;
   firestoreDatabaseId?: string;
 }
+
+export interface VapidKeyBundle {
+  publicKey: string;
+  privateKey: string;
+  subject: string;
+  persistent: boolean;
+}
+
+let cachedVapidBundle: VapidKeyBundle | null = null;
 
 function readAppletConfig(): AppletConfigFile {
   const getters = [
@@ -48,7 +64,7 @@ function getResolvedProjectInfo() {
     process.env.FIREBASE_DATABASE_ID?.trim() ||
     process.env.VITE_FIREBASE_DATABASE_ID?.trim() ||
     fileCfg.firestoreDatabaseId?.trim() ||
-    '';
+    '(default)';
   return { projectId, databaseId };
 }
 
@@ -69,11 +85,104 @@ export function getAdminDb(): Firestore {
   return getFirestore(app);
 }
 
+export function getOrCreateVapidKeys(): VapidKeyBundle {
+  const envPublic = process.env.VAPID_PUBLIC_KEY?.trim() || '';
+  const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim() || '';
+  const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:admin@zulfa.academy';
+
+  if (envPublic && envPrivate) {
+    cachedVapidBundle = {
+      publicKey: envPublic,
+      privateKey: envPrivate,
+      subject,
+      persistent: true,
+    };
+    return cachedVapidBundle;
+  }
+
+  if (cachedVapidBundle) {
+    return cachedVapidBundle;
+  }
+
+  try {
+    if (fs.existsSync(TMP_VAPID_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(TMP_VAPID_FILE, 'utf8')) as {
+        publicKey?: string;
+        privateKey?: string;
+      };
+      if (parsed.publicKey && parsed.privateKey) {
+        cachedVapidBundle = {
+          publicKey: parsed.publicKey,
+          privateKey: parsed.privateKey,
+          subject,
+          persistent: false,
+        };
+        return cachedVapidBundle;
+      }
+    }
+  } catch {
+    // Regenerate cleanly below
+  }
+
+  const generated = generateVAPIDKeys();
+  try {
+    fs.writeFileSync(
+      TMP_VAPID_FILE,
+      JSON.stringify({ publicKey: generated.publicKey, privateKey: generated.privateKey }),
+      'utf8'
+    );
+  } catch {
+    // Ignore read-only filesystem errors
+  }
+
+  cachedVapidBundle = {
+    publicKey: generated.publicKey,
+    privateKey: generated.privateKey,
+    subject,
+    persistent: false,
+  };
+  return cachedVapidBundle;
+}
+
 function timingSafeMatch(provided: string, expected: string): boolean {
   if (!provided || !expected) return false;
   const a = crypto.createHash('sha256').update(provided).digest();
   const b = crypto.createHash('sha256').update(expected).digest();
   return crypto.timingSafeEqual(a, b);
+}
+
+async function verifyAdminViaCallerFirestoreRest(
+  idToken: string,
+  uid: string,
+  email: string
+): Promise<boolean> {
+  const { projectId, databaseId } = getResolvedProjectInfo();
+  if (!projectId) return false;
+  const dbSegment = encodeURIComponent(databaseId || '(default)');
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${dbSegment}/documents`;
+
+  const checkDoc = async (docPath: string): Promise<boolean> => {
+    try {
+      const resp = await fetch(`${baseUrl}/${docPath}`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+      });
+      return resp.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const checks: Promise<boolean>[] = [checkDoc(`admins/${encodeURIComponent(uid)}`)];
+  if (email) {
+    checks.push(checkDoc(`adminEmails/${encodeURIComponent(email)}`));
+  }
+  const results = await Promise.all(checks);
+  return results.some(Boolean);
 }
 
 export type DispatchAuthResult =
@@ -105,13 +214,8 @@ export async function authorizeDispatchRequest(
       return { ok: true, mode: 'admin', actor: email };
     }
 
-    const db = getAdminDb();
-    const [adminEmailSnap, adminUidSnap] = await Promise.all([
-      email ? db.collection('adminEmails').doc(email).get() : Promise.resolve(null),
-      db.collection('admins').doc(decoded.uid).get(),
-    ]);
-
-    if ((adminEmailSnap && adminEmailSnap.exists) || adminUidSnap.exists) {
+    const isAllowedAdmin = await verifyAdminViaCallerFirestoreRest(token, decoded.uid, email);
+    if (isAllowedAdmin) {
       return { ok: true, mode: 'admin', actor: email || decoded.uid };
     }
 
@@ -140,7 +244,7 @@ export function classifyNotificationError(err: unknown): { status: number; error
     return {
       status: 503,
       error:
-        'استضافة الموقع الحالية لا تملك بيانات اعتماد Google Cloud تلقائياً (ADC). للتشغيل على Vercel يلزم ربط Google Cloud OIDC أو تشغيل الخادم على Firebase App Hosting / Cloud Run.',
+        'ميزة الجدولة السحابية (Firebase Admin) غير مفعلة على هذه الاستضافة، لكن يمكنك الإرسال فوراً مجاناً عبر Web Push أو تيليجرام أو ntfy من لوحة المشرف.',
     };
   }
 
@@ -155,15 +259,7 @@ export function classifyNotificationError(err: unknown): { status: number; error
     return {
       status: 403,
       error:
-        'الخادم لا يملك صلاحية IAM في مشروع Firebase. تأكد من تفعيل Cloud Messaging API ومنح حساب الخدمة صلاحيتي Cloud Datastore User و Firebase Cloud Messaging Admin.',
-    };
-  }
-
-  if (lower.includes('not been used in project') || lower.includes('is disabled')) {
-    return {
-      status: 503,
-      error:
-        'خدمة Firebase Cloud Messaging API غير مفعّلة في مشروع Google Cloud بعد. يرجى تفعيلها من لوحة Google Cloud.',
+        'تعذر الوصول عبر Firebase Admin IAM. استخدم الإرسال المباشر المجاني (Web Push / Telegram / ntfy) الذي يعمل بدون أي صلاحيات سحابية.',
     };
   }
 
@@ -173,6 +269,244 @@ export function classifyNotificationError(err: unknown): { status: number; error
   };
 }
 
+export interface WebPushTargetInput {
+  docId: string;
+  token: string;
+}
+
+export interface TelegramTargetInput {
+  chatId: string;
+  botToken?: string;
+}
+
+export interface MultiChannelDispatchInput {
+  title: string;
+  body: string;
+  url: string;
+  appOrigin?: string;
+  tag?: string;
+  webPushTargets?: WebPushTargetInput[];
+  ntfyTopics?: string[];
+  telegramTargets?: TelegramTargetInput[];
+}
+
+export interface MultiChannelDispatchResult {
+  webPushSent: number;
+  webPushFailed: number;
+  webPushTotal: number;
+  staleDocIds: string[];
+  ntfySent: number;
+  ntfyFailed: number;
+  ntfyErrors: string[];
+  telegramSent: number;
+  telegramFailed: number;
+  telegramErrors: string[];
+}
+
+function parseWebPushSubscription(rawToken: string): WebPushSubscription | null {
+  const trimmed = rawToken.trim();
+  if (!trimmed.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      e?: string;
+      p?: string;
+      a?: string;
+      endpoint?: string;
+      keys?: { p256dh?: string; auth?: string };
+    };
+    const endpoint = parsed.e || parsed.endpoint || '';
+    const p256dh = parsed.p || parsed.keys?.p256dh || '';
+    const auth = parsed.a || parsed.keys?.auth || '';
+    if (!endpoint.startsWith('https://') || !p256dh || !auth) {
+      return null;
+    }
+    return {
+      endpoint,
+      keys: { p256dh, auth },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildAbsoluteTargetUrl(urlPath: string, appOrigin?: string): string {
+  const cleanPath = urlPath.trim().startsWith('/') ? urlPath.trim() : '/#/';
+  const base = (appOrigin || '').trim();
+  if (base && /^https?:\/\//i.test(base)) {
+    return `${base.replace(/\/+$/, '')}${cleanPath}`;
+  }
+  return cleanPath;
+}
+
+export async function dispatchFreeMultiChannelNotification(
+  input: MultiChannelDispatchInput
+): Promise<MultiChannelDispatchResult> {
+  const title = input.title.trim().slice(0, 120);
+  const body = input.body.trim().slice(0, 500);
+  const relUrl = input.url.trim().startsWith('/') ? input.url.trim() : '/#/';
+  const fullUrl = buildAbsoluteTargetUrl(relUrl, input.appOrigin);
+  const tag = (input.tag || `zulfi-${Date.now()}`).slice(0, 80);
+
+  let webPushSent = 0;
+  let webPushFailed = 0;
+  let webPushTotal = 0;
+  const staleDocIds: string[] = [];
+
+  const rawTargets = Array.isArray(input.webPushTargets) ? input.webPushTargets : [];
+  const uniqueSubs = new Map<string, { docId: string; sub: WebPushSubscription }>();
+  for (const item of rawTargets) {
+    if (!item || typeof item.token !== 'string' || typeof item.docId !== 'string') continue;
+    const sub = parseWebPushSubscription(item.token);
+    if (sub && !uniqueSubs.has(sub.endpoint)) {
+      uniqueSubs.set(sub.endpoint, { docId: item.docId, sub });
+    }
+  }
+
+  webPushTotal = uniqueSubs.size;
+  if (uniqueSubs.size > 0) {
+    const vapid = getOrCreateVapidKeys();
+    setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+    const payloadJson = JSON.stringify({
+      title,
+      body,
+      url: relUrl,
+      tag,
+    });
+
+    const entries = Array.from(uniqueSubs.values());
+    const results = await Promise.allSettled(
+      entries.map(async (entry) => {
+        try {
+          await sendNotification(entry.sub, payloadJson, { TTL: 86400 });
+          return { ok: true as const, docId: entry.docId };
+        } catch (err: unknown) {
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          return { ok: false as const, docId: entry.docId, statusCode };
+        }
+      })
+    );
+
+    for (const r of results) {
+      if (r.status === 'fulfilled') {
+        if (r.value.ok) {
+          webPushSent += 1;
+        } else {
+          webPushFailed += 1;
+          if (r.value.statusCode === 404 || r.value.statusCode === 410) {
+            staleDocIds.push(r.value.docId);
+          }
+        }
+      } else {
+        webPushFailed += 1;
+      }
+    }
+  }
+
+  let ntfySent = 0;
+  let ntfyFailed = 0;
+  const ntfyErrors: string[] = [];
+  const uniqueNtfyTopics = Array.from(
+    new Set(
+      (Array.isArray(input.ntfyTopics) ? input.ntfyTopics : [])
+        .map((t) => (typeof t === 'string' ? t.trim() : ''))
+        .filter((t) => /^[a-zA-Z0-9_-]{4,80}$/.test(t))
+    )
+  );
+
+  for (const topic of uniqueNtfyTopics) {
+    try {
+      const resp = await fetch('https://ntfy.sh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topic,
+          title,
+          message: body,
+          ...(fullUrl.startsWith('http') ? { click: fullUrl } : {}),
+          tags: ['mortar_board'],
+          priority: 4,
+        }),
+      });
+      if (resp.ok) {
+        ntfySent += 1;
+      } else {
+        ntfyFailed += 1;
+        ntfyErrors.push(`ntfy (${topic}): HTTP ${resp.status}`);
+      }
+    } catch (err: unknown) {
+      ntfyFailed += 1;
+      ntfyErrors.push(err instanceof Error ? err.message : 'ntfy request failed');
+    }
+  }
+
+  let telegramSent = 0;
+  let telegramFailed = 0;
+  const telegramErrors: string[] = [];
+  const envBotToken = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
+  const uniqueTelegram = new Map<string, { chatId: string; botToken: string }>();
+
+  for (const t of Array.isArray(input.telegramTargets) ? input.telegramTargets : []) {
+    if (!t || typeof t.chatId !== 'string') continue;
+    const chatId = t.chatId.trim();
+    const botToken = (typeof t.botToken === 'string' ? t.botToken.trim() : '') || envBotToken;
+    if (!chatId || !botToken) continue;
+    uniqueTelegram.set(`${botToken}:${chatId}`, { chatId, botToken });
+  }
+
+  for (const target of uniqueTelegram.values()) {
+    try {
+      const lines = [`📢 *${escapeTelegramMarkdown(title)}*`, '', escapeTelegramMarkdown(body)];
+      if (fullUrl.startsWith('http')) {
+        lines.push('', `🔗 [افتح في منصة أكاديمية زلفى](${fullUrl})`);
+      }
+      const resp = await fetch(
+        `https://api.telegram.org/bot${encodeURIComponent(target.botToken)}/sendMessage`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: target.chatId,
+            text: lines.join('\n'),
+            parse_mode: 'Markdown',
+            disable_web_page_preview: false,
+          }),
+        }
+      );
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        description?: string;
+      };
+      if (resp.ok && data.ok) {
+        telegramSent += 1;
+      } else {
+        telegramFailed += 1;
+        telegramErrors.push(data.description || `Telegram HTTP ${resp.status}`);
+      }
+    } catch (err: unknown) {
+      telegramFailed += 1;
+      telegramErrors.push(err instanceof Error ? err.message : 'Telegram request failed');
+    }
+  }
+
+  return {
+    webPushSent,
+    webPushFailed,
+    webPushTotal,
+    staleDocIds,
+    ntfySent,
+    ntfyFailed,
+    ntfyErrors,
+    telegramSent,
+    telegramFailed,
+    telegramErrors,
+  };
+}
+
+function escapeTelegramMarkdown(text: string): string {
+  return text.replace(/([_*`[\]])/g, '\\$1');
+}
+
+// Legacy cron path retained for environments with Google Cloud ADC / IAM
 interface TargetSubscription {
   docId: string;
   token: string;
@@ -195,50 +529,57 @@ async function sendMulticastWithCleanup(
     return { sentCount: 0, failedCount: 0 };
   }
 
-  const uniqueMap = new Map<string, TargetSubscription>();
+  const webPushTargets: WebPushTargetInput[] = [];
+  const fcmTargets: TargetSubscription[] = [];
+
   for (const t of targets) {
-    if (t.token && !uniqueMap.has(t.token)) {
-      uniqueMap.set(t.token, t);
+    if (parseWebPushSubscription(t.token)) {
+      webPushTargets.push(t);
+    } else {
+      fcmTargets.push(t);
     }
   }
-  const uniqueTargets = Array.from(uniqueMap.values());
-  const messaging = getMessaging(app);
 
   let sentCount = 0;
   let failedCount = 0;
   const staleDocIds: string[] = [];
 
-  for (let i = 0; i < uniqueTargets.length; i += 500) {
-    const chunk = uniqueTargets.slice(i, i + 500);
-    const response = await messaging.sendEachForMulticast({
-      tokens: chunk.map((c) => c.token),
-      data: {
-        title: payload.title,
-        body: payload.body,
-        url: payload.url,
-        tag: payload.tag,
-        kind: payload.kind,
-        refId: payload.refId,
-      },
-      webpush: {
-        headers: {
-          Urgency: 'high',
-          TTL: '86400',
-        },
-        fcmOptions: {
-          link: payload.url,
-        },
-      },
+  if (webPushTargets.length > 0) {
+    const wpRes = await dispatchFreeMultiChannelNotification({
+      title: payload.title,
+      body: payload.body,
+      url: payload.url,
+      tag: payload.tag,
+      webPushTargets,
     });
+    sentCount += wpRes.webPushSent;
+    failedCount += wpRes.webPushFailed;
+    staleDocIds.push(...wpRes.staleDocIds);
+  }
 
-    sentCount += response.successCount;
-    failedCount += response.failureCount;
-
-    response.responses.forEach((item, idx) => {
-      if (!item.success && item.error?.code && INVALID_TOKEN_ERRORS.has(item.error.code)) {
-        staleDocIds.push(chunk[idx].docId);
-      }
-    });
+  if (fcmTargets.length > 0) {
+    const messaging = getMessaging(app);
+    for (let i = 0; i < fcmTargets.length; i += 500) {
+      const chunk = fcmTargets.slice(i, i + 500);
+      const response = await messaging.sendEachForMulticast({
+        tokens: chunk.map((c) => c.token),
+        data: {
+          title: payload.title,
+          body: payload.body,
+          url: payload.url,
+          tag: payload.tag,
+          kind: payload.kind,
+          refId: payload.refId,
+        },
+      });
+      sentCount += response.successCount;
+      failedCount += response.failureCount;
+      response.responses.forEach((item, idx) => {
+        if (!item.success && item.error?.code && INVALID_TOKEN_ERRORS.has(item.error.code)) {
+          staleDocIds.push(chunk[idx].docId);
+        }
+      });
+    }
   }
 
   if (staleDocIds.length > 0) {
@@ -293,7 +634,6 @@ export async function dispatchDueNotifications(): Promise<AutoDispatchSummary> {
   const db = getAdminDb();
 
   const nowMs = Date.now();
-  // 4-hour lookback + 2-minute lookahead absorbs cron jitter reliably
   const startTs = Timestamp.fromMillis(nowMs - 4 * 60 * 60 * 1000);
   const endTs = Timestamp.fromMillis(nowMs + 2 * 60 * 1000);
 
@@ -424,53 +764,5 @@ export async function dispatchDueNotifications(): Promise<AutoDispatchSummary> {
     checkedQuizzes: dueQuizzes.length,
     dispatchedItems,
     skippedAlreadySent,
-  };
-}
-
-export async function dispatchManualCohortNotification(input: {
-  cohortId: string;
-  title: string;
-  body: string;
-  url?: string;
-}): Promise<{
-  cohortId: string;
-  totalTargets: number;
-  sentCount: number;
-  failedCount: number;
-}> {
-  const app = getAdminApp();
-  const db = getAdminDb();
-
-  const cohortId = input.cohortId.trim() || 'all';
-  const title = input.title.trim().slice(0, 120);
-  const body = input.body.trim().slice(0, 300);
-  const url = input.url?.trim().startsWith('/') ? input.url.trim() : '/#/';
-
-  const targets = await fetchCohortSubscriptions(db, cohortId);
-  const logId = `manual_${Date.now()}`;
-  const { sentCount, failedCount } = await sendMulticastWithCleanup(db, app, targets, {
-    title,
-    body,
-    url,
-    tag: logId,
-    kind: 'manual',
-    refId: logId,
-  });
-
-  await db.collection('notificationLogs').doc(logId).set({
-    kind: 'manual',
-    refId: logId,
-    cohortId,
-    title,
-    sentCount,
-    failedCount,
-    sentAt: Timestamp.now(),
-  });
-
-  return {
-    cohortId,
-    totalTargets: targets.length,
-    sentCount,
-    failedCount,
   };
 }

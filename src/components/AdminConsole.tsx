@@ -4447,7 +4447,11 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
           )}
 
           {tab === 'notifications' && (
-            <AdminNotificationsTab cohorts={cohorts} onFeedback={setFeedback} />
+            <AdminNotificationsTab
+              cohorts={cohorts}
+              onFeedback={setFeedback}
+              onDataChanged={() => onDataChanged?.('lectures')}
+            />
           )}
         </>
       )}

@@ -178,6 +178,35 @@ export interface PushSubscriptionRecord {
   updatedAt?: Timestamp;
 }
 
+export interface CohortNotificationConfig {
+  ntfyTopic?: string;
+  telegramChatId?: string;
+  telegramInviteUrl?: string;
+}
+
+export interface AcademyAnnouncement {
+  id: string;
+  cohortId: string;
+  title: string;
+  body: string;
+  url: string;
+  createdAt: string;
+}
+
+export interface CohortNotificationMeta {
+  config: CohortNotificationConfig;
+  announcements: AcademyAnnouncement[];
+}
+
+export interface AppNotificationItem {
+  id: string;
+  kind: 'lecture' | 'quiz' | 'announcement';
+  title: string;
+  body: string;
+  url: string;
+  timestampMs: number;
+}
+
 export const FIELD_LIMITS = {
   idPattern: /^[a-zA-Z0-9_-]+$/,
   maxIdLength: 128,

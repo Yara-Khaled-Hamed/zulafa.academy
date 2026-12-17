@@ -5,14 +5,14 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { app, auth, db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
 
-const VAPID_KEY = (import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim();
 const DEVICE_ID_STORAGE_KEY = 'zulfi_push_device_id';
-const PUSH_SYNC_TTL_MS = 24 * 60 * 60 * 1000;
+const PUSH_SYNC_TTL_MS = 12 * 60 * 60 * 1000;
 
 export interface PushSupportInfo {
   supported: boolean;
+  pushManagerSupported: boolean;
   needsIosInstall: boolean;
   permission: NotificationPermission | 'unsupported';
   vapidConfigured: boolean;
@@ -28,6 +28,7 @@ interface LocalPushSyncState {
   enabled: boolean;
   cohortId: string;
   syncedAt: number;
+  webPushActive?: boolean;
 }
 
 function getPushSyncKey(uid: string): string {
@@ -44,6 +45,7 @@ export function readLocalPushSyncState(uid: string): LocalPushSyncState | null {
         enabled: parsed.enabled,
         cohortId: parsed.cohortId,
         syncedAt: typeof parsed.syncedAt === 'number' ? parsed.syncedAt : 0,
+        webPushActive: Boolean(parsed.webPushActive),
       };
     }
     return null;
@@ -102,9 +104,10 @@ export function getPushSupportInfo(): PushSupportInfo {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return {
       supported: false,
+      pushManagerSupported: false,
       needsIosInstall: false,
       permission: 'unsupported',
-      vapidConfigured: Boolean(VAPID_KEY),
+      vapidConfigured: true,
     };
   }
 
@@ -122,10 +125,11 @@ export function getPushSupportInfo(): PushSupportInfo {
   const hasPush = 'PushManager' in window;
 
   return {
-    supported: hasNotification && hasSw && hasPush,
+    supported: hasNotification,
+    pushManagerSupported: hasNotification && hasSw && hasPush,
     needsIosInstall: isIos && !isStandalone,
     permission: hasNotification ? Notification.permission : 'unsupported',
-    vapidConfigured: Boolean(VAPID_KEY),
+    vapidConfigured: true,
   };
 }
 
@@ -136,7 +140,7 @@ async function getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegist
     if (existing) return existing;
     const readyPromise = navigator.serviceWorker.ready;
     const timeoutPromise = new Promise<undefined>((resolve) =>
-      window.setTimeout(() => resolve(undefined), 4000)
+      window.setTimeout(() => resolve(undefined), 3500)
     );
     return await Promise.race([readyPromise, timeoutPromise]);
   } catch {
@@ -144,26 +148,118 @@ async function getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegist
   }
 }
 
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+function arrayBufferToBase64Url(buf: ArrayBuffer | null): string {
+  if (!buf) return '';
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export async function fetchServerVapidPublicKey(): Promise<{
+  publicKey: string;
+  persistent: boolean;
+  hasEnvTelegramToken: boolean;
+} | null> {
+  try {
+    const resp = await fetch('/api/notifications/public-key', { method: 'GET' });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      publicKey?: string;
+      persistent?: boolean;
+      hasEnvTelegramToken?: boolean;
+    };
+    if (!data.publicKey) return null;
+    return {
+      publicKey: data.publicKey,
+      persistent: Boolean(data.persistent),
+      hasEnvTelegramToken: Boolean(data.hasEnvTelegramToken),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function showLocalBrowserNotification(input: {
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+}): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
+
+  const targetUrl = input.url || '/#/';
+  const tag = input.tag || `zulfi-${Date.now()}`;
+
+  try {
+    const swReg = await getActiveServiceWorkerRegistration();
+    if (swReg && typeof swReg.showNotification === 'function') {
+      await swReg.showNotification(input.title, {
+        body: input.body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        dir: 'rtl',
+        lang: 'ar',
+        tag,
+        data: { url: targetUrl },
+      });
+      return true;
+    }
+  } catch {
+    // Fallback to window Notification API below
+  }
+
+  try {
+    const n = new Notification(input.title, {
+      body: input.body,
+      icon: '/pwa-192x192.png',
+      dir: 'rtl',
+      lang: 'ar',
+      tag,
+    });
+    n.onclick = () => {
+      window.focus();
+      if (targetUrl.startsWith('/#/')) {
+        window.location.hash = targetUrl.slice(1);
+      }
+      n.close();
+    };
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export type EnablePushResult =
-  | { status: 'enabled' }
+  | { status: 'enabled'; backgroundPush: boolean }
   | { status: 'denied' }
   | { status: 'unsupported' }
-  | { status: 'needs_ios_install' }
-  | { status: 'missing_vapid' };
+  | { status: 'needs_ios_install' };
 
 export async function enableStudentPushNotifications(input: {
   uid: string;
   cohortId: string;
+  silentTestNotice?: boolean;
 }): Promise<EnablePushResult> {
   const info = getPushSupportInfo();
   if (info.needsIosInstall) return { status: 'needs_ios_install' };
   if (!info.supported) return { status: 'unsupported' };
-  if (!info.vapidConfigured) return { status: 'missing_vapid' };
   if (!input.cohortId) return { status: 'unsupported' };
-
-  const messagingMod = await import('firebase/messaging');
-  const fcmSupported = await messagingMod.isSupported().catch(() => false);
-  if (!fcmSupported) return { status: 'unsupported' };
 
   const permission =
     Notification.permission === 'granted'
@@ -173,53 +269,104 @@ export async function enableStudentPushNotifications(input: {
     return { status: 'denied' };
   }
 
-  const swReg = await getActiveServiceWorkerRegistration();
-  const messaging = messagingMod.getMessaging(app);
-  const token = await messagingMod.getToken(messaging, {
-    vapidKey: VAPID_KEY,
-    ...(swReg ? { serviceWorkerRegistration: swReg } : {}),
-  });
-
-  if (!token || token.length < 20) {
-    throw new Error('تعذر الحصول على رمز إشعارات صالح من المتصفح.');
-  }
-
-  const subDocId = getSubscriptionDocId(input.uid);
-  const subRef = doc(db, 'pushSubscriptions', subDocId);
-  const platform = detectPlatform();
+  let backgroundPushSaved = false;
 
   try {
-    const existing = await getDoc(subRef);
-    if (existing.exists()) {
-      await updateDoc(subRef, {
-        cohortId: input.cohortId,
-        token,
-        platform,
-        enabled: true,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(subRef, {
-        uid: input.uid,
-        cohortId: input.cohortId,
-        token,
-        platform,
-        enabled: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    if (info.pushManagerSupported) {
+      const [swReg, keyInfo] = await Promise.all([
+        getActiveServiceWorkerRegistration(),
+        fetchServerVapidPublicKey(),
+      ]);
+
+      if (swReg && swReg.pushManager && keyInfo?.publicKey) {
+        const appServerKey = urlBase64ToUint8Array(keyInfo.publicKey);
+        let sub = await swReg.pushManager.getSubscription();
+
+        if (sub) {
+          const currentKeyBuf = sub.options?.applicationServerKey;
+          const currentKeyB64 = arrayBufferToBase64Url(currentKeyBuf || null);
+          if (currentKeyB64 && currentKeyB64 !== keyInfo.publicKey) {
+            await sub.unsubscribe().catch(() => {});
+            sub = null;
+          }
+        }
+
+        if (!sub) {
+          sub = await swReg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: appServerKey,
+          });
+        }
+
+        const subJson = sub.toJSON();
+        const endpoint = sub.endpoint || subJson.endpoint || '';
+        const p256dh = subJson.keys?.p256dh || '';
+        const authKey = subJson.keys?.auth || '';
+
+        if (endpoint && p256dh && authKey) {
+          const compactToken = JSON.stringify({
+            e: endpoint,
+            p: p256dh,
+            a: authKey,
+          });
+
+          if (compactToken.length >= 20 && compactToken.length <= 512) {
+            const subDocId = getSubscriptionDocId(input.uid);
+            const subRef = doc(db, 'pushSubscriptions', subDocId);
+            const platform = detectPlatform();
+
+            try {
+              const existing = await getDoc(subRef);
+              if (existing.exists()) {
+                await updateDoc(subRef, {
+                  cohortId: input.cohortId,
+                  token: compactToken,
+                  platform,
+                  enabled: true,
+                  updatedAt: serverTimestamp(),
+                });
+              } else {
+                await setDoc(subRef, {
+                  uid: input.uid,
+                  cohortId: input.cohortId,
+                  token: compactToken,
+                  platform,
+                  enabled: true,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+              backgroundPushSaved = true;
+            } catch (err) {
+              handleFirestoreError(err, OperationType.WRITE, `pushSubscriptions/${subDocId}`);
+            }
+          }
+        }
+      }
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `pushSubscriptions/${subDocId}`);
+  } catch {
+    // Keep browser notifications enabled even if background PushManager is blocked (e.g. iframe)
   }
 
   writeLocalPushSyncState(input.uid, {
     enabled: true,
     cohortId: input.cohortId,
     syncedAt: Date.now(),
+    webPushActive: backgroundPushSaved,
   });
 
-  return { status: 'enabled' };
+  if (!input.silentTestNotice) {
+    void showLocalBrowserNotification({
+      title: 'أكاديمية زلفى للعلم الشرعي',
+      body: backgroundPushSaved
+        ? 'تم تفعيل إشعارات المحاضرات والاختبارات بنجاح لهذا الجهاز.'
+        : 'تم تفعيل تنبيهات المتصفح داخل المنصة بنجاح.',
+      url: '/#/',
+      tag: 'zulfi-activation-ok',
+    });
+  }
+
+  return { status: 'enabled', backgroundPush: backgroundPushSaved };
 }
 
 export async function disableStudentPushNotifications(uid: string): Promise<void> {
@@ -240,18 +387,20 @@ export async function disableStudentPushNotifications(uid: string): Promise<void
   }
 
   try {
-    const messagingMod = await import('firebase/messaging');
-    if (await messagingMod.isSupported().catch(() => false)) {
-      await messagingMod.deleteToken(messagingMod.getMessaging(app)).catch(() => {});
+    const swReg = await getActiveServiceWorkerRegistration();
+    const sub = await swReg?.pushManager?.getSubscription();
+    if (sub) {
+      await sub.unsubscribe().catch(() => {});
     }
   } catch {
-    // Ignore client token cleanup failure
+    // Ignore client unsubscribe errors
   }
 
   writeLocalPushSyncState(uid, {
     enabled: false,
     cohortId: cached?.cohortId || '',
     syncedAt: Date.now(),
+    webPushActive: false,
   });
 }
 
@@ -261,7 +410,7 @@ export async function syncPushSubscriptionIfGranted(input: {
 }): Promise<void> {
   if (!input.uid || !input.cohortId) return;
   const info = getPushSupportInfo();
-  if (!info.supported || info.permission !== 'granted' || !info.vapidConfigured) return;
+  if (!info.supported || info.permission !== 'granted') return;
 
   const cached = readLocalPushSyncState(input.uid);
   if (
@@ -275,71 +424,88 @@ export async function syncPushSubscriptionIfGranted(input: {
     cached &&
     cached.enabled === true &&
     cached.cohortId === input.cohortId &&
+    cached.webPushActive &&
     Date.now() - cached.syncedAt < PUSH_SYNC_TTL_MS
   ) {
     return;
   }
 
-  await enableStudentPushNotifications(input).catch(() => {});
+  await enableStudentPushNotifications({
+    ...input,
+    silentTestNotice: true,
+  }).catch(() => {});
 }
 
 export async function subscribeForegroundPushMessages(
-  onMessageReceived: (payload: ForegroundPushPayload) => void
+  _onMessageReceived: (payload: ForegroundPushPayload) => void
 ): Promise<() => void> {
-  const info = getPushSupportInfo();
-  if (!info.supported || info.permission !== 'granted' || !info.vapidConfigured) {
-    return () => {};
-  }
-
-  let unsub: (() => void) | undefined;
-  try {
-    const messagingMod = await import('firebase/messaging');
-    const supported = await messagingMod.isSupported().catch(() => false);
-    if (!supported) return () => {};
-    const messaging = messagingMod.getMessaging(app);
-    unsub = messagingMod.onMessage(messaging, (payload) => {
-      const title =
-        payload.notification?.title ||
-        payload.data?.title ||
-        'تنبيه جديد من أكاديمية زلفى';
-      const body =
-        payload.notification?.body ||
-        payload.data?.body ||
-        'يتوفر درس أو اختبار جديد الآن.';
-      const url = payload.data?.url || '/#/';
-      onMessageReceived({ title, body, url });
-    });
-  } catch {
-    return () => {};
-  }
-
-  return () => {
-    unsub?.();
-  };
+  // Foreground and scheduled release notices are handled directly via App.tsx release watcher + service worker push events
+  return () => {};
 }
 
-export async function dispatchAdminNotifications(
-  payload:
-    | { action: 'auto' }
-    | { action: 'manual'; cohortId: string; title: string; body: string; url?: string }
-): Promise<{
+export interface FreeBroadcastResponse {
   ok: boolean;
-  mode: 'auto' | 'manual';
-  sentCount?: number;
-  failedCount?: number;
-  totalTargets?: number;
-  checkedLectures?: number;
-  checkedQuizzes?: number;
-  dispatchedItems?: Array<{
-    kind: 'lecture' | 'quiz';
-    refId: string;
-    cohortId: string;
-    title: string;
-    sentCount: number;
-    failedCount: number;
-  }>;
-  skippedAlreadySent?: number;
-  error?: string;
+  mode: 'broadcast';
+  webPushSent: number;
+  webPushFailed: number;
+  webPushTotal: number;
+  staleDocIds: string[];
+  ntfySent: number;
+  ntfyFailed: number;
+  ntfyErrors: string[];
+  telegramSent: number;
+  telegramFailed: number;
+  telegramErrors: string[];
+}
+
+export async function dispatchFreeBroadcast(payload: {
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+  webPushTargets: Array<{ docId: string; token: string }>;
+  ntfyTopics: string[];
+  telegramTargets: Array<{ chatId: string; botToken?: string }>;
+}): Promise<FreeBroadcastResponse> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('يجب تسجيل الدخول كمشرف أولاً.');
+  }
+  const idToken = await currentUser.getIdToken();
+  const resp = await fetch('/api/notifications/dispatch', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      action: 'broadcast',
+      title: payload.title,
+      body: payload.body,
+      url: payload.url || '/#/',
+      appOrigin: typeof window !== 'undefined' ? window.location.origin : '',
+      tag: payload.tag,
+      webPushTargets: payload.webPushTargets,
+      ntfyTopics: payload.ntfyTopics,
+      telegramTargets: payload.telegramTargets,
+    }),
+  });
+
+  const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!resp.ok) {
+    throw new Error(
+      typeof data.error === 'string' && data.error
+        ? data.error
+        : `تعذر إرسال الإشعارات حالياً (HTTP ${resp.status}).`
+    );
+  }
+  return data as unknown as FreeBroadcastResponse;
+}
+
+export async function fetchAdminVapidKeyPair(): Promise<{
+  publicKey: string;
+  privateKey: string;
+  persistent: boolean;
 }> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
@@ -352,23 +518,19 @@ export async function dispatchAdminNotifications(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ action: 'get-vapid-pair' }),
   });
-
   const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
   if (!resp.ok) {
-    if (resp.status === 404) {
-      throw new Error(
-        'خدمة إرسال الإشعارات (/api/notifications/dispatch) غير منشورة على هذا الرابط بعد. يرجى رفع التحديثات إلى GitHub وإعادة النشر.'
-      );
-    }
     throw new Error(
       typeof data.error === 'string' && data.error
         ? data.error
-        : `تعذر إرسال الإشعارات حالياً (HTTP ${resp.status}).`
+        : 'تعذر جلب مفاتيح VAPID.'
     );
   }
-  return data as ReturnType<typeof dispatchAdminNotifications> extends Promise<infer T>
-    ? T
-    : never;
+  return {
+    publicKey: String(data.publicKey || ''),
+    privateKey: String(data.privateKey || ''),
+    persistent: Boolean(data.persistent),
+  };
 }
