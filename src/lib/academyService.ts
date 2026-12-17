@@ -421,26 +421,43 @@ function hydrateLectureDoc(id: string, data: Omit<Lecture, 'id'>): Lecture {
   };
 }
 
+function extractErrorSearchString(error: unknown): string {
+  const parts: string[] = [];
+  const code = (error as { code?: unknown })?.code;
+  if (typeof code === 'string' && code) parts.push(code);
+  const rawMsg = error instanceof Error ? error.message : String(error ?? '');
+  if (rawMsg) {
+    parts.push(rawMsg);
+    if (rawMsg.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(rawMsg) as { error?: unknown };
+        if (typeof parsed?.error === 'string' && parsed.error) {
+          parts.push(parsed.error);
+        }
+      } catch {
+        // Ignore JSON parse errors
+      }
+    }
+  }
+  return parts.join(' ').toLowerCase();
+}
+
 export function isPermissionDeniedError(error: unknown): boolean {
-  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
-  const code = ((error as { code?: string })?.code || '').toLowerCase();
+  const text = extractErrorSearchString(error);
   return (
-    code.includes('permission-denied') ||
-    msg.includes('missing or insufficient permissions') ||
-    msg.includes('permission-denied') ||
-    msg.includes('permission_denied')
+    text.includes('permission-denied') ||
+    text.includes('permission_denied') ||
+    text.includes('missing or insufficient permissions')
   );
 }
 
 export function isQuotaExceededError(error: unknown): boolean {
-  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
-  const code = ((error as { code?: string })?.code || '').toLowerCase();
+  const text = extractErrorSearchString(error);
   return (
-    code.includes('resource-exhausted') ||
-    msg.includes('resource-exhausted') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('quota exceeded') ||
-    msg.includes('quota_exceeded')
+    text.includes('resource-exhausted') ||
+    text.includes('resource_exhausted') ||
+    text.includes('quota exceeded') ||
+    text.includes('quota_exceeded')
   );
 }
 
@@ -448,18 +465,19 @@ export function isTransientFirestoreError(error: unknown): boolean {
   if (isPermissionDeniedError(error) || isQuotaExceededError(error)) {
     return false;
   }
-  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
-  const code = ((error as { code?: string })?.code || '').toLowerCase();
+  const text = extractErrorSearchString(error);
   return (
-    code.includes('unavailable') ||
-    code.includes('deadline-exceeded') ||
-    code.includes('aborted') ||
-    code.includes('internal') ||
-    msg.includes('unavailable') ||
-    msg.includes('deadline-exceeded') ||
-    msg.includes('failed to fetch') ||
-    msg.includes('network') ||
-    msg.includes('timeout')
+    text.includes('unavailable') ||
+    text.includes('deadline-exceeded') ||
+    text.includes('deadline_exceeded') ||
+    text.includes('aborted') ||
+    text.includes('cancelled') ||
+    text.includes('canceled') ||
+    text.includes('internal') ||
+    text.includes('failed to fetch') ||
+    text.includes('network') ||
+    text.includes('timeout') ||
+    text.includes('client is offline')
   );
 }
 
@@ -468,10 +486,20 @@ export function getFriendlyFirestoreErrorMessage(error: unknown, fallback: strin
     return 'تشهد المنصة ضغطاً كبيراً حالياً وتم بلوغ الحد اليومي المؤقت للطلبات. يرجى المحاولة لاحقاً.';
   }
   if (isPermissionDeniedError(error)) {
-    return 'تعذر إتمام الطلب: قد تكون صلاحية الإجراء منتهية أو تم التنفيذ مسبقاً.';
+    return 'تعذر إتمام الطلب: قد تكون صلاحية الإجراء منتهية أو الحساب الحالي لا يملك صلاحية العرض.';
+  }
+  const text = extractErrorSearchString(error);
+  if (text.includes('unauthenticated')) {
+    return 'انتهت جلسة تسجيل الدخول. يرجى تحديث الصفحة أو إعادة تسجيل الدخول.';
+  }
+  if (text.includes('requires an index') || text.includes('failed-precondition')) {
+    return 'تعذر تنفيذ الاستعلام في قاعدة البيانات (يتطلب تهيئة فهرس أو تحديث التخزين المحلي بالمتصفح).';
+  }
+  if (text.includes('quota') && text.includes('indexeddb')) {
+    return 'مساحة التخزين المحلي في المتصفح ممتلئة. يُنصح بإعادة تحميل الصفحة أو مسح بيانات الموقع المؤقتة.';
   }
   if (isTransientFirestoreError(error)) {
-    return 'تعذر الاتصال بالخادم حالياً بسبب ضغط الشبكة أو ضعف الإنترنت. يرجى المحاولة مرة أخرى.';
+    return 'تعذر الاتصال بالخادم حالياً بسبب ضغط الشبكة أو حجم البيانات أو ضعف الإنترنت. يرجى المحاولة مرة أخرى.';
   }
   return fallback;
 }
@@ -564,8 +592,8 @@ export function clearAcademyMemoryCache(): void {
 
 async function fetchAllCollectionDocsPaginated<T>(
   collectionName: string,
-  pageSize = 1500,
-  maxDocs = 25000
+  pageSize = 500,
+  maxDocs = 50000
 ): Promise<Array<T & { id: string }>> {
   const results: Array<T & { id: string }> = [];
   let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
@@ -581,6 +609,45 @@ async function fetchAllCollectionDocsPaginated<T>(
           limit(batchLimit)
         )
       : query(collection(db, collectionName), orderBy(documentId()), limit(batchLimit));
+
+    const snap: QuerySnapshot<DocumentData> = await withFirestoreRetry(() => getDocs(q));
+    if (snap.empty) break;
+
+    for (const d of snap.docs) {
+      results.push({ id: d.id, ...(d.data() as T) });
+    }
+
+    if (snap.docs.length < batchLimit) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+
+  return results;
+}
+
+async function fetchCohortCollectionDocsPaginated<T>(
+  collectionName: string,
+  cohortId: string,
+  pageSize = 500,
+  maxDocs = 50000
+): Promise<Array<T & { id: string }>> {
+  const results: Array<T & { id: string }> = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+
+  while (results.length < maxDocs) {
+    const remaining = maxDocs - results.length;
+    const batchLimit = Math.min(pageSize, remaining);
+    const q: Query<DocumentData> = cursor
+      ? query(
+          collection(db, collectionName),
+          where('cohortId', '==', cohortId),
+          startAfter(cursor),
+          limit(batchLimit)
+        )
+      : query(
+          collection(db, collectionName),
+          where('cohortId', '==', cohortId),
+          limit(batchLimit)
+        );
 
     const snap: QuerySnapshot<DocumentData> = await withFirestoreRetry(() => getDocs(q));
     if (snap.empty) break;
@@ -1430,15 +1497,18 @@ export async function countPushSubscriptionsForCohort(cohortId = 'all'): Promise
       const snap = await withFirestoreRetry(() => getCountFromServer(q));
       return snap.data().count;
     }
-    const q = query(collection(db, path), where('cohortId', '==', cohortId), limit(50000));
-    const snap = await withFirestoreRetry(() => getDocs(q));
+    const rawDocs = await fetchCohortCollectionDocsPaginated<Omit<PushSubscriptionRecord, 'id'>>(
+      path,
+      cohortId,
+      500,
+      50000
+    );
     let count = 0;
-    snap.forEach((d) => {
-      const data = d.data() as Partial<PushSubscriptionRecord>;
+    for (const data of rawDocs) {
       if (data.enabled === true && typeof data.token === 'string' && data.token.trim().length >= 20) {
         count += 1;
       }
-    });
+    }
     return count;
   } catch {
     return 0;
@@ -1450,21 +1520,19 @@ export async function listPushSubscriptionsForCohort(
 ): Promise<PushSubscriptionRecord[]> {
   const path = 'pushSubscriptions';
   try {
-    let rawDocs: PushSubscriptionRecord[];
-    if (cohortId === 'all') {
-      rawDocs = await fetchAllCollectionDocsPaginated<Omit<PushSubscriptionRecord, 'id'>>(
-        path,
-        2000,
-        50000
-      );
-    } else {
-      const q = query(collection(db, path), where('cohortId', '==', cohortId), limit(50000));
-      const snap = await withFirestoreRetry(() => getDocs(q));
-      rawDocs = snap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<PushSubscriptionRecord, 'id'>),
-      }));
-    }
+    const rawDocs =
+      cohortId === 'all'
+        ? await fetchAllCollectionDocsPaginated<Omit<PushSubscriptionRecord, 'id'>>(
+            path,
+            500,
+            50000
+          )
+        : await fetchCohortCollectionDocsPaginated<Omit<PushSubscriptionRecord, 'id'>>(
+            path,
+            cohortId,
+            500,
+            50000
+          );
 
     const seenTokens = new Set<string>();
     const activeSubs: PushSubscriptionRecord[] = [];
@@ -1709,11 +1777,18 @@ export async function listPreEnrolledStudents(
     async () => {
       try {
         if (cohortId) {
-          const q = query(collection(db, path), where('cohortId', '==', cohortId), limit(5000));
-          const snap = await withFirestoreRetry(() => getDocs(q));
-          return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PreEnrolledStudent, 'id'>) }));
+          return await fetchCohortCollectionDocsPaginated<Omit<PreEnrolledStudent, 'id'>>(
+            path,
+            cohortId,
+            500,
+            50000
+          );
         }
-        return await fetchAllCollectionDocsPaginated<Omit<PreEnrolledStudent, 'id'>>(path, 1500);
+        return await fetchAllCollectionDocsPaginated<Omit<PreEnrolledStudent, 'id'>>(
+          path,
+          500,
+          50000
+        );
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
       }
@@ -1770,6 +1845,7 @@ export async function bulkImportPreEnrolledStudents(input: {
   cohortName: string;
   mustChangePassword?: boolean;
   rows: Array<{ fullName: string; email: string; phone?: string; password?: string; mustChangePassword?: boolean }>;
+  onProgress?: (progress: { processed: number; total: number }) => void;
 }): Promise<{ importedCount: number; skippedCount: number; importedEntries: PreEnrolledStudent[] }> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول كمشرف أولاً.');
@@ -1802,12 +1878,13 @@ export async function bulkImportPreEnrolledStudents(input: {
   }
 
   const validRows = Array.from(uniqueMap.values());
-  const chunkSize = 200;
+  const chunkSize = 150;
   const importedEntries: PreEnrolledStudent[] = [];
   const safeCohortName = clampString(input.cohortName, FIELD_LIMITS.cohortNameMax);
   const nowTs = Timestamp.now();
 
   try {
+    input.onProgress?.({ processed: 0, total: validRows.length });
     for (let i = 0; i < validRows.length; i += chunkSize) {
       const slice = validRows.slice(i, i + chunkSize);
       const hashedRows = await Promise.all(
@@ -1854,6 +1931,13 @@ export async function bulkImportPreEnrolledStudents(input: {
         });
       }
       await withFirestoreRetry(() => batch.commit());
+      input.onProgress?.({
+        processed: Math.min(i + slice.length, validRows.length),
+        total: validRows.length,
+      });
+      if (validRows.length > 500 && i + chunkSize < validRows.length) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
     }
 
     const byId = new Map(importedEntries.map((item) => [item.id, item]));
@@ -1891,11 +1975,18 @@ export async function listAllStudents(
     async () => {
       try {
         if (cohortId) {
-          const q = query(collection(db, path), where('cohortId', '==', cohortId), limit(5000));
-          const snap = await withFirestoreRetry(() => getDocs(q));
-          return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentProfile, 'id'>) }));
+          return await fetchCohortCollectionDocsPaginated<Omit<StudentProfile, 'id'>>(
+            path,
+            cohortId,
+            500,
+            50000
+          );
         }
-        return await fetchAllCollectionDocsPaginated<Omit<StudentProfile, 'id'>>(path, 1500);
+        return await fetchAllCollectionDocsPaginated<Omit<StudentProfile, 'id'>>(
+          path,
+          500,
+          50000
+        );
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
       }
@@ -2679,11 +2770,18 @@ export async function listAllSubmissions(
     async () => {
       try {
         if (cohortId) {
-          const q = query(collection(db, path), where('cohortId', '==', cohortId), limit(15000));
-          const snap = await withFirestoreRetry(() => getDocs(q));
-          return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<QuizSubmission, 'id'>) }));
+          return await fetchCohortCollectionDocsPaginated<Omit<QuizSubmission, 'id'>>(
+            path,
+            cohortId,
+            500,
+            100000
+          );
         }
-        return await fetchAllCollectionDocsPaginated<Omit<QuizSubmission, 'id'>>(path, 2000, 50000);
+        return await fetchAllCollectionDocsPaginated<Omit<QuizSubmission, 'id'>>(
+          path,
+          500,
+          100000
+        );
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
       }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Bell,
   CheckCircle2,
@@ -7,9 +7,11 @@ import {
   Copy,
   KeyRound,
   RefreshCw,
+  Search,
   Send,
   Smartphone,
   Users,
+  X,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import {
@@ -95,9 +97,40 @@ export function AdminNotificationsTab({
   const [devicesLoading, setDevicesLoading] = useState(false);
   const [registeredDevices, setRegisteredDevices] = useState<PushSubscriptionRecord[]>([]);
   const [studentsByUid, setStudentsByUid] = useState<Map<string, StudentProfile>>(new Map());
+  const [devicesVisibleCount, setDevicesVisibleCount] = useState(80);
+  const [deviceSearch, setDeviceSearch] = useState('');
   const [testingTargetId, setTestingTargetId] = useState<string | null>(null);
   const manualDispatchLockRef = useRef(false);
   const autoDispatchLockRef = useRef(false);
+
+  const devicePlatformStats = useMemo(() => {
+    let androidPwa = 0;
+    let iosPwa = 0;
+    let web = 0;
+    for (const d of registeredDevices) {
+      if (d.platform === 'android-pwa') androidPwa += 1;
+      else if (d.platform === 'ios-pwa') iosPwa += 1;
+      else web += 1;
+    }
+    return { androidPwa, iosPwa, web };
+  }, [registeredDevices]);
+
+  const filteredDevices = useMemo(() => {
+    const q = deviceSearch.trim().toLowerCase();
+    if (!q) return registeredDevices;
+    return registeredDevices.filter((dev) => {
+      const studentMatch = studentsByUid.get(dev.uid);
+      return (
+        (studentMatch?.fullName || '').toLowerCase().includes(q) ||
+        (studentMatch?.email || '').toLowerCase().includes(q) ||
+        dev.uid.toLowerCase().includes(q)
+      );
+    });
+  }, [registeredDevices, studentsByUid, deviceSearch]);
+
+  useEffect(() => {
+    setDevicesVisibleCount(80);
+  }, [deviceSearch, showDevicesList]);
 
   const loadRegisteredDevicesList = useCallback(async () => {
     setDevicesLoading(true);
@@ -112,6 +145,7 @@ export function AdminNotificationsTab({
       }
       setStudentsByUid(studentMap);
       setRegisteredDevices(subs);
+      setDevicesVisibleCount(80);
       setSubCount(subs.length);
     } catch {
       onFeedback({ type: 'err', text: 'تعذر تحميل قائمة الأجهزة المسجّلة حالياً.' });
@@ -630,107 +664,153 @@ export function AdminNotificationsTab({
               </p>
             ) : (
               <div className="space-y-2">
-                <div className="flex flex-wrap gap-2 text-[11px] tabular-nums">
-                  <span className="px-2.5 py-1 rounded-md bg-white border border-[#E8DFC8] text-slate-700">
-                    أندرويد (PWA):{' '}
-                    <strong>
-                      {registeredDevices.filter((d) => d.platform === 'android-pwa').length}
-                    </strong>
-                  </span>
-                  <span className="px-2.5 py-1 rounded-md bg-white border border-[#E8DFC8] text-slate-700">
-                    آيفون/آيباد (PWA):{' '}
-                    <strong>
-                      {registeredDevices.filter((d) => d.platform === 'ios-pwa').length}
-                    </strong>
-                  </span>
-                  <span className="px-2.5 py-1 rounded-md bg-white border border-[#E8DFC8] text-slate-700">
-                    متصفح (جوال أو كمبيوتر):{' '}
-                    <strong>{registeredDevices.filter((d) => d.platform === 'web').length}</strong>
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-2 text-[11px] tabular-nums">
+                    <span className="px-2.5 py-1 rounded-md bg-white border border-[#E8DFC8] text-slate-700">
+                      أندرويد (PWA): <strong>{devicePlatformStats.androidPwa}</strong>
+                    </span>
+                    <span className="px-2.5 py-1 rounded-md bg-white border border-[#E8DFC8] text-slate-700">
+                      آيفون/آيباد (PWA): <strong>{devicePlatformStats.iosPwa}</strong>
+                    </span>
+                    <span className="px-2.5 py-1 rounded-md bg-white border border-[#E8DFC8] text-slate-700">
+                      متصفح (جوال أو كمبيوتر): <strong>{devicePlatformStats.web}</strong>
+                    </span>
+                  </div>
+
+                  <div className="relative min-w-[200px]">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={deviceSearch}
+                      onChange={(e) => setDeviceSearch(e.target.value)}
+                      placeholder="بحث بالاسم أو البريد..."
+                      className="w-full pr-8 pl-7 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
+                    />
+                    {deviceSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setDeviceSearch('')}
+                        aria-label="مسح البحث"
+                        className="absolute left-2 top-2 text-slate-400 hover:text-[#082E23] cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="max-h-60 overflow-y-auto border border-[#E8DFC8] rounded-lg bg-white divide-y divide-[#EFE8D5]">
-                  {registeredDevices.map((dev) => {
-                    const studentMatch = studentsByUid.get(dev.uid);
-                    const isSelf = auth.currentUser?.uid === dev.uid;
-                    const cohortLabel =
-                      cohorts.find((c) => c.id === dev.cohortId)?.name || dev.cohortId;
-                    const platformLabel =
-                      dev.platform === 'android-pwa'
-                        ? 'أندرويد (تطبيق)'
-                        : dev.platform === 'ios-pwa'
-                        ? 'آيفون (تطبيق)'
-                        : 'متصفح ويب';
-                    const isTestingThis = testingTargetId === dev.id;
+                <div className="max-h-72 overflow-y-auto border border-[#E8DFC8] rounded-lg bg-white divide-y divide-[#EFE8D5]">
+                  {filteredDevices.length === 0 ? (
+                    <p className="p-4 text-center text-xs text-slate-500">
+                      لا توجد أجهزة مطابقة لبحثك.
+                    </p>
+                  ) : (
+                    filteredDevices.slice(0, devicesVisibleCount).map((dev) => {
+                      const studentMatch = studentsByUid.get(dev.uid);
+                      const isSelf = auth.currentUser?.uid === dev.uid;
+                      const cohortLabel =
+                        cohorts.find((c) => c.id === dev.cohortId)?.name || dev.cohortId;
+                      const platformLabel =
+                        dev.platform === 'android-pwa'
+                          ? 'أندرويد (تطبيق)'
+                          : dev.platform === 'ios-pwa'
+                          ? 'آيفون (تطبيق)'
+                          : 'متصفح ويب';
+                      const isTestingThis = testingTargetId === dev.id;
 
-                    return (
-                      <div
-                        key={dev.id}
-                        className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
-                      >
-                        <div className="min-w-0 space-y-0.5">
-                          <p className="font-semibold text-[#082E23] truncate">
-                            {studentMatch
-                              ? studentMatch.fullName
-                              : isSelf
-                              ? 'جهاز المشرف الحالي'
-                              : `حساب (${dev.uid.slice(0, 6)}...)`}
-                            {studentMatch?.email ? (
-                              <span className="text-[11px] font-normal text-slate-500 mr-1.5" dir="ltr">
-                                {studentMatch.email}
-                              </span>
-                            ) : null}
-                          </p>
-                          <p className="text-[11px] text-slate-500">
-                            {cohortLabel} · {platformLabel}
-                          </p>
-                        </div>
+                      return (
+                        <div
+                          key={dev.id}
+                          className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="font-semibold text-[#082E23] truncate">
+                              {studentMatch
+                                ? studentMatch.fullName
+                                : isSelf
+                                ? 'جهاز المشرف الحالي'
+                                : `حساب (${dev.uid.slice(0, 6)}...)`}
+                              {studentMatch?.email ? (
+                                <span className="text-[11px] font-normal text-slate-500 mr-1.5" dir="ltr">
+                                  {studentMatch.email}
+                                </span>
+                              ) : null}
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              {cohortLabel} · {platformLabel}
+                            </p>
+                          </div>
 
-                        <button
-                          type="button"
-                          disabled={Boolean(testingTargetId)}
-                          onClick={async () => {
-                            setTestingTargetId(dev.id);
-                            onFeedback(null);
-                            try {
-                              const res = await sendTargetTestWebPushNotification({
-                                docId: dev.id,
-                                token: dev.token,
-                              });
-                              if (res.sent > 0) {
-                                onFeedback({
-                                  type: 'ok',
-                                  text: `تم إرسال إشعار اختبار مباشر إلى جهاز "${studentMatch?.fullName || platformLabel}" بنجاح.`,
+                          <button
+                            type="button"
+                            disabled={Boolean(testingTargetId)}
+                            onClick={async () => {
+                              setTestingTargetId(dev.id);
+                              onFeedback(null);
+                              try {
+                                const res = await sendTargetTestWebPushNotification({
+                                  docId: dev.id,
+                                  token: dev.token,
                                 });
-                              } else {
+                                if (res.sent > 0) {
+                                  onFeedback({
+                                    type: 'ok',
+                                    text: `تم إرسال إشعار اختبار مباشر إلى جهاز "${studentMatch?.fullName || platformLabel}" بنجاح.`,
+                                  });
+                                } else {
+                                  onFeedback({
+                                    type: 'err',
+                                    text:
+                                      res.error ||
+                                      'تعذر تسليم الإشعار لهذا الجهاز (قد يحتاج إعادة فتح المنصة لتحديث الربط).',
+                                  });
+                                  void loadRegisteredDevicesList();
+                                }
+                              } catch (err) {
                                 onFeedback({
                                   type: 'err',
                                   text:
-                                    res.error ||
-                                    'تعذر تسليم الإشعار لهذا الجهاز (قد يحتاج إعادة فتح المنصة لتحديث الربط).',
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'تعذر إرسال إشعار الاختبار لهذا الجهاز.',
                                 });
-                                void loadRegisteredDevicesList();
+                              } finally {
+                                setTestingTargetId(null);
                               }
-                            } catch (err) {
-                              onFeedback({
-                                type: 'err',
-                                text:
-                                  err instanceof Error
-                                    ? err.message
-                                    : 'تعذر إرسال إشعار الاختبار لهذا الجهاز.',
-                              });
-                            } finally {
-                              setTestingTargetId(null);
-                            }
-                          }}
-                          className="px-2.5 py-1 border border-[#DDD2B5] rounded-md text-[11px] font-semibold text-[#0F5A45] hover:bg-[#F5EFE0] cursor-pointer disabled:opacity-50 shrink-0"
-                        >
-                          {isTestingThis ? 'جارٍ الإرسال...' : 'إرسال تجربة'}
-                        </button>
-                      </div>
-                    );
-                  })}
+                            }}
+                            className="px-2.5 py-1 border border-[#DDD2B5] rounded-md text-[11px] font-semibold text-[#0F5A45] hover:bg-[#F5EFE0] cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            {isTestingThis ? 'جارٍ الإرسال...' : 'إرسال تجربة'}
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
+
+                {filteredDevices.length > devicesVisibleCount && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 pt-1">
+                    <span className="tabular-nums">
+                      عرض {Math.min(devicesVisibleCount, filteredDevices.length)} من أصل {filteredDevices.length} جهاز
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setDevicesVisibleCount((prev) => prev + 80)}
+                        className="px-2.5 py-1 rounded-md border border-[#DDD2B5] bg-white font-semibold text-[#0F5A45] hover:bg-[#F5EFE0] cursor-pointer"
+                      >
+                        عرض المزيد (+80)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDevicesVisibleCount(filteredDevices.length)}
+                        className="px-2.5 py-1 rounded-md bg-[#0F5A45] text-white font-semibold hover:bg-[#0B4635] cursor-pointer"
+                      >
+                        عرض الكل ({filteredDevices.length})
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

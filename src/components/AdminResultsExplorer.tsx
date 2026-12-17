@@ -12,6 +12,7 @@ import {
   Filter,
   Medal,
   Phone,
+  RefreshCw,
   Search,
   Trophy,
   UserX,
@@ -49,6 +50,7 @@ interface AdminResultsExplorerProps {
   unifiedStudents: UnifiedStudentRow[];
   loadingCohortData?: boolean;
   onCohortSelected?: (cohortId: string) => void;
+  onRefreshCohortData?: (cohortId: string) => void;
 }
 
 type QuizGradeFilter = 'all' | 'top_85' | 'top_10' | 'submitted' | 'not_submitted';
@@ -56,6 +58,8 @@ type QuizGradeSort = 'score_desc' | 'score_asc' | 'name_asc';
 type ResultsViewMode = 'subjects' | 'leaderboard';
 type LeaderboardFilter = 'all' | 'top_10' | 'avg_90' | 'avg_85' | 'completed_all';
 type LeaderboardSort = 'total_desc' | 'avg_desc' | 'score_asc';
+
+const AR_COLLATOR = new Intl.Collator('ar');
 
 function sanitizeFilePart(value: string): string {
   return value.replace(/[\\/:*?"<>|]/g, '_').trim() || 'export';
@@ -69,6 +73,7 @@ export function AdminResultsExplorer({
   unifiedStudents,
   loadingCohortData = false,
   onCohortSelected,
+  onRefreshCohortData,
 }: AdminResultsExplorerProps) {
   const [selectedCohortId, setSelectedCohortId] = useState<string>(
     () => cohorts.find((c) => c.isActive)?.id || cohorts[0]?.id || ''
@@ -82,11 +87,13 @@ export function AdminResultsExplorer({
   const [gradeFilter, setGradeFilter] = useState<QuizGradeFilter>('all');
   const [gradeSort, setGradeSort] = useState<QuizGradeSort>('score_desc');
   const [studentSearch, setStudentSearch] = useState('');
+  const [quizVisibleCount, setQuizVisibleCount] = useState(100);
   const [exportingKey, setExportingKey] = useState<string | null>(null);
 
   // Per-quiz non-submitters drawer state (strictly inside Level 3 — specific quiz only)
   const [showQuizNonSubmitters, setShowQuizNonSubmitters] = useState(false);
   const [nonSubmitterSearch, setNonSubmitterSearch] = useState('');
+  const [missingVisibleCount, setMissingVisibleCount] = useState(100);
   const [phonesCopied, setPhonesCopied] = useState(false);
 
   // Overall Multi-Subject Leaderboard state
@@ -94,6 +101,7 @@ export function AdminResultsExplorer({
   const [leaderboardFilter, setLeaderboardFilter] = useState<LeaderboardFilter>('all');
   const [leaderboardSort, setLeaderboardSort] = useState<LeaderboardSort>('total_desc');
   const [leaderboardSearch, setLeaderboardSearch] = useState('');
+  const [leaderboardVisibleCount, setLeaderboardVisibleCount] = useState(100);
 
   useEffect(() => {
     if (cohorts.length === 0) return;
@@ -117,7 +125,21 @@ export function AdminResultsExplorer({
     setShowQuizNonSubmitters(false);
     setNonSubmitterSearch('');
     setPhonesCopied(false);
+    setQuizVisibleCount(100);
+    setMissingVisibleCount(100);
   }, [selectedQuizId]);
+
+  useEffect(() => {
+    setQuizVisibleCount(100);
+  }, [gradeFilter, gradeSort, studentSearch]);
+
+  useEffect(() => {
+    setMissingVisibleCount(100);
+  }, [nonSubmitterSearch, showQuizNonSubmitters]);
+
+  useEffect(() => {
+    setLeaderboardVisibleCount(100);
+  }, [selectedCohortId, selectedLevelFilter, leaderboardSubject, leaderboardFilter, leaderboardSort, leaderboardSearch]);
 
   const selectedCohort = useMemo(
     () => cohorts.find((c) => c.id === selectedCohortId) || null,
@@ -146,7 +168,7 @@ export function AdminResultsExplorer({
     () =>
       unifiedStudents
         .filter((s) => s.cohortId === selectedCohortId)
-        .sort((a, b) => a.fullName.localeCompare(b.fullName, 'ar')),
+        .sort((a, b) => AR_COLLATOR.compare(a.fullName, b.fullName)),
     [unifiedStudents, selectedCohortId]
   );
 
@@ -303,13 +325,32 @@ export function AdminResultsExplorer({
     return rows;
   };
 
-  const selectedQuizData = useMemo(() => {
+  const selectedQuizBase = useMemo(() => {
     if (!selectedQuiz) return null;
     const allRows = buildQuizRows(selectedQuiz);
     const submittedRows = allRows.filter((r) => r.submission !== null);
     const notSubmittedRows = allRows.filter((r) => r.submission === null);
-
     const top85Count = submittedRows.filter((r) => r.submission!.score >= 85).length;
+
+    return {
+      allRows,
+      notSubmittedRows,
+      submittedCount: submittedRows.length,
+      notSubmittedCount: notSubmittedRows.length,
+      top85Count,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedQuiz, cohortStudents, submissionsByQuizId, selectedCohort]);
+
+  const selectedQuizData = useMemo(() => {
+    if (!selectedQuizBase) return null;
+    const {
+      allRows,
+      notSubmittedRows,
+      submittedCount,
+      notSubmittedCount,
+      top85Count,
+    } = selectedQuizBase;
 
     const queryText = studentSearch.trim().toLowerCase();
     let filtered = allRows.filter((row) => {
@@ -338,13 +379,13 @@ export function AdminResultsExplorer({
     } else {
       filtered = [...filtered].sort((a, b) => {
         if (gradeSort === 'name_asc') {
-          return a.fullName.localeCompare(b.fullName, 'ar');
+          return AR_COLLATOR.compare(a.fullName, b.fullName);
         }
         if (gradeSort === 'score_asc') {
           const sa = a.submission ? a.submission.score : 999;
           const sb = b.submission ? b.submission.score : 999;
           if (sa !== sb) return sa - sb;
-          return a.fullName.localeCompare(b.fullName, 'ar');
+          return AR_COLLATOR.compare(a.fullName, b.fullName);
         }
         const sa = a.submission ? a.submission.score : -1;
         const sb = b.submission ? b.submission.score : -1;
@@ -352,7 +393,7 @@ export function AdminResultsExplorer({
         const ca = a.submission ? a.submission.correctCount : -1;
         const cb = b.submission ? b.submission.correctCount : -1;
         if (cb !== ca) return cb - ca;
-        return a.fullName.localeCompare(b.fullName, 'ar');
+        return AR_COLLATOR.compare(a.fullName, b.fullName);
       });
     }
 
@@ -371,34 +412,30 @@ export function AdminResultsExplorer({
       filtered,
       notSubmittedRows,
       filteredNotSubmitted,
-      submittedCount: submittedRows.length,
-      notSubmittedCount: notSubmittedRows.length,
+      submittedCount,
+      notSubmittedCount,
       top85Count,
     };
-  }, [
-    selectedQuiz,
-    cohortStudents,
-    submissionsByQuizId,
-    selectedCohort,
-    studentSearch,
-    gradeFilter,
-    gradeSort,
-    nonSubmitterSearch,
-  ]);
+  }, [selectedQuizBase, studentSearch, gradeFilter, gradeSort, nonSubmitterSearch]);
 
-  // Overall Multi-Subject Leaderboard Data
-  const leaderboardData = useMemo(() => {
+  // Overall Multi-Subject Leaderboard Base Aggregation (memoized without filter/sort/search)
+  const leaderboardBase = useMemo(() => {
     const subjectsWithQuizzes = subjectSummaries
       .filter((s) => s.quizzes.length > 0)
       .map((s) => s.subject);
 
+    const quizzesBySubject = new Map<string, Quiz[]>();
+    for (const q of cohortQuizzes) {
+      const subj = lectureById.get(q.lectureId)?.subject || 'أخرى';
+      const arr = quizzesBySubject.get(subj);
+      if (arr) arr.push(q);
+      else quizzesBySubject.set(subj, [q]);
+    }
+
     const activeQuizzes =
       leaderboardSubject === 'all'
         ? cohortQuizzes
-        : cohortQuizzes.filter((q) => {
-            const subj = lectureById.get(q.lectureId)?.subject || 'أخرى';
-            return subj === leaderboardSubject;
-          });
+        : quizzesBySubject.get(leaderboardSubject) || [];
 
     const maxPossiblePoints = activeQuizzes.length * 100;
 
@@ -482,9 +519,7 @@ export function AdminResultsExplorer({
 
       const subjectAvgs: Record<string, { avg: number | null; done: number; total: number }> = {};
       for (const subj of subjectsWithQuizzes) {
-        const sQuizzes = cohortQuizzes.filter(
-          (q) => (lectureById.get(q.lectureId)?.subject || 'أخرى') === subj
-        );
+        const sQuizzes = quizzesBySubject.get(subj) || [];
         let sSum = 0;
         let sDone = 0;
         for (const q of sQuizzes) {
@@ -518,34 +553,6 @@ export function AdminResultsExplorer({
       };
     });
 
-    const compareRows = (
-      a: (typeof allRanked)[number],
-      b: (typeof allRanked)[number],
-      mode: LeaderboardSort
-    ) => {
-      if (mode === 'avg_desc') {
-        if (b.submittedCount === 0 && a.submittedCount > 0) return -1;
-        if (a.submittedCount === 0 && b.submittedCount > 0) return 1;
-        if (b.overallAvg !== a.overallAvg) return b.overallAvg - a.overallAvg;
-        if (b.submittedCount !== a.submittedCount) return b.submittedCount - a.submittedCount;
-        if (b.totalScorePoints !== a.totalScorePoints) return b.totalScorePoints - a.totalScorePoints;
-        return a.fullName.localeCompare(b.fullName, 'ar');
-      }
-      if (mode === 'score_asc') {
-        if (a.submittedCount === 0 && b.submittedCount > 0) return 1;
-        if (b.submittedCount === 0 && a.submittedCount > 0) return -1;
-        if (a.totalScorePoints !== b.totalScorePoints) return a.totalScorePoints - b.totalScorePoints;
-        if (a.overallAvg !== b.overallAvg) return a.overallAvg - b.overallAvg;
-        return a.fullName.localeCompare(b.fullName, 'ar');
-      }
-      // total_desc (default: highest cumulative score across all subjects, then avg, then submitted count)
-      if (b.totalScorePoints !== a.totalScorePoints) return b.totalScorePoints - a.totalScorePoints;
-      if (b.overallAvg !== a.overallAvg) return b.overallAvg - a.overallAvg;
-      if (b.submittedCount !== a.submittedCount) return b.submittedCount - a.submittedCount;
-      return a.fullName.localeCompare(b.fullName, 'ar');
-    };
-
-    const sortedAll = [...allRanked].sort((a, b) => compareRows(a, b, leaderboardSort));
     const submittedCountAny = allRanked.filter((r) => r.submittedCount > 0).length;
     const count90 = allRanked.filter((r) => r.submittedCount > 0 && r.overallAvg >= 90).length;
     const count85 = allRanked.filter((r) => r.submittedCount > 0 && r.overallAvg >= 85).length;
@@ -554,8 +561,59 @@ export function AdminResultsExplorer({
         ? allRanked.filter((r) => r.submittedCount === activeQuizzes.length).length
         : 0;
 
+    return {
+      subjectsWithQuizzes,
+      activeQuizzesCount: activeQuizzes.length,
+      maxPossiblePoints,
+      allRanked,
+      submittedCountAny,
+      count90,
+      count85,
+      completedAllCount,
+    };
+  }, [
+    subjectSummaries,
+    cohortQuizzes,
+    cohortStudents,
+    submissionsByQuizId,
+    lectureById,
+    selectedCohort,
+    leaderboardSubject,
+  ]);
+
+  const sortedLeaderboardRows = useMemo(() => {
+    const compareRows = (
+      a: (typeof leaderboardBase.allRanked)[number],
+      b: (typeof leaderboardBase.allRanked)[number],
+      mode: LeaderboardSort
+    ) => {
+      if (mode === 'avg_desc') {
+        if (b.submittedCount === 0 && a.submittedCount > 0) return -1;
+        if (a.submittedCount === 0 && b.submittedCount > 0) return 1;
+        if (b.overallAvg !== a.overallAvg) return b.overallAvg - a.overallAvg;
+        if (b.submittedCount !== a.submittedCount) return b.submittedCount - a.submittedCount;
+        if (b.totalScorePoints !== a.totalScorePoints) return b.totalScorePoints - a.totalScorePoints;
+        return AR_COLLATOR.compare(a.fullName, b.fullName);
+      }
+      if (mode === 'score_asc') {
+        if (a.submittedCount === 0 && b.submittedCount > 0) return 1;
+        if (b.submittedCount === 0 && a.submittedCount > 0) return -1;
+        if (a.totalScorePoints !== b.totalScorePoints) return a.totalScorePoints - b.totalScorePoints;
+        if (a.overallAvg !== b.overallAvg) return a.overallAvg - b.overallAvg;
+        return AR_COLLATOR.compare(a.fullName, b.fullName);
+      }
+      if (b.totalScorePoints !== a.totalScorePoints) return b.totalScorePoints - a.totalScorePoints;
+      if (b.overallAvg !== a.overallAvg) return b.overallAvg - a.overallAvg;
+      if (b.submittedCount !== a.submittedCount) return b.submittedCount - a.submittedCount;
+      return AR_COLLATOR.compare(a.fullName, b.fullName);
+    };
+
+    return [...leaderboardBase.allRanked].sort((a, b) => compareRows(a, b, leaderboardSort));
+  }, [leaderboardBase, leaderboardSort]);
+
+  const leaderboardData = useMemo(() => {
     const q = leaderboardSearch.trim().toLowerCase();
-    let filtered = sortedAll.filter((r) => {
+    let filtered = sortedLeaderboardRows.filter((r) => {
       if (q) {
         const hit =
           r.fullName.toLowerCase().includes(q) ||
@@ -566,7 +624,10 @@ export function AdminResultsExplorer({
       if (leaderboardFilter === 'avg_90') return r.submittedCount > 0 && r.overallAvg >= 90;
       if (leaderboardFilter === 'avg_85') return r.submittedCount > 0 && r.overallAvg >= 85;
       if (leaderboardFilter === 'completed_all') {
-        return activeQuizzes.length > 0 && r.submittedCount === activeQuizzes.length;
+        return (
+          leaderboardBase.activeQuizzesCount > 0 &&
+          r.submittedCount === leaderboardBase.activeQuizzesCount
+        );
       }
       if (leaderboardFilter === 'top_10') return r.submittedCount > 0;
       return true;
@@ -577,28 +638,17 @@ export function AdminResultsExplorer({
     }
 
     return {
-      subjectsWithQuizzes,
-      activeQuizzesCount: activeQuizzes.length,
-      maxPossiblePoints,
-      allCount: allRanked.length,
-      submittedCountAny,
-      count90,
-      count85,
-      completedAllCount,
+      subjectsWithQuizzes: leaderboardBase.subjectsWithQuizzes,
+      activeQuizzesCount: leaderboardBase.activeQuizzesCount,
+      maxPossiblePoints: leaderboardBase.maxPossiblePoints,
+      allCount: leaderboardBase.allRanked.length,
+      submittedCountAny: leaderboardBase.submittedCountAny,
+      count90: leaderboardBase.count90,
+      count85: leaderboardBase.count85,
+      completedAllCount: leaderboardBase.completedAllCount,
       rows: filtered,
     };
-  }, [
-    subjectSummaries,
-    cohortQuizzes,
-    cohortStudents,
-    submissionsByQuizId,
-    lectureById,
-    selectedCohort,
-    leaderboardSubject,
-    leaderboardFilter,
-    leaderboardSort,
-    leaderboardSearch,
-  ]);
+  }, [sortedLeaderboardRows, leaderboardBase, leaderboardFilter, leaderboardSearch]);
 
   const exportSubjectGradesExcel = async (subject: string) => {
     const cohortName = selectedCohort?.name || selectedCohortId;
@@ -646,7 +696,7 @@ export function AdminResultsExplorer({
       });
 
       const allParticipants = Array.from(studentMap.values()).sort((a, b) =>
-        a.fullName.localeCompare(b.fullName, 'ar')
+        AR_COLLATOR.compare(a.fullName, b.fullName)
       );
 
       const quizColLabels = subjectQuizzes.map((q, idx) => `${idx + 1}. ${q.title} (%)`);
@@ -721,7 +771,7 @@ export function AdminResultsExplorer({
         const sa = a.submission ? a.submission.score : -1;
         const sb = b.submission ? b.submission.score : -1;
         if (sb !== sa) return sb - sa;
-        return a.fullName.localeCompare(b.fullName, 'ar');
+        return AR_COLLATOR.compare(a.fullName, b.fullName);
       });
 
       const excelRows = rows.map((r, idx) => {
@@ -775,7 +825,7 @@ export function AdminResultsExplorer({
       const XLSX = await import('xlsx');
       const missingRows = buildQuizRows(quiz)
         .filter((r) => r.submission === null)
-        .sort((a, b) => a.fullName.localeCompare(b.fullName, 'ar'));
+        .sort((a, b) => AR_COLLATOR.compare(a.fullName, b.fullName));
 
       const excelRows = missingRows.map((r, idx) => ({
         م: idx + 1,
@@ -1016,6 +1066,19 @@ export function AdminResultsExplorer({
                   </select>
                 </div>
               )}
+
+              {onRefreshCohortData && selectedCohortId && (
+                <button
+                  type="button"
+                  disabled={loadingCohortData}
+                  onClick={() => onRefreshCohortData(selectedCohortId)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#DDD2B5] bg-[#FFFDF8] hover:bg-[#F5EFE0] text-xs font-medium text-[#0F5A45] disabled:opacity-60 cursor-pointer"
+                  title="إعادة تحميل الطلبة والنتائج من قاعدة البيانات"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingCohortData ? 'animate-spin' : ''}`} />
+                  <span>{loadingCohortData ? 'جارٍ التحديث...' : 'تحديث النتائج'}</span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1162,41 +1225,63 @@ export function AdminResultsExplorer({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EFE8D5]">
-                      {selectedQuizData.filteredNotSubmitted.slice(0, 100).map((row, idx) => (
-                        <tr key={row.key} className="hover:bg-[#FBF9F4]/60">
-                          <td className="py-2.5 px-3 text-slate-500 tabular-nums">{idx + 1}</td>
-                          <td className="py-2.5 px-3 font-medium text-[#082E23]">{row.fullName}</td>
-                          <td className="py-2.5 px-3 font-mono text-[#0F5A45] tabular-nums" dir="ltr">
-                            {row.phone ? (
-                              <span className="inline-flex items-center gap-1">
-                                <Phone className="w-3 h-3 text-[#C89020]" />
-                                <span>{row.phone}</span>
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">—</span>
-                            )}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-slate-600" dir="ltr">
-                            {row.email}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            {row.studentStatus === 'active' ? (
-                              <span className="text-[#0F5A45] font-medium">نشط</span>
-                            ) : row.studentStatus === 'suspended' ? (
-                              <span className="text-red-700 font-medium">موقوف</span>
-                            ) : (
-                              <span className="text-[#9E6B0D] font-medium">بانتظار أول دخول</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                      {selectedQuizData.filteredNotSubmitted
+                        .slice(0, missingVisibleCount)
+                        .map((row, idx) => (
+                          <tr key={row.key} className="hover:bg-[#FBF9F4]/60">
+                            <td className="py-2.5 px-3 text-slate-500 tabular-nums">{idx + 1}</td>
+                            <td className="py-2.5 px-3 font-medium text-[#082E23]">{row.fullName}</td>
+                            <td className="py-2.5 px-3 font-mono text-[#0F5A45] tabular-nums" dir="ltr">
+                              {row.phone ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <Phone className="w-3 h-3 text-[#C89020]" />
+                                  <span>{row.phone}</span>
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-slate-600" dir="ltr">
+                              {row.email}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              {row.studentStatus === 'active' ? (
+                                <span className="text-[#0F5A45] font-medium">نشط</span>
+                              ) : row.studentStatus === 'suspended' ? (
+                                <span className="text-red-700 font-medium">موقوف</span>
+                              ) : (
+                                <span className="text-[#9E6B0D] font-medium">بانتظار أول دخول</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
                     </tbody>
                   </table>
                 )}
-                {selectedQuizData.filteredNotSubmitted.length > 100 && (
-                  <p className="px-4 py-2 text-[11px] text-slate-500 border-t border-[#EFE8D5]">
-                    يتم عرض أول ١٠٠ طالب هنا — اضغط «تصدير غير المسلّمين إكسل» لتحميل القائمة الكاملة ({selectedQuizData.filteredNotSubmitted.length} طالب).
-                  </p>
+                {selectedQuizData.filteredNotSubmitted.length > missingVisibleCount && (
+                  <div className="px-4 py-3 bg-[#FBF9F4] border-t border-[#EFE8D5] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-600 tabular-nums">
+                      عرض {Math.min(missingVisibleCount, selectedQuizData.filteredNotSubmitted.length)} من أصل {selectedQuizData.filteredNotSubmitted.length} طالب
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMissingVisibleCount((prev) => prev + 100)}
+                        className="px-3 py-1 bg-white border border-[#DDD2B5] rounded-lg font-medium text-[#0F5A45] hover:bg-[#F5EFE0] cursor-pointer"
+                      >
+                        عرض المزيد (+100)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMissingVisibleCount(selectedQuizData.filteredNotSubmitted.length)
+                        }
+                        className="px-3 py-1 bg-[#0F5A45] text-white rounded-lg font-medium hover:bg-[#0B4635] cursor-pointer"
+                      >
+                        عرض الكل ({selectedQuizData.filteredNotSubmitted.length})
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             </div>
@@ -1285,7 +1370,7 @@ export function AdminResultsExplorer({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EFE8D5]">
-                      {selectedQuizData.filtered.map((row, idx) => {
+                      {selectedQuizData.filtered.slice(0, quizVisibleCount).map((row, idx) => {
                         const sub = row.submission;
                         return (
                           <tr key={row.key} className="hover:bg-[#FBF9F4]/60">
@@ -1329,6 +1414,39 @@ export function AdminResultsExplorer({
                       })}
                     </tbody>
                   </table>
+                )}
+
+                {selectedQuizData.filtered.length > quizVisibleCount && (
+                  <div className="px-5 py-3.5 bg-[#FBF9F4] border-t border-[#E8DFC8] flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-slate-600 tabular-nums">
+                      عرض {Math.min(quizVisibleCount, selectedQuizData.filtered.length)} من أصل {selectedQuizData.filtered.length} طالب
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setQuizVisibleCount((prev) => prev + 100)}
+                        className="px-3.5 py-1.5 bg-white border border-[#DDD2B5] rounded-lg text-xs font-medium text-[#0F5A45] hover:bg-[#F5EFE0] cursor-pointer"
+                      >
+                        عرض المزيد (+100)
+                      </button>
+                      {selectedQuizData.filtered.length - quizVisibleCount > 250 && (
+                        <button
+                          type="button"
+                          onClick={() => setQuizVisibleCount((prev) => prev + 250)}
+                          className="px-3.5 py-1.5 bg-white border border-[#DDD2B5] rounded-lg text-xs font-medium text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
+                        >
+                          +250 طالب
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setQuizVisibleCount(selectedQuizData.filtered.length)}
+                        className="px-3.5 py-1.5 bg-[#0F5A45] text-white rounded-lg text-xs font-medium hover:bg-[#0B4635] cursor-pointer"
+                      >
+                        عرض الكل ({selectedQuizData.filtered.length})
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             </>
@@ -1595,7 +1713,7 @@ export function AdminResultsExplorer({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE8D5]">
-                  {leaderboardData.rows.map((row, idx) => {
+                  {leaderboardData.rows.slice(0, leaderboardVisibleCount).map((row, idx) => {
                     const isTopThree =
                       leaderboardSort !== 'score_asc' && row.submittedCount > 0 && idx < 3;
                     return (
@@ -1664,6 +1782,39 @@ export function AdminResultsExplorer({
                   })}
                 </tbody>
               </table>
+            )}
+
+            {leaderboardData.rows.length > leaderboardVisibleCount && (
+              <div className="px-5 py-3.5 bg-[#FBF9F4] border-t border-[#E8DFC8] flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs text-slate-600 tabular-nums">
+                  عرض {Math.min(leaderboardVisibleCount, leaderboardData.rows.length)} من أصل {leaderboardData.rows.length} طالب
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setLeaderboardVisibleCount((prev) => prev + 100)}
+                    className="px-3.5 py-1.5 bg-white border border-[#DDD2B5] rounded-lg text-xs font-medium text-[#0F5A45] hover:bg-[#F5EFE0] cursor-pointer"
+                  >
+                    عرض المزيد (+100)
+                  </button>
+                  {leaderboardData.rows.length - leaderboardVisibleCount > 250 && (
+                    <button
+                      type="button"
+                      onClick={() => setLeaderboardVisibleCount((prev) => prev + 250)}
+                      className="px-3.5 py-1.5 bg-white border border-[#DDD2B5] rounded-lg text-xs font-medium text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
+                    >
+                      +250 طالب
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setLeaderboardVisibleCount(leaderboardData.rows.length)}
+                    className="px-3.5 py-1.5 bg-[#0F5A45] text-white rounded-lg text-xs font-medium hover:bg-[#0B4635] cursor-pointer"
+                  >
+                    عرض الكل ({leaderboardData.rows.length})
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         </div>

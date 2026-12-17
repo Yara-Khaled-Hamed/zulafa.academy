@@ -118,6 +118,8 @@ type AdminTab =
   | 'notifications'
   | 'admins';
 
+const AR_COLLATOR = new Intl.Collator('ar');
+
 export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const isPrimaryAdmin =
     auth.currentUser?.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
@@ -128,6 +130,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [studentsLoaded, setStudentsLoaded] = useState(false);
   const loadedStudentCohortsRef = useRef<Set<string>>(new Set());
   const allCohortsLoadedRef = useRef(false);
+  const inFlightCohortLoadsRef = useRef<Map<string, Promise<void>>>(new Map());
   const [studentsVisibleCount, setStudentsVisibleCount] = useState(100);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -167,6 +170,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   >([]);
   const [excelInvalidCount, setExcelInvalidCount] = useState(0);
   const [excelFileName, setExcelFileName] = useState('');
+  const [excelImportProgress, setExcelImportProgress] = useState<{
+    processed: number;
+    total: number;
+  } | null>(null);
   const [studentRosterCohortFilter, setStudentRosterCohortFilter] = useState<string>('all');
   const [studentRosterSearch, setStudentRosterSearch] = useState('');
   const [editingStudentKey, setEditingStudentKey] = useState<string | null>(null);
@@ -296,47 +303,99 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       if (!force) {
         if (allCohortsLoadedRef.current) return;
         if (targetScope !== 'all' && loadedStudentCohortsRef.current.has(targetScope)) return;
-      }
-
-      setStudentsLoading(true);
-      try {
-        const queryCohortId = targetScope === 'all' ? undefined : targetScope;
-        const [sList, preList, subList] = await Promise.all([
-          listAllStudents(queryCohortId, force),
-          listPreEnrolledStudents(force, queryCohortId),
-          listAllSubmissions(queryCohortId, force),
-        ]);
-
-        if (targetScope === 'all') {
-          setStudents(sList);
-          setPreEnrolledList(preList);
-          setSubmissions(subList);
-          allCohortsLoadedRef.current = true;
-          cohorts.forEach((c) => loadedStudentCohortsRef.current.add(c.id));
-        } else {
-          setStudents((prev) => [...prev.filter((s) => s.cohortId !== targetScope), ...sList]);
-          setPreEnrolledList((prev) => [
-            ...prev.filter((p) => p.cohortId !== targetScope),
-            ...preList,
-          ]);
-          setSubmissions((prev) => [
-            ...prev.filter((s) => s.cohortId !== targetScope),
-            ...subList,
-          ]);
-          loadedStudentCohortsRef.current.add(targetScope);
+        const existingInFlight = inFlightCohortLoadsRef.current.get(targetScope);
+        if (existingInFlight) {
+          await existingInFlight;
+          return;
         }
-        setStudentsLoaded(true);
-      } catch (err) {
-        setFeedback({
-          type: 'err',
-          text: getFriendlyFirestoreErrorMessage(
-            err,
-            'تعذر تحميل قائمة الطلبة والنتائج حالياً.'
-          ),
-        });
-      } finally {
-        setStudentsLoading(false);
       }
+
+      const runLoad = async () => {
+        setStudentsLoading(true);
+        try {
+          const queryCohortId = targetScope === 'all' ? undefined : targetScope;
+          const [studentsRes, preEnrolledRes, submissionsRes] = await Promise.allSettled([
+            listAllStudents(queryCohortId, force),
+            listPreEnrolledStudents(force, queryCohortId),
+            listAllSubmissions(queryCohortId, force),
+          ]);
+
+          const failedLabels: string[] = [];
+          let firstErr: unknown = null;
+
+          if (studentsRes.status === 'fulfilled') {
+            const sList = studentsRes.value;
+            if (targetScope === 'all') {
+              setStudents(sList);
+            } else {
+              setStudents((prev) => [...prev.filter((s) => s.cohortId !== targetScope), ...sList]);
+            }
+          } else {
+            failedLabels.push('الطلبة المفعّلين');
+            firstErr = firstErr || studentsRes.reason;
+          }
+
+          if (preEnrolledRes.status === 'fulfilled') {
+            const preList = preEnrolledRes.value;
+            if (targetScope === 'all') {
+              setPreEnrolledList(preList);
+            } else {
+              setPreEnrolledList((prev) => [
+                ...prev.filter((p) => p.cohortId !== targetScope),
+                ...preList,
+              ]);
+            }
+          } else {
+            failedLabels.push('المسجلين مسبقاً');
+            firstErr = firstErr || preEnrolledRes.reason;
+          }
+
+          if (submissionsRes.status === 'fulfilled') {
+            const subList = submissionsRes.value;
+            if (targetScope === 'all') {
+              setSubmissions(subList);
+            } else {
+              setSubmissions((prev) => [
+                ...prev.filter((s) => s.cohortId !== targetScope),
+                ...subList,
+              ]);
+            }
+          } else {
+            failedLabels.push('نتائج الاختبارات');
+            firstErr = firstErr || submissionsRes.reason;
+          }
+
+          if (failedLabels.length === 0) {
+            if (targetScope === 'all') {
+              allCohortsLoadedRef.current = true;
+              cohorts.forEach((c) => loadedStudentCohortsRef.current.add(c.id));
+            } else {
+              loadedStudentCohortsRef.current.add(targetScope);
+            }
+          } else {
+            const baseMsg = getFriendlyFirestoreErrorMessage(
+              firstErr,
+              'تعذر الاتصال بقاعدة البيانات.'
+            );
+            setFeedback({
+              type: 'err',
+              text: `تعذر تحميل (${failedLabels.join(' و ')}) حالياً: ${baseMsg}`,
+            });
+          }
+
+          setStudentsLoaded(true);
+        } finally {
+          setStudentsLoading(false);
+        }
+      };
+
+      const promise = runLoad().finally(() => {
+        if (inFlightCohortLoadsRef.current.get(targetScope) === promise) {
+          inFlightCohortLoadsRef.current.delete(targetScope);
+        }
+      });
+      inFlightCohortLoadsRef.current.set(targetScope, promise);
+      await promise;
     },
     [cohorts]
   );
@@ -1012,11 +1071,13 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
     setBusy(true);
     setFeedback(null);
+    setExcelImportProgress({ processed: 0, total: parsedExcelRows.length });
     try {
       const res = await bulkImportPreEnrolledStudents({
         cohortId: targetCohort.id,
         cohortName: targetCohort.name,
         rows: parsedExcelRows,
+        onProgress: (progress) => setExcelImportProgress(progress),
       });
       setFeedback({
         type: 'ok',
@@ -1041,6 +1102,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         ),
       });
     } finally {
+      setExcelImportProgress(null);
       setBusy(false);
     }
   };
@@ -1470,7 +1532,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     }
 
     return Array.from(byEmail.values()).sort((a, b) =>
-      a.fullName.localeCompare(b.fullName, 'ar')
+      AR_COLLATOR.compare(a.fullName, b.fullName)
     );
   }, [students, preEnrolledList, cohorts]);
 
@@ -3429,9 +3491,11 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                           type="button"
                           disabled={busy || cohorts.length === 0}
                           onClick={handleConfirmExcelImport}
-                          className="px-4 py-2 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer"
+                          className="px-4 py-2 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer tabular-nums"
                         >
-                          {busy
+                          {busy && excelImportProgress
+                            ? `جارٍ تسجيل الطلبة (${excelImportProgress.processed} / ${excelImportProgress.total})...`
+                            : busy
                             ? 'جارٍ تسجيل الطلبة...'
                             : `اعتماد وتسجيل ${parsedExcelRows.length} طالب بالباسورد (123456)`}
                         </button>
@@ -4055,7 +4119,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         <span className="text-xs text-slate-600 tabular-nums">
                           عرض {Math.min(studentsVisibleCount, filteredUnifiedStudents.length)} من أصل {filteredUnifiedStudents.length} طالب
                         </span>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={() => setStudentsVisibleCount((prev) => prev + 100)}
@@ -4063,6 +4127,15 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                           >
                             عرض المزيد (+100)
                           </button>
+                          {filteredUnifiedStudents.length - studentsVisibleCount > 250 && (
+                            <button
+                              type="button"
+                              onClick={() => setStudentsVisibleCount((prev) => prev + 250)}
+                              className="px-3.5 py-1.5 bg-white border border-[#DDD2B5] rounded-lg text-xs font-medium text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
+                            >
+                              +250 طالب
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setStudentsVisibleCount(filteredUnifiedStudents.length)}
@@ -4082,23 +4155,20 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
           {/* TAB 5: QUIZ RESULTS & LEADERBOARD (SEPARATED FROM STUDENTS) */}
           {tab === 'results' && (
             <div className="space-y-4">
-              {studentsLoading && !studentsLoaded ? (
-                <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center text-sm text-slate-500">
-                  جارٍ تحميل نتائج الاختبارات وبيانات الطلبة...
-                </div>
-              ) : (
-                <AdminResultsExplorer
-                  cohorts={cohorts}
-                  lectures={lectures}
-                  quizzes={quizzes}
-                  submissions={submissions}
-                  unifiedStudents={unifiedStudents}
-                  loadingCohortData={studentsLoading}
-                  onCohortSelected={(cId) => {
-                    void ensureCohortDataLoaded(cId, false);
-                  }}
-                />
-              )}
+              <AdminResultsExplorer
+                cohorts={cohorts}
+                lectures={lectures}
+                quizzes={quizzes}
+                submissions={submissions}
+                unifiedStudents={unifiedStudents}
+                loadingCohortData={studentsLoading}
+                onCohortSelected={(cId) => {
+                  void ensureCohortDataLoaded(cId, false);
+                }}
+                onRefreshCohortData={(cId) => {
+                  void ensureCohortDataLoaded(cId, true);
+                }}
+              />
             </div>
           )}
 
