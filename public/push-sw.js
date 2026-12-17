@@ -39,17 +39,25 @@ self.addEventListener('push', (event) => {
   const badgeUrl = new URL('/notification-badge.png', self.location.origin).href;
 
   event.waitUntil(
-    self.registration.showNotification(title, {
-      body,
-      icon: iconUrl,
-      badge: badgeUrl,
-      dir: 'rtl',
-      lang: 'ar',
-      tag,
-      renotify: true,
-      vibrate: [200, 100, 200],
-      data: { url: targetUrl },
-    })
+    self.registration
+      .showNotification(title, {
+        body,
+        icon: iconUrl,
+        badge: badgeUrl,
+        dir: 'rtl',
+        lang: 'ar',
+        tag,
+        renotify: true,
+        vibrate: [200, 100, 200],
+        data: { url: targetUrl },
+      })
+      .catch(() =>
+        self.registration.showNotification(title, {
+          body,
+          tag,
+          data: { url: targetUrl },
+        })
+      )
   );
 });
 

@@ -464,11 +464,24 @@ export async function dispatchFreeMultiChannelNotification(
         webPushSent += 1;
       } else {
         webPushFailed += 1;
-        if (r.statusCode === 404 || r.statusCode === 410) {
+        const msgLower = (r.message || '').toLowerCase();
+        const isVapidMismatch =
+          r.statusCode === 401 ||
+          r.statusCode === 403 ||
+          (r.statusCode === 400 &&
+            (msgLower.includes('vapid') ||
+              msgLower.includes('mismatch') ||
+              msgLower.includes('badjwttoken')));
+        if (r.statusCode === 404 || r.statusCode === 410 || isVapidMismatch) {
           staleDocIds.push(r.docId);
-        } else if (webPushErrorsSet.size < 3 && r.message) {
+        }
+        if (webPushErrorsSet.size < 3 && r.message) {
           webPushErrorsSet.add(
-            r.statusCode ? `HTTP ${r.statusCode}: ${r.message.slice(0, 80)}` : r.message.slice(0, 80)
+            isVapidMismatch
+              ? 'أحد الأجهزة مسجّل بمفتاح إشعارات قديم ويحتاج لفتح المنصة مرة واحدة لتحديث الربط تلقائياً.'
+              : r.statusCode
+              ? `HTTP ${r.statusCode}: ${r.message.slice(0, 80)}`
+              : r.message.slice(0, 80)
           );
         }
       }

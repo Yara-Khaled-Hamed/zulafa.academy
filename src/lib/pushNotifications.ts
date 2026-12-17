@@ -185,7 +185,9 @@ async function getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegist
   if (!('serviceWorker' in navigator)) return undefined;
   try {
     let reg = await navigator.serviceWorker.getRegistration('/');
-    if (!reg) {
+    if (reg) {
+      void reg.update().catch(() => {});
+    } else {
       reg = await navigator.serviceWorker
         .register('/sw.js', { scope: '/' })
         .catch(() => undefined);
@@ -664,13 +666,24 @@ export async function syncPushSubscriptionIfGranted(input: {
       getActiveServiceWorkerRegistration(),
     ]);
     const activeBrowserSub = await swReg?.pushManager?.getSubscription().catch(() => null);
+    const activeBrowserKeyB64 = arrayBufferToBase64Url(
+      activeBrowserSub?.options?.applicationServerKey || null
+    );
     if (
       activeBrowserSub &&
       serverKey?.publicKey &&
       serverKey.publicKey === cached.vapidPublicKey &&
+      (!activeBrowserKeyB64 || activeBrowserKeyB64 === serverKey.publicKey) &&
       Date.now() - cached.syncedAt < PUSH_SYNC_TTL_MS
     ) {
-      return;
+      const subDocId = getSubscriptionDocId(input.uid);
+      const dbSnap = await getDoc(doc(db, 'pushSubscriptions', subDocId)).catch(() => null);
+      const dbData = dbSnap?.exists()
+        ? (dbSnap.data() as { enabled?: boolean; cohortId?: string })
+        : null;
+      if (dbData?.enabled === true && dbData.cohortId === input.cohortId) {
+        return;
+      }
     }
   }
 

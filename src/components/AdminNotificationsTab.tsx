@@ -445,11 +445,16 @@ export function AdminNotificationsTab({
           text: `تم حفظ الإشعار في جرس المنصة لجميع الطلبة (نجح إشعار الجوال لـ ${webPushSent} جهاز، تعذر ${webPushFailed}). ملاحظة: ${channelErrors[0]}`,
         });
       } else {
+        const regTotal = targetRegisteredCount ?? 0;
+        const missingTip =
+          webPushSent > 0 && regTotal > webPushSent
+            ? ` (بقية الطلبة لم يضغطوا «تفعيل الإشعارات» على أجهزتهم بعد، لذلك تصلهم في جرس المنصة عند فتحها).`
+            : '';
         onFeedback({
           type: 'ok',
           text:
             webPushSent > 0
-              ? `تم نشر الإشعار في جرس المنصة لجميع طلبة الوجهة المحددة، وإرسال تنبيه الجوال إلى ${webPushSent} جهاز مفعّل.`
+              ? `تم نشر الإشعار في جرس المنصة لجميع طلبة الوجهة المحددة، وإرسال تنبيه الجوال إلى ${webPushSent} جهاز مفعّل${missingTip}`
               : 'تم نشر الإشعار في جرس المنصة لجميع طلبة الوجهة المحددة (ولا توجد أجهزة مفعّلة لإشعارات المتصفح بعد).',
         });
       }
