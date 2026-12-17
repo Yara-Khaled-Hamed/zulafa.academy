@@ -16,7 +16,9 @@ import {
   X,
 } from 'lucide-react';
 import {
+  diagnoseAndTestDevicePush,
   enableStudentPushNotifications,
+  getMyDevicePushStatus,
   getPushSupportInfo,
   readLocalPushSyncState,
 } from '../lib/pushNotifications';
@@ -168,8 +170,32 @@ export function StudentDashboard({
     }
   });
   const [pushBusy, setPushBusy] = useState(false);
+  const [pushDiagBusy, setPushDiagBusy] = useState(false);
   const [pushNoticeMsg, setPushNoticeMsg] = useState('');
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (supervisorCohortMode || !student.uid || !student.cohortId) return;
+    let active = true;
+    void getMyDevicePushStatus(student.uid).then((status) => {
+      if (!active) return;
+      setPushSupport({
+        supported: status.supported,
+        pushManagerSupported: status.pushManagerSupported,
+        needsIosInstall: status.needsIosInstall,
+        inAppBrowser: status.inAppBrowser,
+        permission: status.permission,
+        vapidConfigured: status.vapidConfigured,
+      });
+      setPushEnabledLocally(status.readyForBackgroundPush);
+      if (!status.readyForBackgroundPush) {
+        setPushDismissed(false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [supervisorCohortMode, student.uid, student.cohortId]);
 
   useEffect(() => {
     setSubjectVisibleCount(16);
@@ -1030,7 +1056,7 @@ export function StudentDashboard({
             student.cohortId &&
             !pushDismissed &&
             (!pushEnabledLocally || Boolean(pushNoticeMsg)) &&
-            (pushSupport.supported || pushSupport.needsIosInstall) && (
+            (pushSupport.supported || pushSupport.needsIosInstall || pushSupport.inAppBrowser) && (
               <div className="bg-[#FFFDF8] border border-[#E8DFC8] rounded-xl p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
                   <Bell className="w-5 h-5 text-[#C89020] shrink-0 mt-0.5" />
@@ -1041,8 +1067,10 @@ export function StudentDashboard({
                     <p className="text-xs text-slate-600 leading-relaxed">
                       {pushNoticeMsg
                         ? pushNoticeMsg
+                        : pushSupport.inAppBrowser
+                        ? 'تفتحين المنصة الآن من متصفح داخلي (مثل واتساب أو تيليجرام). افتحي الرابط في متصفح Chrome أو Safari لتصلك الإشعارات خارج التطبيق.'
                         : pushSupport.needsIosInstall
-                        ? 'على الآيفون والآيباد: أضف المنصة إلى «الشاشة الرئيسية» لتفعيل تنبيهات التطبيق على جوالك.'
+                        ? 'على الآيفون والآيباد: أضف المنصة إلى «الشاشة الرئيسية» ثم افتحها من الأيقونة لتفعيل تنبيهات التطبيق على جوالك.'
                         : pushSupport.permission === 'denied'
                         ? 'تم حظر إشعارات المتصفح في إعدادات الموقع. اسمح بها من إعدادات المتصفح لتصلك إشعارات المحاضرات والاختبارات على جوالك.'
                         : `فعّل التنبيهات ليصلك إشعار فور نزول أي محاضرة جديدة أو فتح اختبار في ${student.cohortName} حتى لو كانت الشاشة مغلقة.`}
@@ -1051,48 +1079,83 @@ export function StudentDashboard({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {!pushSupport.needsIosInstall && !pushEnabledLocally && pushSupport.supported && (
+                  {!pushSupport.needsIosInstall &&
+                    !pushSupport.inAppBrowser &&
+                    !pushEnabledLocally &&
+                    pushSupport.supported && (
+                      <button
+                        type="button"
+                        disabled={pushBusy || pushDiagBusy}
+                        onClick={async () => {
+                          setPushBusy(true);
+                          setPushNoticeMsg('');
+                          try {
+                            const res = await enableStudentPushNotifications({
+                              uid: student.uid,
+                              cohortId: student.cohortId,
+                            });
+                            const verified = await getMyDevicePushStatus(student.uid);
+                            setPushSupport({
+                              supported: verified.supported,
+                              pushManagerSupported: verified.pushManagerSupported,
+                              needsIosInstall: verified.needsIosInstall,
+                              inAppBrowser: verified.inAppBrowser,
+                              permission: verified.permission,
+                              vapidConfigured: verified.vapidConfigured,
+                            });
+                            if (res.status === 'enabled') {
+                              if (res.backgroundPush && verified.readyForBackgroundPush) {
+                                setPushEnabledLocally(true);
+                                setPushNoticeMsg('تم تفعيل إشعارات الجوال والمتصفح لهذا الجهاز بنجاح.');
+                              } else {
+                                setPushEnabledLocally(false);
+                                setPushNoticeMsg(
+                                  res.errorReason ||
+                                    'تم السماح بالإشعارات داخل المتصفح فقط، لكن تعذر تسجيل هذا الجهاز لاستقبال إشعارات الخلفية.'
+                                );
+                              }
+                            } else if (res.status === 'denied') {
+                              setPushNoticeMsg('تم رفض إذن الإشعارات من المتصفح.');
+                            } else if (res.status === 'needs_ios_install') {
+                              setPushNoticeMsg(
+                                'يرجى إضافة التطبيق إلى الشاشة الرئيسية أولاً لتفعيل إشعارات الآيفون.'
+                              );
+                            } else {
+                              setPushNoticeMsg('المتصفح الحالي لا يدعم تنبيهات الويب.');
+                            }
+                          } catch {
+                            setPushNoticeMsg('تعذر تفعيل الإشعارات حالياً. حاول مرة أخرى.');
+                          } finally {
+                            setPushBusy(false);
+                          }
+                        }}
+                        className="px-4 py-2 bg-[#0F5A45] text-white text-xs font-semibold rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                      >
+                        {pushBusy ? 'جارٍ التفعيل...' : 'تفعيل الإشعارات'}
+                      </button>
+                    )}
+                  {!pushSupport.needsIosInstall && !pushSupport.inAppBrowser && pushEnabledLocally && (
                     <button
                       type="button"
-                      disabled={pushBusy}
+                      disabled={pushDiagBusy || pushBusy}
                       onClick={async () => {
-                        setPushBusy(true);
-                        setPushNoticeMsg('');
+                        setPushDiagBusy(true);
                         try {
-                          const res = await enableStudentPushNotifications({
+                          const diag = await diagnoseAndTestDevicePush({
                             uid: student.uid,
                             cohortId: student.cohortId,
                           });
-                          setPushSupport(getPushSupportInfo());
-                          if (res.status === 'enabled') {
-                            if (res.backgroundPush) {
-                              setPushEnabledLocally(true);
-                              setPushNoticeMsg('تم تفعيل إشعارات الجوال والمتصفح لهذا الجهاز بنجاح.');
-                            } else {
-                              setPushEnabledLocally(false);
-                              setPushNoticeMsg(
-                                res.errorReason ||
-                                  'تم السماح بالإشعارات داخل المتصفح فقط، لكن تعذر تسجيل هذا الجهاز لاستقبال إشعارات الخلفية.'
-                              );
-                            }
-                          } else if (res.status === 'denied') {
-                            setPushNoticeMsg('تم رفض إذن الإشعارات من المتصفح.');
-                          } else if (res.status === 'needs_ios_install') {
-                            setPushNoticeMsg(
-                              'يرجى إضافة التطبيق إلى الشاشة الرئيسية أولاً لتفعيل إشعارات الآيفون.'
-                            );
-                          } else {
-                            setPushNoticeMsg('المتصفح الحالي لا يدعم تنبيهات الويب.');
-                          }
+                          setPushEnabledLocally(diag.readyForBackgroundPush);
+                          setPushNoticeMsg(diag.message);
                         } catch {
-                          setPushNoticeMsg('تعذر تفعيل الإشعارات حالياً. حاول مرة أخرى.');
+                          setPushNoticeMsg('تعذر فحص إشعارات هذا الجهاز حالياً.');
                         } finally {
-                          setPushBusy(false);
+                          setPushDiagBusy(false);
                         }
                       }}
-                      className="px-4 py-2 bg-[#0F5A45] text-white text-xs font-semibold rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                      className="px-3.5 py-2 border border-[#C89020] bg-white text-[#082E23] text-xs font-semibold rounded-lg hover:bg-[#F5EFE0] disabled:opacity-60 cursor-pointer whitespace-nowrap"
                     >
-                      {pushBusy ? 'جارٍ التفعيل...' : 'تفعيل الإشعارات'}
+                      {pushDiagBusy ? 'جارٍ التجربة...' : 'تجربة إشعار هذا الهاتف'}
                     </button>
                   )}
                   <button

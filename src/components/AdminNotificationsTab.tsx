@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   Bell,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   KeyRound,
   RefreshCw,
@@ -16,6 +18,7 @@ import {
   disableStalePushSubscriptions,
   listAllLectures,
   listAllQuizzes,
+  listAllStudents,
   listPushSubscriptionsForCohort,
   saveCohortNotificationMeta,
 } from '../lib/academyService';
@@ -28,10 +31,11 @@ import {
   isNotificationLoggedOnServer,
   readDispatchedRefs,
   sendSelfTestWebPushNotification,
+  sendTargetTestWebPushNotification,
   writeDispatchedRef,
   type BroadcastProgress,
 } from '../lib/pushNotifications';
-import type { Cohort, Lecture, Quiz } from '../types/academy';
+import type { Cohort, Lecture, PushSubscriptionRecord, Quiz, StudentProfile } from '../types/academy';
 
 interface AdminNotificationsTabProps {
   cohorts: Cohort[];
@@ -82,6 +86,33 @@ export function AdminNotificationsTab({
   > | null>(null);
   const [activatingMyDevice, setActivatingMyDevice] = useState(false);
   const [testingMyDevice, setTestingMyDevice] = useState(false);
+
+  const [showDevicesList, setShowDevicesList] = useState(false);
+  const [devicesLoading, setDevicesLoading] = useState(false);
+  const [registeredDevices, setRegisteredDevices] = useState<PushSubscriptionRecord[]>([]);
+  const [studentsByUid, setStudentsByUid] = useState<Map<string, StudentProfile>>(new Map());
+  const [testingTargetId, setTestingTargetId] = useState<string | null>(null);
+
+  const loadRegisteredDevicesList = useCallback(async () => {
+    setDevicesLoading(true);
+    try {
+      const [subs, students] = await Promise.all([
+        listPushSubscriptionsForCohort('all'),
+        listAllStudents(undefined, false).catch(() => [] as StudentProfile[]),
+      ]);
+      const studentMap = new Map<string, StudentProfile>();
+      for (const st of students) {
+        if (st.uid) studentMap.set(st.uid, st);
+      }
+      setStudentsByUid(studentMap);
+      setRegisteredDevices(subs);
+      setSubCount(subs.length);
+    } catch {
+      onFeedback({ type: 'err', text: 'تعذر تحميل قائمة الأجهزة المسجّلة حالياً.' });
+    } finally {
+      setDevicesLoading(false);
+    }
+  }, [onFeedback]);
 
   const refreshChannelData = useCallback(async () => {
     try {
@@ -472,31 +503,180 @@ export function AdminNotificationsTab({
   return (
     <div className="space-y-6">
       {/* Overview strip */}
-      <div className="bg-[#FFFDF8] border border-[#E8DFC8] rounded-xl p-4 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="space-y-1">
-          <p className="text-sm font-bold text-[#082E23]">
-            مركز إشعارات المنصة والجوال (جرس المنصة + Web Push)
-          </p>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            تصل جميع الإشعارات تلقائياً إلى <strong>جرس المنصة</strong> لكل الطلبة المسجلين حالياً، وتُرسل تنبيهات <strong>الجوال والشاشة مغلقة (Web Push)</strong> فوراً عند نشر أي محاضرة أو اختبار أو إرسال تنبيه يدوي. الطلبة الجدد المضافون لاحقاً تصلهم الإشعارات الصادرة بعد تاريخ إضافتهم فقط.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 text-xs shrink-0 tabular-nums">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5EFE0] border border-[#E8DFC8] text-[#082E23] font-semibold">
-            <Users className="w-3.5 h-3.5 text-[#0F5A45]" />
-            <span>الطلبة المسجلون: {registeredCount === null ? '...' : registeredCount}</span>
+      <div className="bg-[#FFFDF8] border border-[#E8DFC8] rounded-xl p-4 sm:px-5 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <p className="text-sm font-bold text-[#082E23]">
+              مركز إشعارات المنصة والجوال (جرس المنصة + Web Push)
+            </p>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              تصل جميع الإشعارات تلقائياً إلى <strong>جرس المنصة</strong> لكل الطلبة المسجلين حالياً، وتُرسل تنبيهات <strong>الجوال والشاشة مغلقة (Web Push)</strong> فوراً عند نشر أي محاضرة أو اختبار أو إرسال تنبيه يدوي. الطلبة الجدد المضافون لاحقاً تصلهم الإشعارات الصادرة بعد تاريخ إضافتهم فقط.
+            </p>
           </div>
-          <div className="px-3 py-1.5 rounded-lg bg-[#E9F4EF] border border-[#0F5A45]/20 text-[#0F5A45] font-semibold">
-            الأجهزة المفعّلة للجوال: {subCount === null ? '...' : subCount}
+          <div className="flex flex-wrap items-center gap-2 text-xs shrink-0 tabular-nums">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5EFE0] border border-[#E8DFC8] text-[#082E23] font-semibold">
+              <Users className="w-3.5 h-3.5 text-[#0F5A45]" />
+              <span>الطلبة المسجلون: {registeredCount === null ? '...' : registeredCount}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const nextOpen = !showDevicesList;
+                setShowDevicesList(nextOpen);
+                if (nextOpen) {
+                  void loadRegisteredDevicesList();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E9F4EF] border border-[#0F5A45]/25 text-[#0F5A45] font-semibold hover:bg-[#DCEEE5] cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>الأجهزة المفعّلة للجوال: {subCount === null ? '...' : subCount}</span>
+              {showDevicesList ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
           </div>
         </div>
+
+        {showDevicesList && (
+          <div className="pt-3 border-t border-[#E8DFC8] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <p className="font-bold text-[#082E23]">
+                الأجهزة المسجّلة فعلياً لاستقبال إشعارات الجوال ({registeredDevices.length})
+              </p>
+              <button
+                type="button"
+                disabled={devicesLoading}
+                onClick={() => void loadRegisteredDevicesList()}
+                className="inline-flex items-center gap-1 text-[#0F5A45] font-semibold hover:underline cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${devicesLoading ? 'animate-spin' : ''}`} />
+                <span>تحديث القائمة</span>
+              </button>
+            </div>
+
+            {devicesLoading && registeredDevices.length === 0 ? (
+              <p className="text-xs text-slate-500">جارٍ تحميل الأجهزة المسجّلة...</p>
+            ) : registeredDevices.length === 0 ? (
+              <p className="text-xs text-[#9E6B0D] bg-white border border-[#E8DFC8] rounded-lg p-3">
+                لا توجد أي هواتف مسجّلة في قاعدة البيانات بعد. يجب على كل طالب فتح المنصة في Chrome أو إضافتها للشاشة الرئيسية في الآيفون ثم الضغط على «تفعيل الإشعارات».
+              </p>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-2 text-[11px] tabular-nums">
+                  <span className="px-2.5 py-1 rounded-md bg-white border border-[#E8DFC8] text-slate-700">
+                    أندرويد (PWA):{' '}
+                    <strong>
+                      {registeredDevices.filter((d) => d.platform === 'android-pwa').length}
+                    </strong>
+                  </span>
+                  <span className="px-2.5 py-1 rounded-md bg-white border border-[#E8DFC8] text-slate-700">
+                    آيفون/آيباد (PWA):{' '}
+                    <strong>
+                      {registeredDevices.filter((d) => d.platform === 'ios-pwa').length}
+                    </strong>
+                  </span>
+                  <span className="px-2.5 py-1 rounded-md bg-white border border-[#E8DFC8] text-slate-700">
+                    متصفح (جوال أو كمبيوتر):{' '}
+                    <strong>{registeredDevices.filter((d) => d.platform === 'web').length}</strong>
+                  </span>
+                </div>
+
+                <div className="max-h-60 overflow-y-auto border border-[#E8DFC8] rounded-lg bg-white divide-y divide-[#EFE8D5]">
+                  {registeredDevices.map((dev) => {
+                    const studentMatch = studentsByUid.get(dev.uid);
+                    const isSelf = auth.currentUser?.uid === dev.uid;
+                    const cohortLabel =
+                      cohorts.find((c) => c.id === dev.cohortId)?.name || dev.cohortId;
+                    const platformLabel =
+                      dev.platform === 'android-pwa'
+                        ? 'أندرويد (تطبيق)'
+                        : dev.platform === 'ios-pwa'
+                        ? 'آيفون (تطبيق)'
+                        : 'متصفح ويب';
+                    const isTestingThis = testingTargetId === dev.id;
+
+                    return (
+                      <div
+                        key={dev.id}
+                        className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="font-semibold text-[#082E23] truncate">
+                            {studentMatch
+                              ? studentMatch.fullName
+                              : isSelf
+                              ? 'جهاز المشرف الحالي'
+                              : `حساب (${dev.uid.slice(0, 6)}...)`}
+                            {studentMatch?.email ? (
+                              <span className="text-[11px] font-normal text-slate-500 mr-1.5" dir="ltr">
+                                {studentMatch.email}
+                              </span>
+                            ) : null}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {cohortLabel} · {platformLabel}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={Boolean(testingTargetId)}
+                          onClick={async () => {
+                            setTestingTargetId(dev.id);
+                            onFeedback(null);
+                            try {
+                              const res = await sendTargetTestWebPushNotification({
+                                docId: dev.id,
+                                token: dev.token,
+                              });
+                              if (res.sent > 0) {
+                                onFeedback({
+                                  type: 'ok',
+                                  text: `تم إرسال إشعار اختبار مباشر إلى جهاز "${studentMatch?.fullName || platformLabel}" بنجاح.`,
+                                });
+                              } else {
+                                onFeedback({
+                                  type: 'err',
+                                  text:
+                                    res.error ||
+                                    'تعذر تسليم الإشعار لهذا الجهاز (قد يحتاج إعادة فتح المنصة لتحديث الربط).',
+                                });
+                                void loadRegisteredDevicesList();
+                              }
+                            } catch (err) {
+                              onFeedback({
+                                type: 'err',
+                                text:
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'تعذر إرسال إشعار الاختبار لهذا الجهاز.',
+                              });
+                            } finally {
+                              setTestingTargetId(null);
+                            }
+                          }}
+                          className="px-2.5 py-1 border border-[#DDD2B5] rounded-md text-[11px] font-semibold text-[#0F5A45] hover:bg-[#F5EFE0] cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          {isTestingThis ? 'جارٍ الإرسال...' : 'إرسال تجربة'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Admin's own device push status & activation card */}
       {myDeviceStatus && (
         <div
           className={`rounded-xl border p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-            myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb
+            myDeviceStatus.readyForBackgroundPush
               ? 'bg-[#F4FAF6] border-[#0F5A45]/25'
               : 'bg-[#FFFDF8] border-[#C89020]/50'
           }`}
@@ -504,15 +684,13 @@ export function AdminNotificationsTab({
           <div className="flex items-start gap-2.5 min-w-0">
             <Smartphone
               className={`w-5 h-5 shrink-0 mt-0.5 ${
-                myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb
-                  ? 'text-[#0F5A45]'
-                  : 'text-[#C89020]'
+                myDeviceStatus.readyForBackgroundPush ? 'text-[#0F5A45]' : 'text-[#C89020]'
               }`}
             />
             <div className="space-y-0.5 text-xs">
               <p className="font-bold text-[#082E23]">
                 حالة هذا الجهاز (المشرف):{' '}
-                {myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb ? (
+                {myDeviceStatus.readyForBackgroundPush ? (
                   <span className="text-[#0F5A45]">
                     مفعّل ومسجّل في قاعدة البيانات
                     {myDeviceStatus.cohortId
@@ -520,21 +698,23 @@ export function AdminNotificationsTab({
                       : ''}
                   </span>
                 ) : (
-                  <span className="text-[#9E6B0D]">غير مسجّل بعد لإشعارات الجوال في قاعدة البيانات</span>
+                  <span className="text-[#9E6B0D]">غير مربوط بعد لإشعارات الجوال في الخلفية</span>
                 )}
               </p>
               <p className="text-slate-600 leading-relaxed">
-                {myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb
+                {myDeviceStatus.readyForBackgroundPush
                   ? 'سيستقبل هذا الجهاز تنبيهات الجوال الفورية للدفعة المرتبطة به.'
+                  : myDeviceStatus.inAppBrowser
+                  ? 'تفتحين المنصة من متصفح داخلي (مثل واتساب أو تيليجرام). افتحي الرابط في Chrome أو Safari أولاً.'
                   : myDeviceStatus.needsIosInstall
                   ? 'على الآيفون والآيباد: أضف المنصة أولاً إلى «الشاشة الرئيسية» ثم افتحها من الأيقونة لتفعيل إشعارات الجوال.'
-                  : 'العدّاد يحسب فقط الأجهزة التي أتمّت ربط اشتراك الخلفية (PushManager) بنجاح في قاعدة البيانات. اضغط زر التفعيل هنا لتسجيل جهازك الحالي فوراً.'}
+                  : 'اضغط زر «تفعيل هذا الجهاز الآن» لربط هذا المتصفح بقاعدة البيانات واستقبال الإشعارات والشاشة مغلقة.'}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb && (
+            {myDeviceStatus.readyForBackgroundPush && (
               <button
                 type="button"
                 disabled={testingMyDevice || activatingMyDevice}
@@ -555,7 +735,7 @@ export function AdminNotificationsTab({
               <span>
                 {activatingMyDevice
                   ? 'جارٍ التسجيل...'
-                  : myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb
+                  : myDeviceStatus.readyForBackgroundPush
                   ? 'إعادة ربط هذا الجهاز'
                   : 'تفعيل هذا الجهاز الآن'}
               </span>

@@ -1292,46 +1292,78 @@ function ZulfiAcademyApp() {
   useEffect(() => {
     if (!canViewPortal || !user?.uid || appNotifications.length === 0) return;
     const storageKey = `zulfi_browser_notified_${user.uid}`;
+    const osStorageKey = `zulfi_os_notified_${user.uid}`;
     let notifiedSet: Set<string>;
+    let osNotifiedSet: Set<string>;
     try {
       const raw = localStorage.getItem(storageKey);
       notifiedSet = new Set(raw ? (JSON.parse(raw) as string[]) : []);
     } catch {
       notifiedSet = new Set();
     }
+    try {
+      const rawOs = localStorage.getItem(osStorageKey);
+      osNotifiedSet = new Set(rawOs ? (JSON.parse(rawOs) as string[]) : []);
+    } catch {
+      osNotifiedSet = new Set();
+    }
 
     const freshCutoffMs = Math.max(notifNowMs - 48 * 60 * 60 * 1000, notifStartCutoffMs);
-    const newlyDue = appNotifications.filter(
+    const newlyDueBanner = appNotifications.filter(
       (item) => item.timestampMs >= freshCutoffMs && !notifiedSet.has(item.id)
     );
 
-    if (newlyDue.length === 0) return;
-
-    const latest = newlyDue[0];
-    setForegroundNotice({
-      id: latest.id,
-      title: latest.title,
-      body: latest.body,
-      url: latest.url,
-    });
-
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-      void showLocalBrowserNotification({
+    if (newlyDueBanner.length > 0) {
+      const latest = newlyDueBanner[0];
+      setForegroundNotice({
+        id: latest.id,
         title: latest.title,
         body: latest.body,
         url: latest.url,
-        tag: latest.id,
       });
+
+      for (const item of appNotifications) {
+        notifiedSet.add(item.id);
+      }
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(Array.from(notifiedSet).slice(-250)));
+      } catch {
+        // Ignore storage quota errors
+      }
     }
 
-    for (const item of appNotifications) {
-      notifiedSet.add(item.id);
+    const newlyDueOs = appNotifications.filter(
+      (item) => item.timestampMs >= freshCutoffMs && !osNotifiedSet.has(item.id)
+    );
+    if (
+      newlyDueOs.length > 0 &&
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'granted'
+    ) {
+      const latestOs = newlyDueOs[0];
+      let cancelled = false;
+      void showLocalBrowserNotification({
+        title: latestOs.title,
+        body: latestOs.body,
+        url: latestOs.url,
+        tag: latestOs.id,
+      }).then((shown) => {
+        if (cancelled || !shown) return;
+        for (const item of appNotifications) {
+          osNotifiedSet.add(item.id);
+        }
+        try {
+          localStorage.setItem(osStorageKey, JSON.stringify(Array.from(osNotifiedSet).slice(-250)));
+        } catch {
+          // Ignore storage quota errors
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
     }
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(Array.from(notifiedSet).slice(-250)));
-    } catch {
-      // Ignore storage quota errors
-    }
+    return undefined;
   }, [appNotifications, canViewPortal, notifNowMs, notifStartCutoffMs, user?.uid]);
 
   useEffect(() => {
@@ -1645,6 +1677,7 @@ function ZulfiAcademyApp() {
           <AccountSettingsModal
             user={user}
             studentProfile={studentProfile}
+            fallbackCohortId={activePushCohortId}
             isAdmin={isAdmin}
             adminUnlocked={adminUnlocked}
             adminName={adminName}

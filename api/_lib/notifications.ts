@@ -451,13 +451,36 @@ export async function dispatchFreeMultiChannelNotification(
     const results = await runWithConcurrency(entries, 50, async (entry) => {
       try {
         await sendWithTimeout(entry.sub, payloadJson, vapid);
-        return { ok: true as const, docId: entry.docId };
+        return { ok: true as const, docId: entry.docId, endpoint: entry.sub.endpoint };
       } catch (err: unknown) {
         const statusCode = (err as { statusCode?: number })?.statusCode;
         const message = err instanceof Error ? err.message : String(err);
-        return { ok: false as const, docId: entry.docId, statusCode, message };
+        return {
+          ok: false as const,
+          docId: entry.docId,
+          endpoint: entry.sub.endpoint,
+          statusCode,
+          message,
+        };
       }
     });
+
+    const getProviderLabel = (endpoint: string) => {
+      const lower = endpoint.toLowerCase();
+      if (lower.includes('fcm.googleapis.com') || lower.includes('android.googleapis.com')) {
+        return 'Android/Chrome';
+      }
+      if (lower.includes('push.apple.com')) {
+        return 'Apple iOS/Safari';
+      }
+      if (lower.includes('notify.windows.com')) {
+        return 'Edge/Windows';
+      }
+      if (lower.includes('updates.push.services.mozilla.com')) {
+        return 'Firefox';
+      }
+      return 'WebPush';
+    };
 
     for (const r of results) {
       if (r.ok) {
@@ -476,12 +499,13 @@ export async function dispatchFreeMultiChannelNotification(
           staleDocIds.push(r.docId);
         }
         if (webPushErrorsSet.size < 3 && r.message) {
+          const provider = getProviderLabel(r.endpoint);
           webPushErrorsSet.add(
             isVapidMismatch
-              ? 'أحد الأجهزة مسجّل بمفتاح إشعارات قديم ويحتاج لفتح المنصة مرة واحدة لتحديث الربط تلقائياً.'
+              ? `جهاز (${provider}) مسجّل بمفتاح إشعارات قديم ويحتاج لفتح المنصة مرة واحدة لتحديث الربط تلقائياً.`
               : r.statusCode
-              ? `HTTP ${r.statusCode}: ${r.message.slice(0, 80)}`
-              : r.message.slice(0, 80)
+              ? `${provider} HTTP ${r.statusCode}: ${r.message.slice(0, 80)}`
+              : `${provider}: ${r.message.slice(0, 80)}`
           );
         }
       }

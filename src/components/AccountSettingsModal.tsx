@@ -5,15 +5,17 @@ import {
   updatePassword,
   type User,
 } from 'firebase/auth';
-import { Bell, KeyRound, ShieldCheck, UserCog, X } from 'lucide-react';
+import { Bell, KeyRound, ShieldCheck, Smartphone, UserCog, X } from 'lucide-react';
 import {
   saveAdminDisplayName,
   saveAdminOwnPassword,
   updateStudentOwnAccount,
 } from '../lib/academyService';
 import {
+  diagnoseAndTestDevicePush,
   disableStudentPushNotifications,
   enableStudentPushNotifications,
+  getMyDevicePushStatus,
   getPushSupportInfo,
   readLocalPushSyncState,
 } from '../lib/pushNotifications';
@@ -22,6 +24,7 @@ import type { StudentProfile } from '../types/academy';
 interface AccountSettingsModalProps {
   user: User;
   studentProfile: StudentProfile | null;
+  fallbackCohortId?: string;
   isAdmin: boolean;
   adminUnlocked: boolean;
   adminName?: string | null;
@@ -34,6 +37,7 @@ interface AccountSettingsModalProps {
 export function AccountSettingsModal({
   user,
   studentProfile,
+  fallbackCohortId,
   isAdmin,
   adminUnlocked,
   adminName,
@@ -69,6 +73,7 @@ export function AccountSettingsModal({
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
+  const effectivePushCohortId = studentProfile?.cohortId || fallbackCohortId || '';
   const [pushSupport, setPushSupport] = useState(() => getPushSupportInfo());
   const [pushEnabled, setPushEnabled] = useState(() => {
     const localSync = readLocalPushSyncState(user.uid);
@@ -79,6 +84,28 @@ export function AccountSettingsModal({
     );
   });
   const [pushBusy, setPushBusy] = useState(false);
+  const [pushDiagBusy, setPushDiagBusy] = useState(false);
+  const [pushChecked, setPushChecked] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getMyDevicePushStatus(user.uid).then((status) => {
+      if (!active) return;
+      setPushSupport({
+        supported: status.supported,
+        pushManagerSupported: status.pushManagerSupported,
+        needsIosInstall: status.needsIosInstall,
+        inAppBrowser: status.inAppBrowser,
+        permission: status.permission,
+        vapidConfigured: status.vapidConfigured,
+      });
+      setPushEnabled(status.readyForBackgroundPush);
+      setPushChecked(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [user.uid]);
 
   const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
 
@@ -361,28 +388,39 @@ export function AccountSettingsModal({
             >
               {busy ? 'جارٍ الحفظ...' : 'حفظ بيانات الطالب'}
             </button>
+          </form>
+        )}
 
-            {(pushSupport.supported || pushSupport.needsIosInstall) && (
-              <div className="pt-4 border-t border-[#E8DFC8] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start gap-2">
-                  <Bell className="w-4 h-4 text-[#C89020] shrink-0 mt-0.5" />
-                  <div className="space-y-0.5">
-                    <p className="text-xs font-bold text-[#082E23]">
-                      تنبيهات المحاضرات والاختبارات
-                    </p>
-                    <p className="text-[11px] text-slate-600">
-                      {pushSupport.needsIosInstall
-                        ? 'أضف التطبيق إلى الشاشة الرئيسية في الآيفون لتفعيل الإشعارات.'
-                        : pushEnabled
-                        ? 'مفعّلة على هذا الجهاز — ستصلك التنبيهات فور نزول الدروس.'
-                        : 'غير مفعّلة على هذا الجهاز.'}
-                    </p>
-                  </div>
+        {effectivePushCohortId &&
+          (pushSupport.supported || pushSupport.needsIosInstall || pushSupport.inAppBrowser) && (
+            <div
+              className={`space-y-3 ${studentProfile ? 'pt-4 border-t border-[#E8DFC8]' : ''}`}
+            >
+              <div className="flex items-start gap-2">
+                <Bell className="w-4 h-4 text-[#C89020] shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="text-xs font-bold text-[#082E23]">
+                    إشعارات هذا الجهاز (الجوال / المتصفح)
+                  </p>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    {pushSupport.inAppBrowser
+                      ? 'تفتحين المنصة من متصفح داخلي (مثل واتساب أو تيليجرام). افتحي الرابط في Chrome أو Safari لتصلك الإشعارات خارج التطبيق.'
+                      : pushSupport.needsIosInstall
+                      ? 'على الآيفون والآيباد: أضيفي التطبيق إلى «الشاشة الرئيسية» ثم افتحيه من الأيقونة لتفعيل الإشعارات.'
+                      : !pushChecked
+                      ? 'جارٍ التحقق من حالة ربط هذا الجهاز...'
+                      : pushEnabled
+                      ? 'هذا الجهاز مفعّل ومربوط بقاعدة البيانات — ستصلك التنبيهات خارج التطبيق.'
+                      : 'هذا الجهاز غير مربوط لاستقبال إشعارات الخلفية بعد (أو يحتاج إعادة تفعيل).'}
+                  </p>
                 </div>
-                {!pushSupport.needsIosInstall && (
+              </div>
+
+              {!pushSupport.needsIosInstall && !pushSupport.inAppBrowser && (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={pushBusy}
+                    disabled={pushBusy || pushDiagBusy}
                     onClick={async () => {
                       setPushBusy(true);
                       setErrorMsg('');
@@ -395,22 +433,28 @@ export function AccountSettingsModal({
                         } else {
                           const res = await enableStudentPushNotifications({
                             uid: user.uid,
-                            cohortId: studentProfile.cohortId,
+                            cohortId: effectivePushCohortId,
                           });
-                          setPushSupport(getPushSupportInfo());
-                          if (res.status === 'enabled') {
-                            if (res.backgroundPush) {
-                              setPushEnabled(true);
-                              setSuccessMsg('تم تفعيل إشعارات الخلفية والمتصفح لهذا الجهاز بنجاح.');
-                            } else {
-                              setPushEnabled(false);
-                              setErrorMsg(
-                                res.errorReason ||
-                                  'تعذر تسجيل هذا الجهاز لاستقبال الإشعارات في الخلفية.'
-                              );
-                            }
+                          const verified = await getMyDevicePushStatus(user.uid);
+                          setPushSupport({
+                            supported: verified.supported,
+                            pushManagerSupported: verified.pushManagerSupported,
+                            needsIosInstall: verified.needsIosInstall,
+                            inAppBrowser: verified.inAppBrowser,
+                            permission: verified.permission,
+                            vapidConfigured: verified.vapidConfigured,
+                          });
+                          if (res.status === 'enabled' && verified.readyForBackgroundPush) {
+                            setPushEnabled(true);
+                            setSuccessMsg('تم تفعيل وربط هذا الجهاز لإشعارات الخلفية بنجاح.');
+                          } else if (res.status === 'enabled') {
+                            setPushEnabled(false);
+                            setErrorMsg(
+                              res.errorReason ||
+                                'تعذر تسجيل هذا الجهاز لاستقبال الإشعارات في الخلفية.'
+                            );
                           } else if (res.status === 'denied') {
-                            setErrorMsg('تم حظر إذن الإشعارات في المتصفح.');
+                            setErrorMsg('تم حظر إذن الإشعارات في المتصفح. اسمحي بالإشعارات من إعدادات الموقع أولاً.');
                           } else {
                             setErrorMsg('المتصفح الحالي لا يدعم إشعارات الويب.');
                           }
@@ -421,7 +465,7 @@ export function AccountSettingsModal({
                         setPushBusy(false);
                       }
                     }}
-                    className={`px-3.5 py-2 text-xs font-semibold rounded-lg border cursor-pointer shrink-0 ${
+                    className={`px-3.5 py-2 text-xs font-semibold rounded-lg border cursor-pointer shrink-0 disabled:opacity-60 ${
                       pushEnabled
                         ? 'border-[#DDD2B5] bg-white text-slate-700 hover:bg-[#F5EFE0]'
                         : 'border-[#0F5A45] bg-[#0F5A45] text-white hover:bg-[#0B4635]'
@@ -433,11 +477,40 @@ export function AccountSettingsModal({
                       ? 'إيقاف الإشعارات'
                       : 'تفعيل الإشعارات'}
                   </button>
-                )}
-              </div>
-            )}
-          </form>
-        )}
+
+                  <button
+                    type="button"
+                    disabled={pushDiagBusy || pushBusy}
+                    onClick={async () => {
+                      setPushDiagBusy(true);
+                      setErrorMsg('');
+                      setSuccessMsg('');
+                      try {
+                        const diag = await diagnoseAndTestDevicePush({
+                          uid: user.uid,
+                          cohortId: effectivePushCohortId,
+                        });
+                        setPushEnabled(diag.readyForBackgroundPush);
+                        if (diag.ok) {
+                          setSuccessMsg(diag.message);
+                        } else {
+                          setErrorMsg(diag.message);
+                        }
+                      } catch {
+                        setErrorMsg('تعذر فحص حالة إشعارات هذا الجهاز.');
+                      } finally {
+                        setPushDiagBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-[#C89020] bg-[#FFFDF8] text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer disabled:opacity-60"
+                  >
+                    <Smartphone className="w-3.5 h-3.5 text-[#C89020]" />
+                    <span>{pushDiagBusy ? 'جارٍ الفحص والتجربة...' : 'فحص وتجربة إشعار هذا الهاتف'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
         {isAdmin && adminUnlocked && (
           <form

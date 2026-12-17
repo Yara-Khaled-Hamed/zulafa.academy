@@ -21,6 +21,7 @@ export interface PushSupportInfo {
   supported: boolean;
   pushManagerSupported: boolean;
   needsIosInstall: boolean;
+  inAppBrowser: boolean;
   permission: NotificationPermission | 'unsupported';
   vapidConfigured: boolean;
 }
@@ -112,12 +113,19 @@ function detectPlatform(): 'web' | 'ios-pwa' | 'android-pwa' {
   return 'web';
 }
 
+function detectInAppBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /FBAN|FBAV|Instagram|Telegram|WhatsApp|Snapchat|Line\/|MicroMessenger|\bwv\b/i.test(ua);
+}
+
 export function getPushSupportInfo(): PushSupportInfo {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return {
       supported: false,
       pushManagerSupported: false,
       needsIosInstall: false,
+      inAppBrowser: false,
       permission: 'unsupported',
       vapidConfigured: true,
     };
@@ -140,6 +148,7 @@ export function getPushSupportInfo(): PushSupportInfo {
     supported: hasNotification,
     pushManagerSupported: hasNotification && hasSw && hasPush,
     needsIosInstall: isIos && !isStandalone,
+    inAppBrowser: detectInAppBrowser(),
     permission: hasNotification ? Notification.permission : 'unsupported',
     vapidConfigured: true,
   };
@@ -308,6 +317,16 @@ export async function fetchServerVapidPublicKey(): Promise<{
   };
 }
 
+function extractEndpointFromToken(rawToken?: string): string {
+  if (!rawToken || typeof rawToken !== 'string') return '';
+  try {
+    const parsed = JSON.parse(rawToken) as { e?: string; endpoint?: string };
+    return (parsed.e || parsed.endpoint || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 export async function showLocalBrowserNotification(input: {
   title: string;
   body: string;
@@ -322,9 +341,9 @@ export async function showLocalBrowserNotification(input: {
   const iconUrl = new URL('/pwa-192x192.png', window.location.origin).href;
   const badgeUrl = new URL('/notification-badge.png', window.location.origin).href;
 
-  try {
-    const swReg = await getActiveServiceWorkerRegistration();
-    if (swReg && typeof swReg.showNotification === 'function') {
+  const swReg = await getActiveServiceWorkerRegistration().catch(() => undefined);
+  if (swReg && typeof swReg.showNotification === 'function') {
+    try {
       await swReg.showNotification(input.title, {
         body: input.body,
         icon: iconUrl,
@@ -335,9 +354,18 @@ export async function showLocalBrowserNotification(input: {
         data: { url: targetUrl },
       });
       return true;
+    } catch {
+      try {
+        await swReg.showNotification(input.title, {
+          body: input.body,
+          tag,
+          data: { url: targetUrl },
+        });
+        return true;
+      } catch {
+        // Fallback to window Notification API below (desktop browsers only)
+      }
     }
-  } catch {
-    // Fallback to window Notification API below
   }
 
   try {
@@ -549,46 +577,87 @@ export async function enableStudentPushNotifications(input: {
   };
 }
 
-export async function getMyDevicePushStatus(uid: string): Promise<{
+export interface DevicePushStatus {
   supported: boolean;
   pushManagerSupported: boolean;
   needsIosInstall: boolean;
+  inAppBrowser: boolean;
   permission: NotificationPermission | 'unsupported';
+  vapidConfigured: boolean;
   registeredInDb: boolean;
   enabledInDb: boolean;
+  browserSubscribed: boolean;
+  keyMatched: boolean;
+  endpointMatched: boolean;
+  readyForBackgroundPush: boolean;
   cohortId?: string;
-}> {
+}
+
+export async function getMyDevicePushStatus(uid: string): Promise<DevicePushStatus> {
   const info = getPushSupportInfo();
-  if (!uid) {
-    return {
-      ...info,
-      registeredInDb: false,
-      enabledInDb: false,
-    };
-  }
+  const baseFail: DevicePushStatus = {
+    ...info,
+    registeredInDb: false,
+    enabledInDb: false,
+    browserSubscribed: false,
+    keyMatched: false,
+    endpointMatched: false,
+    readyForBackgroundPush: false,
+  };
+  if (!uid) return baseFail;
+
   try {
     const subDocId = getSubscriptionDocId(uid);
-    const snap = await getDoc(doc(db, 'pushSubscriptions', subDocId));
+    const [snap, swReg, serverKey] = await Promise.all([
+      getDoc(doc(db, 'pushSubscriptions', subDocId)),
+      info.pushManagerSupported ? getActiveServiceWorkerRegistration() : Promise.resolve(undefined),
+      fetchServerVapidPublicKey(),
+    ]);
+
+    const activeBrowserSub = await swReg?.pushManager?.getSubscription().catch(() => null);
+    const browserSubscribed = Boolean(activeBrowserSub?.endpoint);
+    const browserKeyB64 = arrayBufferToBase64Url(
+      activeBrowserSub?.options?.applicationServerKey || null
+    );
+    const keyMatched = Boolean(
+      browserSubscribed &&
+        (!serverKey?.publicKey || !browserKeyB64 || browserKeyB64 === serverKey.publicKey)
+    );
+
     if (!snap.exists()) {
       return {
-        ...info,
-        registeredInDb: false,
-        enabledInDb: false,
+        ...baseFail,
+        browserSubscribed,
+        keyMatched,
       };
     }
-    const data = snap.data() as { enabled?: boolean; cohortId?: string };
+
+    const data = snap.data() as { enabled?: boolean; cohortId?: string; token?: string };
+    const enabledInDb = data.enabled === true;
+    const dbEndpoint = extractEndpointFromToken(data.token);
+    const endpointMatched = Boolean(
+      activeBrowserSub?.endpoint && dbEndpoint && activeBrowserSub.endpoint === dbEndpoint
+    );
+    const readyForBackgroundPush = Boolean(
+      info.permission === 'granted' &&
+        enabledInDb &&
+        browserSubscribed &&
+        keyMatched &&
+        endpointMatched
+    );
+
     return {
       ...info,
       registeredInDb: true,
-      enabledInDb: data.enabled === true,
+      enabledInDb,
+      browserSubscribed,
+      keyMatched,
+      endpointMatched,
+      readyForBackgroundPush,
       cohortId: data.cohortId,
     };
   } catch {
-    return {
-      ...info,
-      registeredInDb: false,
-      enabledInDb: false,
-    };
+    return baseFail;
   }
 }
 
@@ -670,7 +739,7 @@ export async function syncPushSubscriptionIfGranted(input: {
       activeBrowserSub?.options?.applicationServerKey || null
     );
     if (
-      activeBrowserSub &&
+      activeBrowserSub?.endpoint &&
       serverKey?.publicKey &&
       serverKey.publicKey === cached.vapidPublicKey &&
       (!activeBrowserKeyB64 || activeBrowserKeyB64 === serverKey.publicKey) &&
@@ -679,9 +748,14 @@ export async function syncPushSubscriptionIfGranted(input: {
       const subDocId = getSubscriptionDocId(input.uid);
       const dbSnap = await getDoc(doc(db, 'pushSubscriptions', subDocId)).catch(() => null);
       const dbData = dbSnap?.exists()
-        ? (dbSnap.data() as { enabled?: boolean; cohortId?: string })
+        ? (dbSnap.data() as { enabled?: boolean; cohortId?: string; token?: string })
         : null;
-      if (dbData?.enabled === true && dbData.cohortId === input.cohortId) {
+      const dbEndpoint = extractEndpointFromToken(dbData?.token);
+      if (
+        dbData?.enabled === true &&
+        dbData.cohortId === input.cohortId &&
+        dbEndpoint === activeBrowserSub.endpoint
+      ) {
         return;
       }
     }
@@ -1164,5 +1238,157 @@ export async function sendSelfTestWebPushNotification(uid: string): Promise<{
     sent: res.webPushSent,
     failed: res.webPushFailed,
     error: res.webPushErrors[0],
+  };
+}
+
+export async function sendTargetTestWebPushNotification(target: {
+  docId: string;
+  token: string;
+}): Promise<{ sent: number; failed: number; error?: string }> {
+  const res = await dispatchFreeBroadcast({
+    title: 'أكاديمية زلفى — رسالة اختبار مباشرة',
+    body: 'هذا إشعار تجريبي للتأكد من وصول التنبيهات إلى هذا الهاتف من الخارج.',
+    url: '/#/',
+    tag: `zulfi-admin-target-test-${Date.now()}`,
+    webPushTargets: [target],
+  });
+
+  if (res.staleDocIds.length > 0) {
+    await disableStalePushSubscriptions(res.staleDocIds);
+  }
+
+  return {
+    sent: res.webPushSent,
+    failed: res.webPushFailed,
+    error: res.webPushErrors[0],
+  };
+}
+
+export interface DeviceDiagnosticResult {
+  ok: boolean;
+  repaired: boolean;
+  readyForBackgroundPush: boolean;
+  localAlertShown: boolean;
+  message: string;
+}
+
+export async function diagnoseAndTestDevicePush(input: {
+  uid: string;
+  cohortId: string;
+}): Promise<DeviceDiagnosticResult> {
+  const preStatus = await getMyDevicePushStatus(input.uid);
+
+  if (preStatus.inAppBrowser) {
+    return {
+      ok: false,
+      repaired: false,
+      readyForBackgroundPush: false,
+      localAlertShown: false,
+      message:
+        'تفتحين المنصة الآن من متصفح داخلي (مثل واتساب أو تيليجرام) وهو لا يدعم إشعارات الخلفية. انسخي الرابط وافتحيه مباشرة في Chrome أو Safari.',
+    };
+  }
+
+  if (preStatus.needsIosInstall) {
+    return {
+      ok: false,
+      repaired: false,
+      readyForBackgroundPush: false,
+      localAlertShown: false,
+      message:
+        'على الآيفون والآيباد يجب أولاً الضغط على زر المشاركة ثم «إضافة إلى الشاشة الرئيسية» وفتح المنصة من الأيقونة لتصل الإشعارات.',
+    };
+  }
+
+  if (!preStatus.supported || !preStatus.pushManagerSupported) {
+    return {
+      ok: false,
+      repaired: false,
+      readyForBackgroundPush: false,
+      localAlertShown: false,
+      message:
+        'المتصفح الحالي لا يدعم خدمة إشعارات الخلفية (PushManager). يُنصح باستخدام Chrome على أندرويد أو Safari بعد إضافته للشاشة الرئيسية على الآيفون.',
+    };
+  }
+
+  if (preStatus.permission === 'denied') {
+    return {
+      ok: false,
+      repaired: false,
+      readyForBackgroundPush: false,
+      localAlertShown: false,
+      message:
+        'إذن الإشعارات محظور في متصفح هذا الهاتف. افتحي إعدادات الموقع بجانب رابط المنصة (أو إعدادات التطبيقات في الهاتف) واسمحي بالإشعارات ثم أعيدي التجربة.',
+    };
+  }
+
+  let repaired = false;
+  if (!preStatus.readyForBackgroundPush) {
+    const repairRes = await enableStudentPushNotifications({
+      uid: input.uid,
+      cohortId: input.cohortId,
+      silentTestNotice: true,
+    });
+    if (repairRes.status === 'denied') {
+      return {
+        ok: false,
+        repaired: false,
+        readyForBackgroundPush: false,
+        localAlertShown: false,
+        message: 'تم رفض إذن الإشعارات في المتصفح. اسمحي بالإشعارات أولاً ثم أعيدي المحاولة.',
+      };
+    }
+    if (repairRes.status === 'enabled' && !repairRes.backgroundPush) {
+      return {
+        ok: false,
+        repaired: false,
+        readyForBackgroundPush: false,
+        localAlertShown: false,
+        message:
+          repairRes.errorReason ||
+          'تعذر ربط هذا الهاتف بقاعدة البيانات لاستقبال إشعارات الخلفية.',
+      };
+    }
+    repaired = true;
+  }
+
+  const postStatus = await getMyDevicePushStatus(input.uid);
+  const localAlertShown = await showLocalBrowserNotification({
+    title: 'أكاديمية زلفى — تجربة إشعار الهاتف',
+    body: 'إذا ظهر لك هذا التنبيه، فهاتفك جاهز لاستقبال إشعارات المحاضرات والاختبارات.',
+    url: '/#/',
+    tag: `zulfi-device-test-${Date.now()}`,
+  });
+
+  if (!postStatus.readyForBackgroundPush) {
+    return {
+      ok: false,
+      repaired,
+      readyForBackgroundPush: false,
+      localAlertShown,
+      message:
+        'المتصفح غير متطابق مع تسجيل الخادم بعد. أغلقي الصفحة وافتحيها من جديد في Chrome أو من أيقونة الشاشة الرئيسية ثم اضغطي تفعيل الإشعارات.',
+    };
+  }
+
+  if (!localAlertShown) {
+    return {
+      ok: false,
+      repaired,
+      readyForBackgroundPush: true,
+      localAlertShown: false,
+      message:
+        'تم تسجيل الهاتف في قاعدة البيانات لكن المتصفح منع عرض الإشعار على الشاشة. تحققي من: إعدادات الهاتف ← التطبيقات ← Chrome (أو أكاديمية زلفى) ← الإشعارات ← تأكدي أنها مفعّلة ومسموح بالعرض على شاشة القفل.',
+    };
+  }
+
+  return {
+    ok: true,
+    repaired,
+    readyForBackgroundPush: true,
+    localAlertShown: true,
+    message: repaired
+      ? 'تم إصلاح ربط هذا الهاتف وإرسال إشعار تجريبي للتو! إذا لم يظهر الإشعار أعلى الشاشة فتأكدي من تفعيل إشعارات متصفح Chrome أو التطبيق في إعدادات الهاتف.'
+      : 'ربط الهاتف سليم ومفعّل، وتم إرسال إشعار تجريبي للتو! إذا لم يظهر أعلى الشاشة فتأكدي من إعدادات إشعارات Chrome/التطبيق في نظام الهاتف وإلغاء عدم الإزعاج.',
   };
 }
