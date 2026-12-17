@@ -412,6 +412,22 @@ function sendWithTimeout(
   });
 }
 
+const RECENT_DISPATCH_DELIVERIES = new Map<string, number>();
+const SERVER_DEDUP_TTL_MS = 10 * 60 * 1000;
+
+function isDeterministicAlertTag(tag: string): boolean {
+  return tag.startsWith('lecture_') || tag.startsWith('quiz_') || tag.startsWith('ann_');
+}
+
+function pruneRecentDispatchDeliveries(nowMs: number) {
+  if (RECENT_DISPATCH_DELIVERIES.size < 500) return;
+  for (const [k, ts] of RECENT_DISPATCH_DELIVERIES.entries()) {
+    if (nowMs - ts > SERVER_DEDUP_TTL_MS) {
+      RECENT_DISPATCH_DELIVERIES.delete(k);
+    }
+  }
+}
+
 export async function dispatchFreeMultiChannelNotification(
   input: MultiChannelDispatchInput
 ): Promise<MultiChannelDispatchResult> {
@@ -420,6 +436,9 @@ export async function dispatchFreeMultiChannelNotification(
   const relUrl = input.url.trim().startsWith('/') ? input.url.trim() : '/#/';
   const fullUrl = buildAbsoluteTargetUrl(relUrl, input.appOrigin);
   const tag = (input.tag || `zulfi-${Date.now()}`).slice(0, 80);
+  const deterministic = isDeterministicAlertTag(tag);
+  const nowMs = Date.now();
+  pruneRecentDispatchDeliveries(nowMs);
 
   let webPushSent = 0;
   let webPushFailed = 0;
@@ -433,6 +452,14 @@ export async function dispatchFreeMultiChannelNotification(
     if (!item || typeof item.token !== 'string' || typeof item.docId !== 'string') continue;
     const sub = parseWebPushSubscription(item.token);
     if (sub && !uniqueSubs.has(sub.endpoint)) {
+      if (deterministic) {
+        const deliveryKey = `${tag}::${sub.endpoint}`;
+        const prevTs = RECENT_DISPATCH_DELIVERIES.get(deliveryKey);
+        if (prevTs && nowMs - prevTs < SERVER_DEDUP_TTL_MS) {
+          continue;
+        }
+        RECENT_DISPATCH_DELIVERIES.set(deliveryKey, nowMs);
+      }
       uniqueSubs.set(sub.endpoint, { docId: item.docId, sub });
     }
   }
@@ -794,23 +821,86 @@ export async function dispatchDueNotifications(): Promise<AutoDispatchSummary> {
     return targets;
   };
 
+  const cohortSentRefsCache = new Map<string, Set<string>>();
+  const isLoggedInCohortMeta = async (cohortId: string, refKey: string): Promise<boolean> => {
+    let set = cohortSentRefsCache.get(cohortId);
+    if (!set) {
+      set = new Set<string>();
+      const safeId = cohortId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const metaDocId = `notif_${safeId}`.slice(0, 128);
+      const snap = await db.collection('lectures').doc(metaDocId).get().catch(() => null);
+      if (snap?.exists) {
+        const rawSummary = String(snap.data()?.summary || '');
+        const marker = '__ZULFI_NOTIF_META__:';
+        const idx = rawSummary.indexOf(marker);
+        if (idx !== -1) {
+          try {
+            const parsed = JSON.parse(rawSummary.slice(idx + marker.length).trim()) as {
+              s?: unknown;
+            };
+            if (Array.isArray(parsed?.s)) {
+              for (const k of parsed.s) {
+                if (typeof k === 'string') set.add(k);
+              }
+            }
+          } catch {
+            // Ignore malformed meta JSON
+          }
+        }
+      }
+      cohortSentRefsCache.set(cohortId, set);
+    }
+    return set.has(refKey);
+  };
+
+  const claimLogSlot = async (
+    logId: string,
+    payload: { kind: 'lecture' | 'quiz'; refId: string; cohortId: string; title: string }
+  ) => {
+    const logRef = db.collection('notificationLogs').doc(logId);
+    try {
+      await logRef.create({
+        ...payload,
+        sentCount: 0,
+        failedCount: 0,
+        sentAt: Timestamp.now(),
+      });
+      return logRef;
+    } catch (err: unknown) {
+      const code = String((err as { code?: unknown })?.code ?? '').toLowerCase();
+      if (code === '6' || code.includes('already')) {
+        return null;
+      }
+      throw err;
+    }
+  };
+
   const dispatchedItems: AutoDispatchSummary['dispatchedItems'] = [];
   let skippedAlreadySent = 0;
 
   for (const lecDoc of dueLectures) {
-    const logId = `lecture_${lecDoc.id}`;
-    const logRef = db.collection('notificationLogs').doc(logId);
-    const existingLog = await logRef.get();
-    if (existingLog.exists) {
-      skippedAlreadySent += 1;
-      continue;
-    }
-
     const data = lecDoc.data();
     const cohortId = String(data.cohortId || '');
     if (!cohortId) continue;
 
+    const logId = `lecture_${lecDoc.id}`;
+    if (await isLoggedInCohortMeta(cohortId, logId)) {
+      skippedAlreadySent += 1;
+      continue;
+    }
+
     const title = `محاضرة جديدة في ${String(data.subject || 'الأكاديمية')}`;
+    const logRef = await claimLogSlot(logId, {
+      kind: 'lecture',
+      refId: lecDoc.id,
+      cohortId,
+      title,
+    });
+    if (!logRef) {
+      skippedAlreadySent += 1;
+      continue;
+    }
+
     const body = `${String(data.title || 'محاضرة جديدة')} — أصبحت متاحة الآن للاستماع والمشاهدة.`;
     const url = `/#/lecture/${encodeURIComponent(lecDoc.id)}`;
 
@@ -824,11 +914,7 @@ export async function dispatchDueNotifications(): Promise<AutoDispatchSummary> {
       refId: lecDoc.id,
     });
 
-    await logRef.set({
-      kind: 'lecture',
-      refId: lecDoc.id,
-      cohortId,
-      title,
+    await logRef.update({
       sentCount,
       failedCount,
       sentAt: Timestamp.now(),
@@ -845,19 +931,28 @@ export async function dispatchDueNotifications(): Promise<AutoDispatchSummary> {
   }
 
   for (const quizDoc of dueQuizzes) {
-    const logId = `quiz_${quizDoc.id}`;
-    const logRef = db.collection('notificationLogs').doc(logId);
-    const existingLog = await logRef.get();
-    if (existingLog.exists) {
-      skippedAlreadySent += 1;
-      continue;
-    }
-
     const data = quizDoc.data();
     const cohortId = String(data.cohortId || '');
     if (!cohortId) continue;
 
+    const logId = `quiz_${quizDoc.id}`;
+    if (await isLoggedInCohortMeta(cohortId, logId)) {
+      skippedAlreadySent += 1;
+      continue;
+    }
+
     const title = 'اختبار متاح الآن في أكاديمية زلفى';
+    const logRef = await claimLogSlot(logId, {
+      kind: 'quiz',
+      refId: quizDoc.id,
+      cohortId,
+      title,
+    });
+    if (!logRef) {
+      skippedAlreadySent += 1;
+      continue;
+    }
+
     const body = `${String(data.title || 'اختبار جديد')} — يُغلق عند انتهاء المهلة المحددة.`;
     const url = `/#/quiz/${encodeURIComponent(quizDoc.id)}`;
 
@@ -871,11 +966,7 @@ export async function dispatchDueNotifications(): Promise<AutoDispatchSummary> {
       refId: quizDoc.id,
     });
 
-    await logRef.set({
-      kind: 'quiz',
-      refId: quizDoc.id,
-      cohortId,
-      title,
+    await logRef.update({
       sentCount,
       failedCount,
       sentAt: Timestamp.now(),

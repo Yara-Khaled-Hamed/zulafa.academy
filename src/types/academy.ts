@@ -196,10 +196,12 @@ export interface AcademyAnnouncement {
 export interface CohortNotificationMeta {
   config: CohortNotificationConfig;
   announcements: AcademyAnnouncement[];
+  sentRefs?: string[];
 }
 
 export interface AppNotificationItem {
   id: string;
+  pushTag?: string;
   kind: 'lecture' | 'quiz' | 'announcement';
   title: string;
   body: string;

@@ -21,6 +21,7 @@ import {
   getMyDevicePushStatus,
   getPushSupportInfo,
   readLocalPushSyncState,
+  syncPushSubscriptionIfGranted,
 } from '../lib/pushNotifications';
 import { ACADEMY_INFO, getSubjectDetailInfo } from '../lib/academyInfo';
 import { resolveLectureLevel } from '../lib/academyService';
@@ -172,12 +173,24 @@ export function StudentDashboard({
   const [pushBusy, setPushBusy] = useState(false);
   const [pushDiagBusy, setPushDiagBusy] = useState(false);
   const [pushNoticeMsg, setPushNoticeMsg] = useState('');
+  const [hasAccountPush, setHasAccountPush] = useState(false);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (supervisorCohortMode || !student.uid || !student.cohortId) return;
     let active = true;
-    void getMyDevicePushStatus(student.uid).then((status) => {
+    const checkStatus = async () => {
+      const localSync = readLocalPushSyncState(student.uid);
+      if (
+        getPushSupportInfo().permission === 'granted' &&
+        !localSync?.explicitlyDisabled
+      ) {
+        await syncPushSubscriptionIfGranted({
+          uid: student.uid,
+          cohortId: student.cohortId,
+        }).catch(() => {});
+      }
+      const status = await getMyDevicePushStatus(student.uid);
       if (!active) return;
       setPushSupport({
         supported: status.supported,
@@ -188,10 +201,12 @@ export function StudentDashboard({
         vapidConfigured: status.vapidConfigured,
       });
       setPushEnabledLocally(status.readyForBackgroundPush);
-      if (!status.readyForBackgroundPush) {
+      setHasAccountPush(status.hasAnyActiveSubscription);
+      if (!status.readyForBackgroundPush && !status.hasAnyActiveSubscription) {
         setPushDismissed(false);
       }
-    });
+    };
+    void checkStatus();
     return () => {
       active = false;
     };
@@ -1055,7 +1070,7 @@ export function StudentDashboard({
           {!supervisorCohortMode &&
             student.cohortId &&
             !pushDismissed &&
-            (!pushEnabledLocally || Boolean(pushNoticeMsg)) &&
+            ((!pushEnabledLocally && !hasAccountPush) || Boolean(pushNoticeMsg)) &&
             (pushSupport.supported || pushSupport.needsIosInstall || pushSupport.inAppBrowser) && (
               <div className="bg-[#FFFDF8] border border-[#E8DFC8] rounded-xl p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
@@ -1106,9 +1121,11 @@ export function StudentDashboard({
                             if (res.status === 'enabled') {
                               if (res.backgroundPush && verified.readyForBackgroundPush) {
                                 setPushEnabledLocally(true);
-                                setPushNoticeMsg('تم تفعيل إشعارات الجوال والمتصفح لهذا الجهاز بنجاح.');
+                                setHasAccountPush(true);
+                                setPushNoticeMsg('تم تفعيل الإشعارات لهذا الجهاز بنجاح — يكفي تفعيلها مرة واحدة من المتصفح أو التطبيق وستصل الإشعارات تلقائياً.');
                               } else {
                                 setPushEnabledLocally(false);
+                                setHasAccountPush(verified.hasAnyActiveSubscription);
                                 setPushNoticeMsg(
                                   res.errorReason ||
                                     'تم السماح بالإشعارات داخل المتصفح فقط، لكن تعذر تسجيل هذا الجهاز لاستقبال إشعارات الخلفية.'

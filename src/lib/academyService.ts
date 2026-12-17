@@ -100,12 +100,13 @@ function isNotifMetaLecture(data: Pick<Lecture, 'title' | 'summary'>): boolean {
 function unpackCohortNotifMeta(rawSummary: string | undefined, cohortId: string): CohortNotificationMeta {
   const raw = String(rawSummary || '');
   const idx = raw.indexOf(NOTIF_META_MARKER);
-  if (idx === -1) return { config: {}, announcements: [] };
+  if (idx === -1) return { config: {}, announcements: [], sentRefs: [] };
   const payload = raw.slice(idx + NOTIF_META_MARKER.length).trim();
   try {
     const parsed = JSON.parse(payload) as {
       c?: { n?: string; tc?: string; tu?: string };
       a?: Array<{ i?: string; t?: string; b?: string; u?: string; d?: string }>;
+      s?: unknown;
     };
     const config: CohortNotificationConfig = {};
     if (parsed?.c?.n && typeof parsed.c.n === 'string') config.ntfyTopic = parsed.c.n.trim();
@@ -125,9 +126,15 @@ function unpackCohortNotifMeta(rawSummary: string | undefined, cohortId: string)
           }))
       : [];
 
-    return { config, announcements };
+    const sentRefs: string[] = Array.isArray(parsed?.s)
+      ? parsed.s
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .slice(0, 35)
+      : [];
+
+    return { config, announcements, sentRefs };
   } catch {
-    return { config: {}, announcements: [] };
+    return { config: {}, announcements: [], sentRefs: [] };
   }
 }
 
@@ -138,7 +145,15 @@ function packCohortNotifMeta(meta: CohortNotificationMeta): string {
   if (meta.config.telegramInviteUrl?.trim()) c.tu = meta.config.telegramInviteUrl.trim().slice(0, 200);
 
   let announcements = [...(meta.announcements || [])].slice(0, 20);
-  const buildEncoded = (items: AcademyAnnouncement[]) => {
+  let sentRefs = Array.from(
+    new Set(
+      (meta.sentRefs || [])
+        .map((k) => (typeof k === 'string' ? k.trim().slice(0, 80) : ''))
+        .filter(Boolean)
+    )
+  ).slice(0, 35);
+
+  const buildEncoded = (items: AcademyAnnouncement[], refs: string[]) => {
     const a = items.map((item) => ({
       i: item.id.slice(0, 40),
       t: item.title.slice(0, 120),
@@ -146,13 +161,23 @@ function packCohortNotifMeta(meta: CohortNotificationMeta): string {
       u: item.url.startsWith('/') ? item.url.slice(0, 120) : '/#/',
       d: item.createdAt.slice(0, 40),
     }));
-    return `${NOTIF_META_MARKER}${JSON.stringify({ c, a })}`;
+    const payload: Record<string, unknown> = { c, a };
+    if (refs.length > 0) {
+      payload.s = refs;
+    }
+    return `${NOTIF_META_MARKER}${JSON.stringify(payload)}`;
   };
 
-  let encoded = buildEncoded(announcements);
-  while (encoded.length > FIELD_LIMITS.summaryMax && announcements.length > 0) {
-    announcements = announcements.slice(0, announcements.length - 1);
-    encoded = buildEncoded(announcements);
+  let encoded = buildEncoded(announcements, sentRefs);
+  while (encoded.length > FIELD_LIMITS.summaryMax && (announcements.length > 0 || sentRefs.length > 5)) {
+    if (announcements.length > 5) {
+      announcements = announcements.slice(0, announcements.length - 1);
+    } else if (sentRefs.length > 5) {
+      sentRefs = sentRefs.slice(0, sentRefs.length - 1);
+    } else {
+      announcements = announcements.slice(0, announcements.length - 1);
+    }
+    encoded = buildEncoded(announcements, sentRefs);
   }
   return encoded;
 }
@@ -1245,7 +1270,8 @@ export async function deleteCohort(cohortId: string): Promise<void> {
 export async function saveCohortNotificationMeta(input: {
   cohortId: string;
   config?: CohortNotificationConfig;
-  appendAnnouncement?: Omit<AcademyAnnouncement, 'id' | 'cohortId' | 'createdAt'>;
+  appendAnnouncement?: Omit<AcademyAnnouncement, 'id' | 'cohortId' | 'createdAt'> & { id?: string };
+  recordSentRefKeys?: string[];
 }): Promise<CohortNotificationMeta> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يرجى تسجيل الدخول كمشرف.');
@@ -1268,21 +1294,34 @@ export async function saveCohortNotificationMeta(input: {
 
     const nextAnnouncements = [...(current.announcements || [])];
     if (input.appendAnnouncement) {
-      nextAnnouncements.unshift({
-        id: `ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-        cohortId: input.cohortId,
-        title: clampString(input.appendAnnouncement.title, 120),
-        body: clampString(input.appendAnnouncement.body, 320),
-        url: input.appendAnnouncement.url.startsWith('/')
-          ? input.appendAnnouncement.url.slice(0, 120)
-          : '/#/',
-        createdAt: new Date().toISOString(),
-      });
+      const cleanCustomId = input.appendAnnouncement.id?.trim().slice(0, 40);
+      const annId =
+        cleanCustomId || `ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      if (!nextAnnouncements.some((item) => item.id === annId)) {
+        nextAnnouncements.unshift({
+          id: annId,
+          cohortId: input.cohortId,
+          title: clampString(input.appendAnnouncement.title, 120),
+          body: clampString(input.appendAnnouncement.body, 320),
+          url: input.appendAnnouncement.url.startsWith('/')
+            ? input.appendAnnouncement.url.slice(0, 120)
+            : '/#/',
+          createdAt: new Date().toISOString(),
+        });
+      }
     }
+
+    const incomingRefs = Array.isArray(input.recordSentRefKeys)
+      ? input.recordSentRefKeys.map((k) => k.trim()).filter(Boolean)
+      : [];
+    const nextSentRefs = Array.from(
+      new Set([...incomingRefs, ...(current.sentRefs || [])])
+    ).slice(0, 35);
 
     const nextMeta: CohortNotificationMeta = {
       config: nextConfig,
       announcements: nextAnnouncements.slice(0, 20),
+      sentRefs: nextSentRefs,
     };
     const packedSummary = packCohortNotifMeta(nextMeta);
 

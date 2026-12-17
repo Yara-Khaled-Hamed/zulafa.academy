@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Bell,
   CheckCircle2,
@@ -92,6 +92,8 @@ export function AdminNotificationsTab({
   const [registeredDevices, setRegisteredDevices] = useState<PushSubscriptionRecord[]>([]);
   const [studentsByUid, setStudentsByUid] = useState<Map<string, StudentProfile>>(new Map());
   const [testingTargetId, setTestingTargetId] = useState<string | null>(null);
+  const manualDispatchLockRef = useRef(false);
+  const autoDispatchLockRef = useRef(false);
 
   const loadRegisteredDevicesList = useCallback(async () => {
     setDevicesLoading(true);
@@ -271,6 +273,8 @@ export function AdminNotificationsTab({
   };
 
   const handleTriggerDueDispatch = async () => {
+    if (autoDispatchLockRef.current) return;
+    autoDispatchLockRef.current = true;
     setAutoBusy(true);
     onFeedback(null);
     try {
@@ -308,13 +312,18 @@ export function AdminNotificationsTab({
       let webPushSent = 0;
       const staleAll: string[] = [];
       const errors: string[] = [];
+      const sentRefsByCohort = new Map<string, string[]>();
 
       for (const lec of dueLectures) {
         const refKey = `lecture_${lec.id}`;
-        if (dispatchedMap[refKey] || (await isNotificationLoggedOnServer(refKey))) {
+        if (
+          dispatchedMap[refKey] ||
+          (await isNotificationLoggedOnServer(refKey, lec.cohortId))
+        ) {
           skippedAlreadySent += 1;
           continue;
         }
+        writeDispatchedRef(refKey);
         const { webPushTargets } = buildWebPushTargetsForCohort(lec.cohortId, allSubs);
 
         const msgTitle = `محاضرة جديدة في ${lec.subject}`;
@@ -335,16 +344,22 @@ export function AdminNotificationsTab({
           errors.push(...(res.webPushErrors || []));
         }
 
-        writeDispatchedRef(refKey);
+        const refs = sentRefsByCohort.get(lec.cohortId) || [];
+        refs.push(refKey);
+        sentRefsByCohort.set(lec.cohortId, refs);
         dispatchedCount += 1;
       }
 
       for (const qz of dueQuizzes) {
         const refKey = `quiz_${qz.id}`;
-        if (dispatchedMap[refKey] || (await isNotificationLoggedOnServer(refKey))) {
+        if (
+          dispatchedMap[refKey] ||
+          (await isNotificationLoggedOnServer(refKey, qz.cohortId))
+        ) {
           skippedAlreadySent += 1;
           continue;
         }
+        writeDispatchedRef(refKey);
         const { webPushTargets } = buildWebPushTargetsForCohort(qz.cohortId, allSubs);
 
         const msgTitle = 'اختبار متاح الآن في أكاديمية زلفى';
@@ -365,13 +380,18 @@ export function AdminNotificationsTab({
           errors.push(...(res.webPushErrors || []));
         }
 
-        writeDispatchedRef(refKey);
+        const refs = sentRefsByCohort.get(qz.cohortId) || [];
+        refs.push(refKey);
+        sentRefsByCohort.set(qz.cohortId, refs);
         dispatchedCount += 1;
       }
 
-      if (staleAll.length > 0) {
-        await disableStalePushSubscriptions(staleAll);
-      }
+      await Promise.all([
+        staleAll.length > 0 ? disableStalePushSubscriptions(staleAll) : Promise.resolve(),
+        ...Array.from(sentRefsByCohort.entries()).map(([cohortId, refs]) =>
+          saveCohortNotificationMeta({ cohortId, recordSentRefKeys: refs }).catch(() => {})
+        ),
+      ]);
 
       setAutoResult({
         dueLectures: dueLectures.length,
@@ -403,16 +423,19 @@ export function AdminNotificationsTab({
     } finally {
       setDispatchProgress(null);
       setAutoBusy(false);
+      autoDispatchLockRef.current = false;
     }
   };
 
   const handleSendManual = async (e: FormEvent) => {
     e.preventDefault();
+    if (manualDispatchLockRef.current) return;
     if (title.trim().length < 2 || body.trim().length < 2) {
       onFeedback({ type: 'err', text: 'يرجى كتابة عنوان ونص الإشعار قبل الإرسال.' });
       return;
     }
 
+    manualDispatchLockRef.current = true;
     setManualBusy(true);
     onFeedback(null);
     try {
@@ -424,12 +447,16 @@ export function AdminNotificationsTab({
         targetCohortId,
         subs
       );
+      const announcementId = `ann_${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 6)}`;
 
       const announcementPromise = Promise.all(
         targetCohorts.map((cId) =>
           saveCohortNotificationMeta({
             cohortId: cId,
             appendAnnouncement: {
+              id: announcementId,
               title: title.trim(),
               body: body.trim(),
               url: targetUrl,
@@ -444,6 +471,7 @@ export function AdminNotificationsTab({
               title: title.trim(),
               body: body.trim(),
               url: targetUrl,
+              tag: announcementId,
               webPushTargets,
               onProgress: (progress) => setDispatchProgress({ source: 'manual', progress }),
             })
@@ -497,6 +525,7 @@ export function AdminNotificationsTab({
     } finally {
       setDispatchProgress(null);
       setManualBusy(false);
+      manualDispatchLockRef.current = false;
     }
   };
 
@@ -676,7 +705,7 @@ export function AdminNotificationsTab({
       {myDeviceStatus && (
         <div
           className={`rounded-xl border p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-            myDeviceStatus.readyForBackgroundPush
+            myDeviceStatus.readyForBackgroundPush || myDeviceStatus.hasAnyActiveSubscription
               ? 'bg-[#F4FAF6] border-[#0F5A45]/25'
               : 'bg-[#FFFDF8] border-[#C89020]/50'
           }`}
@@ -684,7 +713,9 @@ export function AdminNotificationsTab({
           <div className="flex items-start gap-2.5 min-w-0">
             <Smartphone
               className={`w-5 h-5 shrink-0 mt-0.5 ${
-                myDeviceStatus.readyForBackgroundPush ? 'text-[#0F5A45]' : 'text-[#C89020]'
+                myDeviceStatus.readyForBackgroundPush || myDeviceStatus.hasAnyActiveSubscription
+                  ? 'text-[#0F5A45]'
+                  : 'text-[#C89020]'
               }`}
             />
             <div className="space-y-0.5 text-xs">
@@ -697,6 +728,10 @@ export function AdminNotificationsTab({
                       ? ` (${cohorts.find((c) => c.id === myDeviceStatus.cohortId)?.name || myDeviceStatus.cohortId})`
                       : ''}
                   </span>
+                ) : myDeviceStatus.hasAnyActiveSubscription ? (
+                  <span className="text-[#0F5A45]">
+                    الإشعارات مفعّلة بالفعل لهذا الحساب ({myDeviceStatus.otherActiveCount} متصفح/تطبيق)
+                  </span>
                 ) : (
                   <span className="text-[#9E6B0D]">غير مربوط بعد لإشعارات الجوال في الخلفية</span>
                 )}
@@ -704,6 +739,8 @@ export function AdminNotificationsTab({
               <p className="text-slate-600 leading-relaxed">
                 {myDeviceStatus.readyForBackgroundPush
                   ? 'سيستقبل هذا الجهاز تنبيهات الجوال الفورية للدفعة المرتبطة به.'
+                  : myDeviceStatus.hasAnyActiveSubscription
+                  ? 'بما أنك فعّلتِ الإشعارات على المتصفح أو التطبيق، ستصل الإشعارات بشكل طبيعي دون الحاجة لتفعيلهما معاً — ويمكنك ربط هذا المتصفح أيضاً فقط إذا أردتِ إضافته كجهاز منفصل.'
                   : myDeviceStatus.inAppBrowser
                   ? 'تفتحين المنصة من متصفح داخلي (مثل واتساب أو تيليجرام). افتحي الرابط في Chrome أو Safari أولاً.'
                   : myDeviceStatus.needsIosInstall
@@ -737,6 +774,8 @@ export function AdminNotificationsTab({
                   ? 'جارٍ التسجيل...'
                   : myDeviceStatus.readyForBackgroundPush
                   ? 'إعادة ربط هذا الجهاز'
+                  : myDeviceStatus.hasAnyActiveSubscription
+                  ? 'ربط هذا المتصفح أيضاً'
                   : 'تفعيل هذا الجهاز الآن'}
               </span>
             </button>

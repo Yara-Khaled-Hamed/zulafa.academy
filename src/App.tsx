@@ -5,6 +5,7 @@ import { auth } from './lib/firebase';
 import {
   dispatchDueBatchInBackground,
   EXISTING_STUDENTS_NOTIF_CUTOFF_MS,
+  readLocalPushSyncState,
   showLocalBrowserNotification,
   subscribeForegroundPushMessages,
   syncPushSubscriptionIfGranted,
@@ -1143,14 +1144,6 @@ function ZulfiAcademyApp() {
   }, [activePushCohortId, canViewPortal]);
 
   useEffect(() => {
-    if (!canViewPortal || !user?.uid || !activePushCohortId) return;
-    void syncPushSubscriptionIfGranted({
-      uid: user.uid,
-      cohortId: activePushCohortId,
-    });
-  }, [activePushCohortId, canViewPortal, user?.uid]);
-
-  useEffect(() => {
     if (!isAdmin || !adminUnlocked || navState.activeSection === 'admin') return;
     if (lectures.length === 0 && quizzes.length === 0) return;
 
@@ -1230,6 +1223,7 @@ function ZulfiAcademyApp() {
       ) {
         items.push({
           id: `lec_${lec.id}`,
+          pushTag: `lecture_${lec.id}`,
           kind: 'lecture',
           title: `محاضرة جديدة في ${lec.subject}`,
           body: `${lec.title} — متاحة الآن للاستماع والمشاهدة.`,
@@ -1251,6 +1245,7 @@ function ZulfiAcademyApp() {
       ) {
         items.push({
           id: `quiz_${qz.id}`,
+          pushTag: `quiz_${qz.id}`,
           kind: 'quiz',
           title: 'اختبار متاح الآن',
           body: `${qz.title} — يُرجى الدخول وحل الاختبار قبل إغلاقه.`,
@@ -1271,6 +1266,7 @@ function ZulfiAcademyApp() {
       }
       items.push({
         id: `ann_${ann.id}`,
+        pushTag: ann.id.startsWith('ann_') ? ann.id : `ann_${ann.id}`,
         kind: 'announcement',
         title: ann.title,
         body: ann.body,
@@ -1332,6 +1328,13 @@ function ZulfiAcademyApp() {
       }
     }
 
+    // If background Web Push is already active on this device, skip local OS notification
+    // to prevent showing the same alert twice (once from push-sw.js, once from App.tsx).
+    const localPushState = readLocalPushSyncState(user.uid);
+    if (localPushState?.webPushActive) {
+      return undefined;
+    }
+
     const newlyDueOs = appNotifications.filter(
       (item) => item.timestampMs >= freshCutoffMs && !osNotifiedSet.has(item.id)
     );
@@ -1347,7 +1350,7 @@ function ZulfiAcademyApp() {
         title: latestOs.title,
         body: latestOs.body,
         url: latestOs.url,
-        tag: latestOs.id,
+        tag: latestOs.pushTag || latestOs.id,
       }).then((shown) => {
         if (cancelled || !shown) return;
         for (const item of appNotifications) {
@@ -1372,25 +1375,21 @@ function ZulfiAcademyApp() {
     let cancelled = false;
     let cleanupForeground: (() => void) | undefined;
 
-    const timer = window.setTimeout(() => {
-      if (cancelled) return;
-      void syncPushSubscriptionIfGranted({ uid: user.uid, cohortId: activePushCohortId });
-      void subscribeForegroundPushMessages((msg) => {
-        if (!cancelled) {
-          setForegroundNotice(msg);
-        }
-      }).then((unsub) => {
-        if (cancelled) {
-          unsub();
-        } else {
-          cleanupForeground = unsub;
-        }
-      });
-    }, 1200);
+    void syncPushSubscriptionIfGranted({ uid: user.uid, cohortId: activePushCohortId });
+    void subscribeForegroundPushMessages((msg) => {
+      if (!cancelled) {
+        setForegroundNotice(msg);
+      }
+    }).then((unsub) => {
+      if (cancelled) {
+        unsub();
+      } else {
+        cleanupForeground = unsub;
+      }
+    });
 
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
       cleanupForeground?.();
     };
   }, [canViewPortal, user?.uid, activePushCohortId]);

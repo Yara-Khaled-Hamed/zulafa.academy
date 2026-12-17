@@ -1,21 +1,30 @@
 import {
+  collection,
   doc,
   getDoc,
+  getDocs,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {
   disableStalePushSubscriptions,
+  fetchCohortNotificationMeta,
   listPushSubscriptionsForCohort,
+  saveCohortNotificationMeta,
 } from './academyService';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import type { Lecture, Quiz } from '../types/academy';
+import type { Lecture, PushSubscriptionRecord, Quiz } from '../types/academy';
 
 const DEVICE_ID_STORAGE_KEY = 'zulfi_push_device_id';
 const PUSH_SYNC_TTL_MS = 12 * 60 * 60 * 1000;
 export const EXISTING_STUDENTS_NOTIF_CUTOFF_MS = Date.parse('2026-12-17T07:25:00.000Z');
 const DISPATCHED_REFS_KEY = 'zulfi_admin_dispatched_refs_v1';
+const inFlightPushSyncByUid = new Map<string, Promise<void>>();
+const inFlightDispatchRefs = new Set<string>();
 
 export interface PushSupportInfo {
   supported: boolean;
@@ -327,6 +336,24 @@ function extractEndpointFromToken(rawToken?: string): string {
   }
 }
 
+async function listMyPushSubscriptions(uid: string): Promise<PushSubscriptionRecord[]> {
+  if (!uid || auth.currentUser?.uid !== uid) return [];
+  try {
+    const q = query(
+      collection(db, 'pushSubscriptions'),
+      where('uid', '==', uid),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<PushSubscriptionRecord, 'id'>),
+    }));
+  } catch {
+    return [];
+  }
+}
+
 export async function showLocalBrowserNotification(input: {
   title: string;
   body: string;
@@ -489,8 +516,16 @@ export async function enableStudentPushNotifications(input: {
           if (compactToken.length < 20 || compactToken.length > 2048) {
             errorReason = 'تعذر حفظ اشتراك هذا المتصفح بسبب طول رمز الاشتراك.';
           } else {
-            const subDocId = getSubscriptionDocId(input.uid);
-            const subRef = doc(db, 'pushSubscriptions', subDocId);
+            const defaultSubDocId = getSubscriptionDocId(input.uid);
+            const mySubs = await listMyPushSubscriptions(input.uid);
+            const matchingEndpointDocs = mySubs.filter(
+              (rec) => extractEndpointFromToken(rec.token) === endpoint
+            );
+            const targetSubDocId =
+              matchingEndpointDocs.find((rec) => rec.id === defaultSubDocId)?.id ||
+              matchingEndpointDocs[0]?.id ||
+              defaultSubDocId;
+            const subRef = doc(db, 'pushSubscriptions', targetSubDocId);
             const platform = detectPlatform();
 
             try {
@@ -514,6 +549,21 @@ export async function enableStudentPushNotifications(input: {
                   updatedAt: serverTimestamp(),
                 });
               }
+
+              // Clean up any duplicate active records sharing the exact same endpoint for this user
+              const duplicateSameEndpoint = matchingEndpointDocs.filter(
+                (rec) => rec.id !== targetSubDocId && rec.enabled === true
+              );
+              if (duplicateSameEndpoint.length > 0) {
+                await Promise.all(
+                  duplicateSameEndpoint.map((dup) =>
+                    updateDoc(doc(db, 'pushSubscriptions', dup.id), {
+                      enabled: false,
+                      updatedAt: serverTimestamp(),
+                    }).catch(() => {})
+                  )
+                );
+              }
               backgroundPushSaved = true;
             } catch (err) {
               const fbCode =
@@ -522,7 +572,7 @@ export async function enableStudentPushNotifications(input: {
                   : '';
               const rawMsg = err instanceof Error ? err.message : String(err);
               try {
-                handleFirestoreError(err, OperationType.WRITE, `pushSubscriptions/${subDocId}`);
+                handleFirestoreError(err, OperationType.WRITE, `pushSubscriptions/${targetSubDocId}`);
               } catch {
                 const lower = `${fbCode} ${rawMsg}`.toLowerCase();
                 if (lower.includes('unavailable') || lower.includes('offline')) {
@@ -590,6 +640,8 @@ export interface DevicePushStatus {
   keyMatched: boolean;
   endpointMatched: boolean;
   readyForBackgroundPush: boolean;
+  otherActiveCount: number;
+  hasAnyActiveSubscription: boolean;
   cohortId?: string;
 }
 
@@ -603,19 +655,23 @@ export async function getMyDevicePushStatus(uid: string): Promise<DevicePushStat
     keyMatched: false,
     endpointMatched: false,
     readyForBackgroundPush: false,
+    otherActiveCount: 0,
+    hasAnyActiveSubscription: false,
   };
   if (!uid) return baseFail;
 
   try {
     const subDocId = getSubscriptionDocId(uid);
-    const [snap, swReg, serverKey] = await Promise.all([
+    const [snap, mySubs, swReg, serverKey] = await Promise.all([
       getDoc(doc(db, 'pushSubscriptions', subDocId)),
+      listMyPushSubscriptions(uid),
       info.pushManagerSupported ? getActiveServiceWorkerRegistration() : Promise.resolve(undefined),
       fetchServerVapidPublicKey(),
     ]);
 
     const activeBrowserSub = await swReg?.pushManager?.getSubscription().catch(() => null);
-    const browserSubscribed = Boolean(activeBrowserSub?.endpoint);
+    const browserEndpoint = activeBrowserSub?.endpoint || '';
+    const browserSubscribed = Boolean(browserEndpoint);
     const browserKeyB64 = arrayBufferToBase64Url(
       activeBrowserSub?.options?.applicationServerKey || null
     );
@@ -624,19 +680,37 @@ export async function getMyDevicePushStatus(uid: string): Promise<DevicePushStat
         (!serverKey?.publicKey || !browserKeyB64 || browserKeyB64 === serverKey.publicKey)
     );
 
-    if (!snap.exists()) {
+    const activeSubs = mySubs.filter(
+      (rec) => rec.enabled === true && extractEndpointFromToken(rec.token).length >= 20
+    );
+
+    const directData = snap.exists()
+      ? (snap.data() as { enabled?: boolean; cohortId?: string; token?: string })
+      : null;
+
+    const matchingRecByEndpoint = browserEndpoint
+      ? activeSubs.find((rec) => extractEndpointFromToken(rec.token) === browserEndpoint)
+      : undefined;
+
+    const resolvedData =
+      directData && directData.enabled === true && (!browserEndpoint || extractEndpointFromToken(directData.token) === browserEndpoint)
+        ? directData
+        : matchingRecByEndpoint || directData;
+
+    if (!resolvedData) {
       return {
         ...baseFail,
         browserSubscribed,
         keyMatched,
+        otherActiveCount: activeSubs.length,
+        hasAnyActiveSubscription: activeSubs.length > 0,
       };
     }
 
-    const data = snap.data() as { enabled?: boolean; cohortId?: string; token?: string };
-    const enabledInDb = data.enabled === true;
-    const dbEndpoint = extractEndpointFromToken(data.token);
+    const enabledInDb = resolvedData.enabled === true;
+    const dbEndpoint = extractEndpointFromToken(resolvedData.token);
     const endpointMatched = Boolean(
-      activeBrowserSub?.endpoint && dbEndpoint && activeBrowserSub.endpoint === dbEndpoint
+      browserEndpoint && dbEndpoint && browserEndpoint === dbEndpoint
     );
     const readyForBackgroundPush = Boolean(
       info.permission === 'granted' &&
@@ -646,6 +720,14 @@ export async function getMyDevicePushStatus(uid: string): Promise<DevicePushStat
         endpointMatched
     );
 
+    const distinctOtherEndpoints = new Set<string>();
+    for (const rec of activeSubs) {
+      const ep = extractEndpointFromToken(rec.token);
+      if (ep && (!readyForBackgroundPush || ep !== browserEndpoint)) {
+        distinctOtherEndpoints.add(ep);
+      }
+    }
+
     return {
       ...info,
       registeredInDb: true,
@@ -654,7 +736,9 @@ export async function getMyDevicePushStatus(uid: string): Promise<DevicePushStat
       keyMatched,
       endpointMatched,
       readyForBackgroundPush,
-      cohortId: data.cohortId,
+      otherActiveCount: distinctOtherEndpoints.size,
+      hasAnyActiveSubscription: readyForBackgroundPush || activeSubs.length > 0,
+      cohortId: resolvedData.cohortId,
     };
   } catch {
     return baseFail;
@@ -662,30 +746,42 @@ export async function getMyDevicePushStatus(uid: string): Promise<DevicePushStat
 }
 
 export async function disableStudentPushNotifications(uid: string): Promise<void> {
-  const subDocId = getSubscriptionDocId(uid);
-  const subRef = doc(db, 'pushSubscriptions', subDocId);
+  const defaultSubDocId = getSubscriptionDocId(uid);
   const cached = readLocalPushSyncState(uid);
 
   try {
-    const existing = await getDoc(subRef);
-    if (existing.exists()) {
-      await updateDoc(subRef, {
+    const [swReg, mySubs] = await Promise.all([
+      getActiveServiceWorkerRegistration().catch(() => undefined),
+      listMyPushSubscriptions(uid),
+    ]);
+    const sub = await swReg?.pushManager?.getSubscription().catch(() => null);
+    const currentEndpoint = sub?.endpoint || '';
+
+    const toDisableIds = new Set<string>();
+    const defaultSnap = await getDoc(doc(db, 'pushSubscriptions', defaultSubDocId)).catch(() => null);
+    if (defaultSnap?.exists()) {
+      toDisableIds.add(defaultSubDocId);
+    }
+    if (currentEndpoint) {
+      for (const rec of mySubs) {
+        if (rec.enabled === true && extractEndpointFromToken(rec.token) === currentEndpoint) {
+          toDisableIds.add(rec.id);
+        }
+      }
+    }
+
+    for (const id of toDisableIds) {
+      await updateDoc(doc(db, 'pushSubscriptions', id), {
         enabled: false,
         updatedAt: serverTimestamp(),
       });
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `pushSubscriptions/${subDocId}`);
-  }
 
-  try {
-    const swReg = await getActiveServiceWorkerRegistration();
-    const sub = await swReg?.pushManager?.getSubscription();
     if (sub) {
       await sub.unsubscribe().catch(() => {});
     }
-  } catch {
-    // Ignore client unsubscribe errors
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `pushSubscriptions/${defaultSubDocId}`);
   }
 
   writeLocalPushSyncState(uid, {
@@ -705,31 +801,30 @@ export async function syncPushSubscriptionIfGranted(input: {
   const info = getPushSupportInfo();
   if (!info.supported || info.permission !== 'granted') return;
 
-  const cached = readLocalPushSyncState(input.uid);
-  if (
-    cached &&
-    cached.explicitlyDisabled === true &&
-    Date.now() - cached.syncedAt < PUSH_SYNC_TTL_MS
-  ) {
-    return;
+  const existingInFlight = inFlightPushSyncByUid.get(input.uid);
+  if (existingInFlight) {
+    return existingInFlight;
   }
 
-  if (
-    cached &&
-    cached.enabled === false &&
-    !cached.explicitlyDisabled &&
-    Date.now() - cached.syncedAt < 30_000
-  ) {
-    return;
-  }
+  const run = (async () => {
+    const cached = readLocalPushSyncState(input.uid);
+    if (
+      cached &&
+      cached.explicitlyDisabled === true &&
+      Date.now() - cached.syncedAt < PUSH_SYNC_TTL_MS
+    ) {
+      return;
+    }
 
-  if (
-    cached &&
-    cached.enabled === true &&
-    cached.cohortId === input.cohortId &&
-    cached.webPushActive === true &&
-    cached.vapidPublicKey
-  ) {
+    if (
+      cached &&
+      cached.enabled === false &&
+      !cached.explicitlyDisabled &&
+      Date.now() - cached.syncedAt < 30_000
+    ) {
+      return;
+    }
+
     const [serverKey, swReg] = await Promise.all([
       fetchServerVapidPublicKey(),
       getActiveServiceWorkerRegistration(),
@@ -738,33 +833,67 @@ export async function syncPushSubscriptionIfGranted(input: {
     const activeBrowserKeyB64 = arrayBufferToBase64Url(
       activeBrowserSub?.options?.applicationServerKey || null
     );
-    if (
+    const keyMatches = Boolean(
       activeBrowserSub?.endpoint &&
-      serverKey?.publicKey &&
-      serverKey.publicKey === cached.vapidPublicKey &&
-      (!activeBrowserKeyB64 || activeBrowserKeyB64 === serverKey.publicKey) &&
-      Date.now() - cached.syncedAt < PUSH_SYNC_TTL_MS
-    ) {
-      const subDocId = getSubscriptionDocId(input.uid);
-      const dbSnap = await getDoc(doc(db, 'pushSubscriptions', subDocId)).catch(() => null);
-      const dbData = dbSnap?.exists()
-        ? (dbSnap.data() as { enabled?: boolean; cohortId?: string; token?: string })
-        : null;
-      const dbEndpoint = extractEndpointFromToken(dbData?.token);
+        serverKey?.publicKey &&
+        (!activeBrowserKeyB64 || activeBrowserKeyB64 === serverKey.publicKey)
+    );
+
+    if (keyMatches && activeBrowserSub?.endpoint) {
       if (
-        dbData?.enabled === true &&
-        dbData.cohortId === input.cohortId &&
-        dbEndpoint === activeBrowserSub.endpoint
+        cached &&
+        cached.enabled === true &&
+        cached.cohortId === input.cohortId &&
+        cached.webPushActive === true &&
+        cached.vapidPublicKey === serverKey?.publicKey &&
+        Date.now() - cached.syncedAt < PUSH_SYNC_TTL_MS
       ) {
+        const subDocId = getSubscriptionDocId(input.uid);
+        const dbSnap = await getDoc(doc(db, 'pushSubscriptions', subDocId)).catch(() => null);
+        const dbData = dbSnap?.exists()
+          ? (dbSnap.data() as { enabled?: boolean; cohortId?: string; token?: string })
+          : null;
+        if (
+          dbData?.enabled === true &&
+          dbData.cohortId === input.cohortId &&
+          extractEndpointFromToken(dbData.token) === activeBrowserSub.endpoint
+        ) {
+          return;
+        }
+      }
+
+      // Check if any doc for this uid already matches this browser's endpoint and cohort
+      const mySubs = await listMyPushSubscriptions(input.uid);
+      const alreadyMatched = mySubs.find(
+        (rec) =>
+          rec.enabled === true &&
+          rec.cohortId === input.cohortId &&
+          extractEndpointFromToken(rec.token) === activeBrowserSub.endpoint
+      );
+      if (alreadyMatched) {
+        writeLocalPushSyncState(input.uid, {
+          enabled: true,
+          cohortId: input.cohortId,
+          syncedAt: Date.now(),
+          webPushActive: true,
+          vapidPublicKey: serverKey?.publicKey || '',
+        });
         return;
       }
     }
-  }
 
-  await enableStudentPushNotifications({
-    ...input,
-    silentTestNotice: true,
-  }).catch(() => {});
+    await enableStudentPushNotifications({
+      ...input,
+      silentTestNotice: true,
+    }).catch(() => {});
+  })();
+
+  inFlightPushSyncByUid.set(input.uid, run);
+  try {
+    await run;
+  } finally {
+    inFlightPushSyncByUid.delete(input.uid);
+  }
 }
 
 export async function subscribeForegroundPushMessages(
@@ -985,7 +1114,10 @@ export async function dispatchFreeBroadcast(payload: {
   return aggregated;
 }
 
-export async function isNotificationLoggedOnServer(refKey: string): Promise<boolean> {
+export async function isNotificationLoggedOnServer(
+  refKey: string,
+  cohortId?: string
+): Promise<boolean> {
   if (!refKey) return false;
   try {
     const snap = await getDoc(doc(db, 'notificationLogs', refKey));
@@ -993,10 +1125,22 @@ export async function isNotificationLoggedOnServer(refKey: string): Promise<bool
       writeDispatchedRef(refKey);
       return true;
     }
-    return false;
   } catch {
-    return false;
+    // Continue to check cohort meta
   }
+
+  if (cohortId) {
+    try {
+      const meta = await fetchCohortNotificationMeta(cohortId, true);
+      if (Array.isArray(meta.sentRefs) && meta.sentRefs.includes(refKey)) {
+        writeDispatchedRef(refKey);
+        return true;
+      }
+    } catch {
+      // Ignore cohort meta read failures
+    }
+  }
+  return false;
 }
 
 export async function dispatchLectureNotificationIfDue(
@@ -1010,30 +1154,45 @@ export async function dispatchLectureNotificationIfDue(
 
   const refKey = `lecture_${lec.id}`;
   const dispatchedMap = readDispatchedRefs();
-  if (dispatchedMap[refKey] || (await isNotificationLoggedOnServer(refKey))) {
+  if (
+    inFlightDispatchRefs.has(refKey) ||
+    dispatchedMap[refKey] ||
+    (await isNotificationLoggedOnServer(refKey, lec.cohortId))
+  ) {
     return { dispatched: false, sentCount: 0 };
   }
 
-  const subs = await listPushSubscriptionsForCohort(lec.cohortId);
-  const webPushTargets = subs.map((s) => ({ docId: s.id, token: s.token }));
-  let sentCount = 0;
-
-  if (webPushTargets.length > 0) {
-    const res = await dispatchFreeBroadcast({
-      title: `محاضرة جديدة في ${lec.subject}`,
-      body: `${lec.title} — أصبحت متاحة الآن للاستماع والمشاهدة.`,
-      url: `/#/lecture/${encodeURIComponent(lec.id)}`,
-      tag: refKey,
-      webPushTargets,
-    });
-    sentCount = res.webPushSent;
-    if (res.staleDocIds.length > 0) {
-      await disableStalePushSubscriptions(res.staleDocIds);
-    }
-  }
-
+  inFlightDispatchRefs.add(refKey);
   writeDispatchedRef(refKey);
-  return { dispatched: true, sentCount };
+
+  try {
+    const subs = await listPushSubscriptionsForCohort(lec.cohortId);
+    const webPushTargets = subs.map((s) => ({ docId: s.id, token: s.token }));
+    let sentCount = 0;
+
+    if (webPushTargets.length > 0) {
+      const res = await dispatchFreeBroadcast({
+        title: `محاضرة جديدة في ${lec.subject}`,
+        body: `${lec.title} — أصبحت متاحة الآن للاستماع والمشاهدة.`,
+        url: `/#/lecture/${encodeURIComponent(lec.id)}`,
+        tag: refKey,
+        webPushTargets,
+      });
+      sentCount = res.webPushSent;
+      if (res.staleDocIds.length > 0) {
+        await disableStalePushSubscriptions(res.staleDocIds);
+      }
+    }
+
+    await saveCohortNotificationMeta({
+      cohortId: lec.cohortId,
+      recordSentRefKeys: [refKey],
+    }).catch(() => {});
+
+    return { dispatched: true, sentCount };
+  } finally {
+    inFlightDispatchRefs.delete(refKey);
+  }
 }
 
 export async function dispatchQuizNotificationIfDue(
@@ -1052,30 +1211,45 @@ export async function dispatchQuizNotificationIfDue(
 
   const refKey = `quiz_${qz.id}`;
   const dispatchedMap = readDispatchedRefs();
-  if (dispatchedMap[refKey] || (await isNotificationLoggedOnServer(refKey))) {
+  if (
+    inFlightDispatchRefs.has(refKey) ||
+    dispatchedMap[refKey] ||
+    (await isNotificationLoggedOnServer(refKey, qz.cohortId))
+  ) {
     return { dispatched: false, sentCount: 0 };
   }
 
-  const subs = await listPushSubscriptionsForCohort(qz.cohortId);
-  const webPushTargets = subs.map((s) => ({ docId: s.id, token: s.token }));
-  let sentCount = 0;
-
-  if (webPushTargets.length > 0) {
-    const res = await dispatchFreeBroadcast({
-      title: 'اختبار متاح الآن في أكاديمية زلفى',
-      body: `${qz.title} — يُرجى الدخول وحل الاختبار قبل إغلاقه.`,
-      url: `/#/quiz/${encodeURIComponent(qz.id)}`,
-      tag: refKey,
-      webPushTargets,
-    });
-    sentCount = res.webPushSent;
-    if (res.staleDocIds.length > 0) {
-      await disableStalePushSubscriptions(res.staleDocIds);
-    }
-  }
-
+  inFlightDispatchRefs.add(refKey);
   writeDispatchedRef(refKey);
-  return { dispatched: true, sentCount };
+
+  try {
+    const subs = await listPushSubscriptionsForCohort(qz.cohortId);
+    const webPushTargets = subs.map((s) => ({ docId: s.id, token: s.token }));
+    let sentCount = 0;
+
+    if (webPushTargets.length > 0) {
+      const res = await dispatchFreeBroadcast({
+        title: 'اختبار متاح الآن في أكاديمية زلفى',
+        body: `${qz.title} — يُرجى الدخول وحل الاختبار قبل إغلاقه.`,
+        url: `/#/quiz/${encodeURIComponent(qz.id)}`,
+        tag: refKey,
+        webPushTargets,
+      });
+      sentCount = res.webPushSent;
+      if (res.staleDocIds.length > 0) {
+        await disableStalePushSubscriptions(res.staleDocIds);
+      }
+    }
+
+    await saveCohortNotificationMeta({
+      cohortId: qz.cohortId,
+      recordSentRefKeys: [refKey],
+    }).catch(() => {});
+
+    return { dispatched: true, sentCount };
+  } finally {
+    inFlightDispatchRefs.delete(refKey);
+  }
 }
 
 export async function dispatchDueBatchInBackground(
@@ -1088,14 +1262,16 @@ export async function dispatchDueBatchInBackground(
 
   const candidateLectures = lectures.filter((lec) => {
     if (!lec.isPublished) return false;
-    if (dispatchedMap[`lecture_${lec.id}`]) return false;
+    const refKey = `lecture_${lec.id}`;
+    if (inFlightDispatchRefs.has(refKey) || dispatchedMap[refKey]) return false;
     const relMs = Date.parse(lec.releaseAt);
     return Number.isFinite(relMs) && relMs <= nowMs && relMs >= nowMs - lectureLookbackMs;
   });
 
   const candidateQuizzes = quizzes.filter((qz) => {
     if (!qz.isPublished) return false;
-    if (dispatchedMap[`quiz_${qz.id}`]) return false;
+    const refKey = `quiz_${qz.id}`;
+    if (inFlightDispatchRefs.has(refKey) || dispatchedMap[refKey]) return false;
     const openMs = Date.parse(qz.openAt);
     const closeMs = Date.parse(qz.closeAt);
     return (
@@ -1108,8 +1284,12 @@ export async function dispatchDueBatchInBackground(
   if (candidateLectures.length === 0 && candidateQuizzes.length === 0) return 0;
 
   const [lectureLoggedFlags, quizLoggedFlags] = await Promise.all([
-    Promise.all(candidateLectures.map((l) => isNotificationLoggedOnServer(`lecture_${l.id}`))),
-    Promise.all(candidateQuizzes.map((q) => isNotificationLoggedOnServer(`quiz_${q.id}`))),
+    Promise.all(
+      candidateLectures.map((l) => isNotificationLoggedOnServer(`lecture_${l.id}`, l.cohortId))
+    ),
+    Promise.all(
+      candidateQuizzes.map((q) => isNotificationLoggedOnServer(`quiz_${q.id}`, q.cohortId))
+    ),
   ]);
 
   const dueLectures = candidateLectures.filter((_, idx) => !lectureLoggedFlags[idx]);
@@ -1117,60 +1297,98 @@ export async function dispatchDueBatchInBackground(
 
   if (dueLectures.length === 0 && dueQuizzes.length === 0) return 0;
 
-  const allSubs = await listPushSubscriptionsForCohort('all').catch(() => []);
-  const subsByCohort = new Map<string, Array<{ docId: string; token: string }>>();
-  for (const s of allSubs) {
-    const arr = subsByCohort.get(s.cohortId) || [];
-    arr.push({ docId: s.id, token: s.token });
-    subsByCohort.set(s.cohortId, arr);
-  }
-
-  let sentItems = 0;
-  const staleAll: string[] = [];
-
+  const claimedRefs: string[] = [];
+  const filteredLectures: Lecture[] = [];
   for (const lec of dueLectures) {
     const refKey = `lecture_${lec.id}`;
-    const targets = subsByCohort.get(lec.cohortId) || [];
-    if (targets.length > 0) {
-      const res = await dispatchFreeBroadcast({
-        title: `محاضرة جديدة في ${lec.subject}`,
-        body: `${lec.title} — أصبحت متاحة الآن للاستماع والمشاهدة.`,
-        url: `/#/lecture/${encodeURIComponent(lec.id)}`,
-        tag: refKey,
-        webPushTargets: targets,
-      }).catch(() => null);
-      if (res) {
-        staleAll.push(...res.staleDocIds);
-      }
+    if (!inFlightDispatchRefs.has(refKey)) {
+      inFlightDispatchRefs.add(refKey);
+      writeDispatchedRef(refKey);
+      claimedRefs.push(refKey);
+      filteredLectures.push(lec);
     }
-    writeDispatchedRef(refKey);
-    sentItems += 1;
   }
-
+  const filteredQuizzes: Quiz[] = [];
   for (const qz of dueQuizzes) {
     const refKey = `quiz_${qz.id}`;
-    const targets = subsByCohort.get(qz.cohortId) || [];
-    if (targets.length > 0) {
-      const res = await dispatchFreeBroadcast({
-        title: 'اختبار متاح الآن في أكاديمية زلفى',
-        body: `${qz.title} — يُرجى الدخول وحل الاختبار قبل إغلاقه.`,
-        url: `/#/quiz/${encodeURIComponent(qz.id)}`,
-        tag: refKey,
-        webPushTargets: targets,
-      }).catch(() => null);
-      if (res) {
-        staleAll.push(...res.staleDocIds);
-      }
+    if (!inFlightDispatchRefs.has(refKey)) {
+      inFlightDispatchRefs.add(refKey);
+      writeDispatchedRef(refKey);
+      claimedRefs.push(refKey);
+      filteredQuizzes.push(qz);
     }
-    writeDispatchedRef(refKey);
-    sentItems += 1;
   }
 
-  if (staleAll.length > 0) {
-    await disableStalePushSubscriptions(staleAll);
-  }
+  if (filteredLectures.length === 0 && filteredQuizzes.length === 0) return 0;
 
-  return sentItems;
+  try {
+    const allSubs = await listPushSubscriptionsForCohort('all').catch(() => []);
+    const subsByCohort = new Map<string, Array<{ docId: string; token: string }>>();
+    for (const s of allSubs) {
+      const arr = subsByCohort.get(s.cohortId) || [];
+      arr.push({ docId: s.id, token: s.token });
+      subsByCohort.set(s.cohortId, arr);
+    }
+
+    let sentItems = 0;
+    const staleAll: string[] = [];
+    const sentRefsByCohort = new Map<string, string[]>();
+
+    for (const lec of filteredLectures) {
+      const refKey = `lecture_${lec.id}`;
+      const targets = subsByCohort.get(lec.cohortId) || [];
+      if (targets.length > 0) {
+        const res = await dispatchFreeBroadcast({
+          title: `محاضرة جديدة في ${lec.subject}`,
+          body: `${lec.title} — أصبحت متاحة الآن للاستماع والمشاهدة.`,
+          url: `/#/lecture/${encodeURIComponent(lec.id)}`,
+          tag: refKey,
+          webPushTargets: targets,
+        }).catch(() => null);
+        if (res) {
+          staleAll.push(...res.staleDocIds);
+        }
+      }
+      const refs = sentRefsByCohort.get(lec.cohortId) || [];
+      refs.push(refKey);
+      sentRefsByCohort.set(lec.cohortId, refs);
+      sentItems += 1;
+    }
+
+    for (const qz of filteredQuizzes) {
+      const refKey = `quiz_${qz.id}`;
+      const targets = subsByCohort.get(qz.cohortId) || [];
+      if (targets.length > 0) {
+        const res = await dispatchFreeBroadcast({
+          title: 'اختبار متاح الآن في أكاديمية زلفى',
+          body: `${qz.title} — يُرجى الدخول وحل الاختبار قبل إغلاقه.`,
+          url: `/#/quiz/${encodeURIComponent(qz.id)}`,
+          tag: refKey,
+          webPushTargets: targets,
+        }).catch(() => null);
+        if (res) {
+          staleAll.push(...res.staleDocIds);
+        }
+      }
+      const refs = sentRefsByCohort.get(qz.cohortId) || [];
+      refs.push(refKey);
+      sentRefsByCohort.set(qz.cohortId, refs);
+      sentItems += 1;
+    }
+
+    await Promise.all([
+      staleAll.length > 0 ? disableStalePushSubscriptions(staleAll) : Promise.resolve(),
+      ...Array.from(sentRefsByCohort.entries()).map(([cohortId, refs]) =>
+        saveCohortNotificationMeta({ cohortId, recordSentRefKeys: refs }).catch(() => {})
+      ),
+    ]);
+
+    return sentItems;
+  } finally {
+    for (const refKey of claimedRefs) {
+      inFlightDispatchRefs.delete(refKey);
+    }
+  }
 }
 
 export async function fetchAdminVapidKeyPair(): Promise<{

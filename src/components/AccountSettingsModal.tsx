@@ -18,6 +18,7 @@ import {
   getMyDevicePushStatus,
   getPushSupportInfo,
   readLocalPushSyncState,
+  syncPushSubscriptionIfGranted,
 } from '../lib/pushNotifications';
 import type { StudentProfile } from '../types/academy';
 
@@ -86,10 +87,23 @@ export function AccountSettingsModal({
   const [pushBusy, setPushBusy] = useState(false);
   const [pushDiagBusy, setPushDiagBusy] = useState(false);
   const [pushChecked, setPushChecked] = useState(false);
+  const [otherActivePushCount, setOtherActivePushCount] = useState(0);
 
   useEffect(() => {
     let active = true;
-    void getMyDevicePushStatus(user.uid).then((status) => {
+    const loadPush = async () => {
+      const localSync = readLocalPushSyncState(user.uid);
+      if (
+        effectivePushCohortId &&
+        getPushSupportInfo().permission === 'granted' &&
+        !localSync?.explicitlyDisabled
+      ) {
+        await syncPushSubscriptionIfGranted({
+          uid: user.uid,
+          cohortId: effectivePushCohortId,
+        }).catch(() => {});
+      }
+      const status = await getMyDevicePushStatus(user.uid);
       if (!active) return;
       setPushSupport({
         supported: status.supported,
@@ -100,12 +114,14 @@ export function AccountSettingsModal({
         vapidConfigured: status.vapidConfigured,
       });
       setPushEnabled(status.readyForBackgroundPush);
+      setOtherActivePushCount(status.otherActiveCount);
       setPushChecked(true);
-    });
+    };
+    void loadPush();
     return () => {
       active = false;
     };
-  }, [user.uid]);
+  }, [effectivePushCohortId, user.uid]);
 
   const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
 
@@ -411,7 +427,9 @@ export function AccountSettingsModal({
                       ? 'جارٍ التحقق من حالة ربط هذا الجهاز...'
                       : pushEnabled
                       ? 'هذا الجهاز مفعّل ومربوط بقاعدة البيانات — ستصلك التنبيهات خارج التطبيق.'
-                      : 'هذا الجهاز غير مربوط لاستقبال إشعارات الخلفية بعد (أو يحتاج إعادة تفعيل).'}
+                      : otherActivePushCount > 0
+                      ? `إشعارات حسابك مفعّلة بالفعل (${otherActivePushCount} متصفح/تطبيق)، وستصلك التنبيهات بشكل طبيعي دون الحاجة لتفعيلهما معاً.`
+                      : 'هذا الجهاز غير مربوط لاستقبال إشعارات الخلفية بعد.'}
                   </p>
                 </div>
               </div>
@@ -444,6 +462,7 @@ export function AccountSettingsModal({
                             permission: verified.permission,
                             vapidConfigured: verified.vapidConfigured,
                           });
+                          setOtherActivePushCount(verified.otherActiveCount);
                           if (res.status === 'enabled' && verified.readyForBackgroundPush) {
                             setPushEnabled(true);
                             setSuccessMsg('تم تفعيل وربط هذا الجهاز لإشعارات الخلفية بنجاح.');
@@ -475,6 +494,8 @@ export function AccountSettingsModal({
                       ? 'جارٍ التنفيذ...'
                       : pushEnabled
                       ? 'إيقاف الإشعارات'
+                      : otherActivePushCount > 0
+                      ? 'ربط هذا المتصفح أيضاً'
                       : 'تفعيل الإشعارات'}
                   </button>
 

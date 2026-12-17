@@ -10,6 +10,18 @@ self.addEventListener('activate', (event) => {
   }
 });
 
+const RECENT_PUSH_TAGS = new Map();
+const DEDUP_WINDOW_MS = 10 * 60 * 1000;
+
+function isTestNotificationTag(tag) {
+  return (
+    typeof tag === 'string' &&
+    (tag.startsWith('zulfi-self-test-') ||
+      tag.startsWith('zulfi-admin-target-test-') ||
+      tag.startsWith('zulfi-device-test-'))
+  );
+}
+
 self.addEventListener('push', (event) => {
   let payload = {};
   if (event.data) {
@@ -34,30 +46,59 @@ self.addEventListener('push', (event) => {
     'يتوفر محتوى علمي جديد الآن في منصة أكاديمية زلفى.';
   const targetUrl = payload.url || data.url || notif.click_action || '/#/';
   const tag = payload.tag || data.tag || notif.tag || `zulfi-alert-${Date.now()}`;
+  const isTest = isTestNotificationTag(tag);
+
+  const now = Date.now();
+  for (const [k, ts] of RECENT_PUSH_TAGS.entries()) {
+    if (now - ts > DEDUP_WINDOW_MS) {
+      RECENT_PUSH_TAGS.delete(k);
+    }
+  }
+
+  if (!isTest) {
+    const prevTs = RECENT_PUSH_TAGS.get(tag);
+    if (prevTs && now - prevTs < DEDUP_WINDOW_MS) {
+      return;
+    }
+    RECENT_PUSH_TAGS.set(tag, now);
+  }
 
   const iconUrl = new URL('/pwa-192x192.png', self.location.origin).href;
   const badgeUrl = new URL('/notification-badge.png', self.location.origin).href;
 
   event.waitUntil(
-    self.registration
-      .showNotification(title, {
-        body,
-        icon: iconUrl,
-        badge: badgeUrl,
-        dir: 'rtl',
-        lang: 'ar',
-        tag,
-        renotify: true,
-        vibrate: [200, 100, 200],
-        data: { url: targetUrl },
-      })
-      .catch(() =>
-        self.registration.showNotification(title, {
+    (async () => {
+      if (!isTest && typeof self.registration.getNotifications === 'function') {
+        try {
+          const existing = await self.registration.getNotifications({ tag });
+          if (existing && existing.length > 0) {
+            return undefined;
+          }
+        } catch {
+          // Ignore getNotifications failures and proceed to showNotification
+        }
+      }
+
+      try {
+        return await self.registration.showNotification(title, {
+          body,
+          icon: iconUrl,
+          badge: badgeUrl,
+          dir: 'rtl',
+          lang: 'ar',
+          tag,
+          renotify: isTest,
+          vibrate: [200, 100, 200],
+          data: { url: targetUrl },
+        });
+      } catch {
+        return await self.registration.showNotification(title, {
           body,
           tag,
           data: { url: targetUrl },
-        })
-      )
+        });
+      }
+    })()
   );
 });
 

@@ -250,6 +250,38 @@ export const dispatchScheduledAcademyNotifications = onSchedule(
       }
     };
 
+    const cohortSentRefsCache = new Map<string, Set<string>>();
+    const isLoggedInCohortMeta = async (cohortId: string, refKey: string): Promise<boolean> => {
+      let set = cohortSentRefsCache.get(cohortId);
+      if (!set) {
+        set = new Set<string>();
+        const safeId = cohortId.replace(/[^a-zA-Z0-9_-]/g, '_');
+        const metaDocId = `notif_${safeId}`.slice(0, 128);
+        const snap = await db.collection('lectures').doc(metaDocId).get().catch(() => null);
+        if (snap?.exists) {
+          const rawSummary = String(snap.data()?.summary || '');
+          const marker = '__ZULFI_NOTIF_META__:';
+          const idx = rawSummary.indexOf(marker);
+          if (idx !== -1) {
+            try {
+              const parsed = JSON.parse(rawSummary.slice(idx + marker.length).trim()) as {
+                s?: unknown;
+              };
+              if (Array.isArray(parsed?.s)) {
+                for (const k of parsed.s) {
+                  if (typeof k === 'string') set.add(k);
+                }
+              }
+            } catch {
+              // Ignore malformed meta JSON
+            }
+          }
+        }
+        cohortSentRefsCache.set(cohortId, set);
+      }
+      return set.has(refKey);
+    };
+
     let dispatchedLectures = 0;
     let dispatchedQuizzes = 0;
 
@@ -259,6 +291,7 @@ export const dispatchScheduledAcademyNotifications = onSchedule(
       if (!cohortId) continue;
 
       const logId = `lecture_${lecDoc.id}`;
+      if (await isLoggedInCohortMeta(cohortId, logId)) continue;
       const title = `محاضرة جديدة في ${String(data.subject || 'الأكاديمية')}`;
       const logRef = await claimLogSlot(logId, {
         kind: 'lecture',
@@ -292,6 +325,7 @@ export const dispatchScheduledAcademyNotifications = onSchedule(
       if (!cohortId) continue;
 
       const logId = `quiz_${quizDoc.id}`;
+      if (await isLoggedInCohortMeta(cohortId, logId)) continue;
       const title = 'اختبار متاح الآن في أكاديمية زلفى';
       const logRef = await claimLogSlot(logId, {
         kind: 'quiz',
