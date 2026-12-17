@@ -70,12 +70,14 @@ export function AccountSettingsModal({
   const [successMsg, setSuccessMsg] = useState('');
 
   const [pushSupport, setPushSupport] = useState(() => getPushSupportInfo());
-  const [pushEnabled, setPushEnabled] = useState(() =>
-    Boolean(
-      readLocalPushSyncState(user.uid)?.enabled &&
+  const [pushEnabled, setPushEnabled] = useState(() => {
+    const localSync = readLocalPushSyncState(user.uid);
+    return Boolean(
+      localSync?.enabled &&
+        localSync?.webPushActive &&
         getPushSupportInfo().permission === 'granted'
-    )
-  );
+    );
+  });
   const [pushBusy, setPushBusy] = useState(false);
 
   const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
@@ -397,12 +399,16 @@ export function AccountSettingsModal({
                           });
                           setPushSupport(getPushSupportInfo());
                           if (res.status === 'enabled') {
-                            setPushEnabled(true);
-                            setSuccessMsg(
-                              res.backgroundPush
-                                ? 'تم تفعيل إشعارات الخلفية والمتصفح لهذا الجهاز بنجاح.'
-                                : 'تم تفعيل إشعارات المتصفح داخل المنصة بنجاح.'
-                            );
+                            if (res.backgroundPush) {
+                              setPushEnabled(true);
+                              setSuccessMsg('تم تفعيل إشعارات الخلفية والمتصفح لهذا الجهاز بنجاح.');
+                            } else {
+                              setPushEnabled(false);
+                              setErrorMsg(
+                                res.errorReason ||
+                                  'تعذر تسجيل هذا الجهاز لاستقبال الإشعارات في الخلفية.'
+                              );
+                            }
                           } else if (res.status === 'denied') {
                             setErrorMsg('تم حظر إذن الإشعارات في المتصفح.');
                           } else {

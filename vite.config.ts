@@ -18,6 +18,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'pwa-192x192.png',
+          'notification-badge.png',
           'favicon.svg',
           'push-sw.js',
         ],

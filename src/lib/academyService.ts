@@ -1386,12 +1386,21 @@ export async function countRegisteredStudents(cohortId = 'all'): Promise<number>
 export async function countPushSubscriptionsForCohort(cohortId = 'all'): Promise<number> {
   const path = 'pushSubscriptions';
   try {
-    const q =
-      cohortId === 'all'
-        ? query(collection(db, path), where('enabled', '==', true))
-        : query(collection(db, path), where('cohortId', '==', cohortId));
-    const snap = await withFirestoreRetry(() => getCountFromServer(q));
-    return snap.data().count;
+    if (cohortId === 'all') {
+      const q = query(collection(db, path), where('enabled', '==', true));
+      const snap = await withFirestoreRetry(() => getCountFromServer(q));
+      return snap.data().count;
+    }
+    const q = query(collection(db, path), where('cohortId', '==', cohortId), limit(50000));
+    const snap = await withFirestoreRetry(() => getDocs(q));
+    let count = 0;
+    snap.forEach((d) => {
+      const data = d.data() as Partial<PushSubscriptionRecord>;
+      if (data.enabled === true && typeof data.token === 'string' && data.token.trim().length >= 20) {
+        count += 1;
+      }
+    });
+    return count;
   } catch {
     return 0;
   }

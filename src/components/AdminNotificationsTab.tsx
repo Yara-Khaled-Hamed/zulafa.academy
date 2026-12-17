@@ -6,8 +6,10 @@ import {
   KeyRound,
   RefreshCw,
   Send,
+  Smartphone,
   Users,
 } from 'lucide-react';
+import { auth } from '../lib/firebase';
 import {
   countPushSubscriptionsForCohort,
   countRegisteredStudents,
@@ -19,8 +21,12 @@ import {
 } from '../lib/academyService';
 import {
   dispatchFreeBroadcast,
+  enableStudentPushNotifications,
   fetchAdminVapidKeyPair,
   fetchServerVapidPublicKey,
+  getMyDevicePushStatus,
+  readDispatchedRefs,
+  writeDispatchedRef,
   type BroadcastProgress,
 } from '../lib/pushNotifications';
 import type { Cohort, Lecture, Quiz } from '../types/academy';
@@ -29,33 +35,6 @@ interface AdminNotificationsTabProps {
   cohorts: Cohort[];
   onFeedback: (fb: { type: 'ok' | 'err'; text: string } | null) => void;
   onDataChanged?: () => void;
-}
-
-const DISPATCHED_REFS_KEY = 'zulfi_admin_dispatched_refs_v1';
-
-function readDispatchedRefs(): Record<string, number> {
-  try {
-    const raw = localStorage.getItem(DISPATCHED_REFS_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, number>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeDispatchedRef(key: string) {
-  try {
-    const map = readDispatchedRefs();
-    map[key] = Date.now();
-    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
-    for (const [k, ts] of Object.entries(map)) {
-      if (typeof ts !== 'number' || ts < cutoff) {
-        delete map[k];
-      }
-    }
-    localStorage.setItem(DISPATCHED_REFS_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore storage errors
-  }
 }
 
 export function AdminNotificationsTab({
@@ -95,14 +74,20 @@ export function AdminNotificationsTab({
     source: 'auto' | 'manual';
     progress: BroadcastProgress;
   } | null>(null);
+  const [myDeviceStatus, setMyDeviceStatus] = useState<Awaited<
+    ReturnType<typeof getMyDevicePushStatus>
+  > | null>(null);
+  const [activatingMyDevice, setActivatingMyDevice] = useState(false);
 
   const refreshChannelData = useCallback(async () => {
     try {
-      const [, activeCount, totalStudents, keyInfo] = await Promise.all([
+      const uid = auth.currentUser?.uid || '';
+      const [, activeCount, totalStudents, keyInfo, deviceStatus] = await Promise.all([
         listAllLectures().catch(() => [] as Lecture[]),
         countPushSubscriptionsForCohort('all'),
         countRegisteredStudents('all'),
         fetchServerVapidPublicKey(),
+        uid ? getMyDevicePushStatus(uid) : Promise.resolve(null),
       ]);
       setSubCount(activeCount);
       setRegisteredCount(totalStudents);
@@ -110,6 +95,9 @@ export function AdminNotificationsTab({
         setServerKeyStatus({
           persistent: keyInfo.persistent,
         });
+      }
+      if (deviceStatus) {
+        setMyDeviceStatus(deviceStatus);
       }
     } catch {
       // Non-blocking refresh
@@ -135,6 +123,65 @@ export function AdminNotificationsTab({
       active = false;
     };
   }, [targetCohortId]);
+
+  const handleActivateMyDevice = async () => {
+    const uid = auth.currentUser?.uid;
+    const activateCohortId = targetCohortId !== 'all' ? targetCohortId : cohorts[0]?.id || '';
+    if (!uid || !activateCohortId) {
+      onFeedback({ type: 'err', text: 'اختر دفعة صالحة أولاً لتسجيل اشتراك الإشعارات لهذا الجهاز.' });
+      return;
+    }
+
+    setActivatingMyDevice(true);
+    onFeedback(null);
+    try {
+      const res = await enableStudentPushNotifications({
+        uid,
+        cohortId: activateCohortId,
+      });
+
+      if (res.status === 'needs_ios_install') {
+        onFeedback({
+          type: 'err',
+          text: 'على الآيفون والآيباد يجب أولاً إضافة المنصة إلى «الشاشة الرئيسية» ثم فتحها من الأيقونة لتفعيل إشعارات الجوال.',
+        });
+      } else if (res.status === 'denied') {
+        onFeedback({
+          type: 'err',
+          text: 'إذن الإشعارات محظور في متصفح هذا الجهاز. اسمح بالإشعارات من إعدادات الموقع في المتصفح ثم أعد المحاولة.',
+        });
+      } else if (res.status === 'unsupported') {
+        onFeedback({
+          type: 'err',
+          text: 'هذا المتصفح لا يدعم إشعارات الويب.',
+        });
+      } else if (res.backgroundPush) {
+        const cohortName = cohorts.find((c) => c.id === activateCohortId)?.name || activateCohortId;
+        await refreshChannelData();
+        const nextCohortSubCnt = await countPushSubscriptionsForCohort(targetCohortId);
+        setTargetCohortSubCount(nextCohortSubCnt);
+        onFeedback({
+          type: 'ok',
+          text: `تم تفعيل إشعارات الجوال لهذا الجهاز وتسجيله في قاعدة البيانات ضمن "${cohortName}".`,
+        });
+      } else {
+        await refreshChannelData();
+        onFeedback({
+          type: 'err',
+          text:
+            res.errorReason ||
+            'تعذر تسجيل اشتراك الإشعارات في الخلفية لهذا الجهاز.',
+        });
+      }
+    } catch (err) {
+      onFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر تفعيل إشعارات هذا الجهاز.',
+      });
+    } finally {
+      setActivatingMyDevice(false);
+    }
+  };
 
   const buildWebPushTargetsForCohort = (
     cohortId: string,
@@ -308,7 +355,7 @@ export function AdminNotificationsTab({
         subs
       );
 
-      await Promise.all(
+      const announcementPromise = Promise.all(
         targetCohorts.map((cId) =>
           saveCohortNotificationMeta({
             cohortId: cId,
@@ -321,24 +368,31 @@ export function AdminNotificationsTab({
         )
       );
 
+      const webPushPromise =
+        webPushTargets.length > 0
+          ? dispatchFreeBroadcast({
+              title: title.trim(),
+              body: body.trim(),
+              url: targetUrl,
+              webPushTargets,
+              onProgress: (progress) => setDispatchProgress({ source: 'manual', progress }),
+            })
+          : Promise.resolve(null);
+
+      const [, pushRes] = await Promise.all([announcementPromise, webPushPromise]);
+
       let webPushSent = 0;
       let webPushFailed = 0;
       const channelErrors: string[] = [];
 
-      if (webPushTargets.length > 0) {
-        const res = await dispatchFreeBroadcast({
-          title: title.trim(),
-          body: body.trim(),
-          url: targetUrl,
-          webPushTargets,
-          onProgress: (progress) => setDispatchProgress({ source: 'manual', progress }),
-        });
-        webPushSent = res.webPushSent;
-        webPushFailed = res.webPushFailed;
-        channelErrors.push(...(res.webPushErrors || []));
+      if (pushRes) {
+        webPushSent = pushRes.webPushSent;
+        webPushFailed = pushRes.webPushFailed;
+        channelErrors.push(...(pushRes.webPushErrors || []));
 
-        if (res.staleDocIds.length > 0) {
-          await disableStalePushSubscriptions(res.staleDocIds);
+        if (pushRes.staleDocIds.length > 0) {
+          await disableStalePushSubscriptions(pushRes.staleDocIds);
+          void refreshChannelData();
         }
       }
 
@@ -380,7 +434,7 @@ export function AdminNotificationsTab({
             مركز إشعارات المنصة والجوال (جرس المنصة + Web Push)
           </p>
           <p className="text-xs text-slate-600 leading-relaxed">
-            تصل جميع الإشعارات تلقائياً إلى <strong>جرس المنصة</strong> لكل الطلبة المسجلين حالياً، بينما تصل تنبيهات <strong>الجوال والشاشة مغلقة (Web Push)</strong> إلى الأجهزة التي ضغط أصحابها على زر «تفعيل الإشعارات». الطلبة الجدد المضافون لاحقاً تصلهم الإشعارات الصادرة بعد تاريخ إضافتهم فقط.
+            تصل جميع الإشعارات تلقائياً إلى <strong>جرس المنصة</strong> لكل الطلبة المسجلين حالياً، وتُرسل تنبيهات <strong>الجوال والشاشة مغلقة (Web Push)</strong> فوراً عند نشر أي محاضرة أو اختبار أو إرسال تنبيه يدوي. الطلبة الجدد المضافون لاحقاً تصلهم الإشعارات الصادرة بعد تاريخ إضافتهم فقط.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs shrink-0 tabular-nums">
@@ -393,6 +447,65 @@ export function AdminNotificationsTab({
           </div>
         </div>
       </div>
+
+      {/* Admin's own device push status & activation card */}
+      {myDeviceStatus && (
+        <div
+          className={`rounded-xl border p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb
+              ? 'bg-[#F4FAF6] border-[#0F5A45]/25'
+              : 'bg-[#FFFDF8] border-[#C89020]/50'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Smartphone
+              className={`w-5 h-5 shrink-0 mt-0.5 ${
+                myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb
+                  ? 'text-[#0F5A45]'
+                  : 'text-[#C89020]'
+              }`}
+            />
+            <div className="space-y-0.5 text-xs">
+              <p className="font-bold text-[#082E23]">
+                حالة هذا الجهاز (المشرف):{' '}
+                {myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb ? (
+                  <span className="text-[#0F5A45]">
+                    مفعّل ومسجّل في قاعدة البيانات
+                    {myDeviceStatus.cohortId
+                      ? ` (${cohorts.find((c) => c.id === myDeviceStatus.cohortId)?.name || myDeviceStatus.cohortId})`
+                      : ''}
+                  </span>
+                ) : (
+                  <span className="text-[#9E6B0D]">غير مسجّل بعد لإشعارات الجوال في قاعدة البيانات</span>
+                )}
+              </p>
+              <p className="text-slate-600 leading-relaxed">
+                {myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb
+                  ? 'سيستقبل هذا الجهاز تنبيهات الجوال الفورية للدفعة المرتبطة به.'
+                  : myDeviceStatus.needsIosInstall
+                  ? 'على الآيفون والآيباد: أضف المنصة أولاً إلى «الشاشة الرئيسية» ثم افتحها من الأيقونة لتفعيل إشعارات الجوال.'
+                  : 'العدّاد يحسب فقط الأجهزة التي أتمّت ربط اشتراك الخلفية (PushManager) بنجاح في قاعدة البيانات. اضغط زر التفعيل هنا لتسجيل جهازك الحالي فوراً.'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={activatingMyDevice || cohorts.length === 0}
+            onClick={() => void handleActivateMyDevice()}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold shrink-0 cursor-pointer bg-[#0F5A45] text-white hover:bg-[#0B4635] disabled:opacity-60"
+          >
+            <Bell className="w-3.5 h-3.5" />
+            <span>
+              {activatingMyDevice
+                ? 'جارٍ التسجيل...'
+                : myDeviceStatus.registeredInDb && myDeviceStatus.enabledInDb
+                ? 'إعادة ربط هذا الجهاز'
+                : 'تفعيل هذا الجهاز الآن'}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Prominent Vercel persistent VAPID keys warning */}
       {serverKeyStatus && !serverKeyStatus.persistent && (

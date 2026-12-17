@@ -395,12 +395,12 @@ function sendWithTimeout(
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error('Push endpoint timed out'));
-    }, 9000);
+    }, 5500);
 
     sendNotification(sub, payloadJson, {
       TTL: 86400,
       urgency: 'high',
-      timeout: 8000,
+      timeout: 5000,
       vapidDetails: {
         subject: vapid.subject,
         publicKey: vapid.publicKey,
@@ -454,7 +454,7 @@ export async function dispatchFreeMultiChannelNotification(
     });
 
     const entries = Array.from(uniqueSubs.values());
-    const results = await runWithConcurrency(entries, 25, async (entry) => {
+    const results = await runWithConcurrency(entries, 50, async (entry) => {
       try {
         await sendWithTimeout(entry.sub, payloadJson, vapid);
         return { ok: true as const, docId: entry.docId };

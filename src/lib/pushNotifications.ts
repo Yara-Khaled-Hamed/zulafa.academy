@@ -5,11 +5,17 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
+import {
+  disableStalePushSubscriptions,
+  listPushSubscriptionsForCohort,
+} from './academyService';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import type { Lecture, Quiz } from '../types/academy';
 
 const DEVICE_ID_STORAGE_KEY = 'zulfi_push_device_id';
 const PUSH_SYNC_TTL_MS = 12 * 60 * 60 * 1000;
 export const EXISTING_STUDENTS_NOTIF_CUTOFF_MS = Date.parse('2026-12-17T07:25:00.000Z');
+const DISPATCHED_REFS_KEY = 'zulfi_admin_dispatched_refs_v1';
 
 export interface PushSupportInfo {
   supported: boolean;
@@ -83,7 +89,7 @@ function getOrCreateDeviceId(): string {
   }
 }
 
-function getSubscriptionDocId(uid: string): string {
+export function getSubscriptionDocId(uid: string): string {
   return `${uid}_${getOrCreateDeviceId()}`.slice(0, 128);
 }
 
@@ -140,24 +146,32 @@ export function getPushSupportInfo(): PushSupportInfo {
 async function getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | undefined> {
   if (!('serviceWorker' in navigator)) return undefined;
   try {
-    const existing = await navigator.serviceWorker.getRegistration('/');
-    if (existing) {
-      if (existing.active) return existing;
-    } else {
-      const swReg = await navigator.serviceWorker
+    let reg = await navigator.serviceWorker.getRegistration('/');
+    if (!reg) {
+      reg = await navigator.serviceWorker
         .register('/sw.js', { scope: '/' })
         .catch(() => undefined);
-      if (!swReg) {
-        await navigator.serviceWorker
-          .register('/push-sw.js', { scope: '/' })
-          .catch(() => undefined);
-      }
     }
+    if (!reg) {
+      reg = await navigator.serviceWorker
+        .register('/push-sw.js', { scope: '/' })
+        .catch(() => undefined);
+    }
+    if (reg?.active) return reg;
+
     const readyPromise = navigator.serviceWorker.ready;
     const timeoutPromise = new Promise<undefined>((resolve) =>
-      window.setTimeout(() => resolve(undefined), 4000)
+      window.setTimeout(() => resolve(undefined), 5500)
     );
-    return await Promise.race([readyPromise, timeoutPromise]);
+    const readyReg = await Promise.race([readyPromise, timeoutPromise]);
+    if (readyReg) return readyReg;
+    if (reg) return reg;
+
+    // Last-resort direct push service worker registration (e.g. dev mode when /sw.js isn't bundled)
+    const fallback = await navigator.serviceWorker
+      .register('/push-sw.js', { scope: '/' })
+      .catch(() => undefined);
+    return fallback;
   } catch {
     return undefined;
   }
@@ -220,14 +234,16 @@ export async function showLocalBrowserNotification(input: {
 
   const targetUrl = input.url || '/#/';
   const tag = input.tag || `zulfi-${Date.now()}`;
+  const iconUrl = new URL('/pwa-192x192.png', window.location.origin).href;
+  const badgeUrl = new URL('/notification-badge.png', window.location.origin).href;
 
   try {
     const swReg = await getActiveServiceWorkerRegistration();
     if (swReg && typeof swReg.showNotification === 'function') {
       await swReg.showNotification(input.title, {
         body: input.body,
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
+        icon: iconUrl,
+        badge: badgeUrl,
         dir: 'rtl',
         lang: 'ar',
         tag,
@@ -242,7 +258,8 @@ export async function showLocalBrowserNotification(input: {
   try {
     const n = new Notification(input.title, {
       body: input.body,
-      icon: '/pwa-192x192.png',
+      icon: iconUrl,
+      badge: badgeUrl,
       dir: 'rtl',
       lang: 'ar',
       tag,
@@ -261,7 +278,7 @@ export async function showLocalBrowserNotification(input: {
 }
 
 export type EnablePushResult =
-  | { status: 'enabled'; backgroundPush: boolean }
+  | { status: 'enabled'; backgroundPush: boolean; errorReason?: string }
   | { status: 'denied' }
   | { status: 'unsupported' }
   | { status: 'needs_ios_install' };
@@ -286,9 +303,12 @@ export async function enableStudentPushNotifications(input: {
 
   let backgroundPushSaved = false;
   let activeVapidPublicKey = '';
+  let errorReason = '';
 
   try {
-    if (info.pushManagerSupported) {
+    if (!info.pushManagerSupported) {
+      errorReason = 'المتصفح الحالي لا يدعم إشعارات الخلفية (PushManager).';
+    } else {
       const [swReg, keyInfo] = await Promise.all([
         getActiveServiceWorkerRegistration(),
         fetchServerVapidPublicKey(),
@@ -298,7 +318,11 @@ export async function enableStudentPushNotifications(input: {
         activeVapidPublicKey = keyInfo.publicKey;
       }
 
-      if (swReg && swReg.pushManager && keyInfo?.publicKey) {
+      if (!keyInfo?.publicKey) {
+        errorReason = 'تعذر جلب مفتاح الإشعارات (VAPID) من الخادم.';
+      } else if (!swReg || !swReg.pushManager) {
+        errorReason = 'خدمة الإشعارات في الخلفية غير جاهزة في هذا المتصفح.';
+      } else {
         const appServerKey = urlBase64ToUint8Array(keyInfo.publicKey);
         let sub = await swReg.pushManager.getSubscription();
 
@@ -312,10 +336,24 @@ export async function enableStudentPushNotifications(input: {
         }
 
         if (!sub) {
-          sub = await swReg.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey: appServerKey,
-          });
+          try {
+            sub = await swReg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: appServerKey,
+            });
+          } catch (subErr) {
+            // Retry once after unsubscribing any stale orphaned subscription
+            const stale = await swReg.pushManager.getSubscription().catch(() => null);
+            if (stale) {
+              await stale.unsubscribe().catch(() => {});
+              sub = await swReg.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: appServerKey,
+              });
+            } else {
+              throw subErr;
+            }
+          }
         }
 
         const subJson = sub.toJSON();
@@ -323,14 +361,18 @@ export async function enableStudentPushNotifications(input: {
         const p256dh = subJson.keys?.p256dh || '';
         const authKey = subJson.keys?.auth || '';
 
-        if (endpoint && p256dh && authKey) {
+        if (!endpoint || !p256dh || !authKey) {
+          errorReason = 'لم يُصدر المتصفح بيانات اشتراك مكتملة للإشعارات.';
+        } else {
           const compactToken = JSON.stringify({
             e: endpoint,
             p: p256dh,
             a: authKey,
           });
 
-          if (compactToken.length >= 20 && compactToken.length <= 512) {
+          if (compactToken.length < 20 || compactToken.length > 512) {
+            errorReason = 'تعذر حفظ اشتراك هذا المتصفح بسبب طول رمز الاشتراك.';
+          } else {
             const subDocId = getSubscriptionDocId(input.uid);
             const subRef = doc(db, 'pushSubscriptions', subDocId);
             const platform = detectPlatform();
@@ -358,36 +400,95 @@ export async function enableStudentPushNotifications(input: {
               }
               backgroundPushSaved = true;
             } catch (err) {
-              handleFirestoreError(err, OperationType.WRITE, `pushSubscriptions/${subDocId}`);
+              try {
+                handleFirestoreError(err, OperationType.WRITE, `pushSubscriptions/${subDocId}`);
+              } catch (wrappedErr) {
+                errorReason =
+                  wrappedErr instanceof Error
+                    ? 'تعذر حفظ اشتراك الجهاز في قاعدة البيانات.'
+                    : 'تعذر حفظ اشتراك الجهاز.';
+              }
             }
           }
         }
       }
     }
-  } catch {
-    // Keep browser notifications enabled even if background PushManager is blocked (e.g. iframe)
+  } catch (err) {
+    if (!errorReason) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('push service')) {
+        errorReason = 'تعذر الاتصال بخدمة إشعارات المتصفح. تأكد من فتح المنصة مباشرة عبر الرابط الرئيسي وليس داخل إطار معزول.';
+      } else {
+        errorReason = msg || 'تعذر تسجيل اشتراك الإشعارات لهذا الجهاز.';
+      }
+    }
   }
 
   writeLocalPushSyncState(input.uid, {
-    enabled: true,
+    enabled: backgroundPushSaved,
     cohortId: input.cohortId,
     syncedAt: Date.now(),
     webPushActive: backgroundPushSaved,
     vapidPublicKey: activeVapidPublicKey,
   });
 
-  if (!input.silentTestNotice) {
+  if (!input.silentTestNotice && backgroundPushSaved) {
     void showLocalBrowserNotification({
       title: 'أكاديمية زلفى للعلم الشرعي',
-      body: backgroundPushSaved
-        ? 'تم تفعيل إشعارات المحاضرات والاختبارات بنجاح لهذا الجهاز.'
-        : 'تم تفعيل تنبيهات المتصفح داخل المنصة بنجاح.',
+      body: 'تم تفعيل إشعارات المحاضرات والاختبارات بنجاح لهذا الجهاز.',
       url: '/#/',
       tag: 'zulfi-activation-ok',
     });
   }
 
-  return { status: 'enabled', backgroundPush: backgroundPushSaved };
+  return {
+    status: 'enabled',
+    backgroundPush: backgroundPushSaved,
+    ...(errorReason ? { errorReason } : {}),
+  };
+}
+
+export async function getMyDevicePushStatus(uid: string): Promise<{
+  supported: boolean;
+  pushManagerSupported: boolean;
+  needsIosInstall: boolean;
+  permission: NotificationPermission | 'unsupported';
+  registeredInDb: boolean;
+  enabledInDb: boolean;
+  cohortId?: string;
+}> {
+  const info = getPushSupportInfo();
+  if (!uid) {
+    return {
+      ...info,
+      registeredInDb: false,
+      enabledInDb: false,
+    };
+  }
+  try {
+    const subDocId = getSubscriptionDocId(uid);
+    const snap = await getDoc(doc(db, 'pushSubscriptions', subDocId));
+    if (!snap.exists()) {
+      return {
+        ...info,
+        registeredInDb: false,
+        enabledInDb: false,
+      };
+    }
+    const data = snap.data() as { enabled?: boolean; cohortId?: string };
+    return {
+      ...info,
+      registeredInDb: true,
+      enabledInDb: data.enabled === true,
+      cohortId: data.cohortId,
+    };
+  } catch {
+    return {
+      ...info,
+      registeredInDb: false,
+      enabledInDb: false,
+    };
+  }
 }
 
 export async function disableStudentPushNotifications(uid: string): Promise<void> {
@@ -437,6 +538,8 @@ export async function syncPushSubscriptionIfGranted(input: {
   if (
     cached &&
     cached.enabled === false &&
+    cached.webPushActive === false &&
+    cached.cohortId &&
     Date.now() - cached.syncedAt < PUSH_SYNC_TTL_MS
   ) {
     return;
@@ -446,7 +549,7 @@ export async function syncPushSubscriptionIfGranted(input: {
     cached &&
     cached.enabled === true &&
     cached.cohortId === input.cohortId &&
-    cached.webPushActive &&
+    cached.webPushActive === true &&
     cached.vapidPublicKey
   ) {
     const serverKey = await fetchServerVapidPublicKey();
@@ -468,8 +571,32 @@ export async function syncPushSubscriptionIfGranted(input: {
 export async function subscribeForegroundPushMessages(
   _onMessageReceived: (payload: ForegroundPushPayload) => void
 ): Promise<() => void> {
-  // Foreground and scheduled release notices are handled directly via App.tsx release watcher + service worker push events
   return () => {};
+}
+
+export function readDispatchedRefs(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(DISPATCHED_REFS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function writeDispatchedRef(key: string): void {
+  try {
+    const map = readDispatchedRefs();
+    map[key] = Date.now();
+    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    for (const [k, ts] of Object.entries(map)) {
+      if (typeof ts !== 'number' || ts < cutoff) {
+        delete map[k];
+      }
+    }
+    localStorage.setItem(DISPATCHED_REFS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export interface FreeBroadcastResponse {
@@ -498,7 +625,8 @@ export interface BroadcastProgress {
   failedSoFar: number;
 }
 
-const WEB_PUSH_BATCH_SIZE = 120;
+const WEB_PUSH_BATCH_SIZE = 250;
+const CONCURRENT_CHUNKS = 2;
 
 async function postBroadcastChunk(bodyPayload: Record<string, unknown>, forceTokenRefresh = false) {
   const currentUser = auth.currentUser;
@@ -573,80 +701,248 @@ export async function dispatchFreeBroadcast(payload: {
   const webPushErrSet = new Set<string>();
   const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
   let processedDevices = 0;
+  let completedChunks = 0;
 
-  for (let idx = 0; idx < chunks.length; idx += 1) {
-    const chunk = chunks[idx];
-    const isFirstChunk = idx === 0;
-    const bodyPayload = {
-      action: 'broadcast',
-      title: payload.title,
-      body: payload.body,
-      url: payload.url || '/#/',
-      appOrigin,
-      tag: payload.tag,
-      webPushTargets: chunk,
-      ntfyTopics: isFirstChunk ? payload.ntfyTopics || [] : [],
-      telegramTargets: isFirstChunk ? payload.telegramTargets || [] : [],
-    };
+  let nextIdx = 0;
+  const workerCount = Math.min(CONCURRENT_CHUNKS, chunks.length);
 
-    let chunkResult: FreeBroadcastResponse | null = null;
-    let lastError: unknown = null;
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const idx = nextIdx++;
+        if (idx >= chunks.length) break;
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        chunkResult = await postBroadcastChunk(bodyPayload, attempt > 0);
-        break;
-      } catch (err) {
-        lastError = err;
-        const status = (err as { status?: number })?.status;
-        if (status === 400 || status === 403) break;
-        await new Promise((r) => setTimeout(r, 400));
-      }
-    }
+        const chunk = chunks[idx];
+        const isFirstChunk = idx === 0;
+        const bodyPayload = {
+          action: 'broadcast',
+          title: payload.title,
+          body: payload.body,
+          url: payload.url || '/#/',
+          appOrigin,
+          tag: payload.tag,
+          webPushTargets: chunk,
+          ntfyTopics: isFirstChunk ? payload.ntfyTopics || [] : [],
+          telegramTargets: isFirstChunk ? payload.telegramTargets || [] : [],
+        };
 
-    if (chunkResult) {
-      aggregated.webPushSent += chunkResult.webPushSent || 0;
-      aggregated.webPushFailed += chunkResult.webPushFailed || 0;
-      if (Array.isArray(chunkResult.staleDocIds)) {
-        aggregated.staleDocIds.push(...chunkResult.staleDocIds);
-      }
-      if (Array.isArray(chunkResult.webPushErrors)) {
-        for (const msg of chunkResult.webPushErrors) {
-          if (webPushErrSet.size < 5) webPushErrSet.add(msg);
+        let chunkResult: FreeBroadcastResponse | null = null;
+        let lastError: unknown = null;
+
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            chunkResult = await postBroadcastChunk(bodyPayload, attempt > 0);
+            break;
+          } catch (err) {
+            lastError = err;
+            const status = (err as { status?: number })?.status;
+            if (status === 400 || status === 403) break;
+            await new Promise((r) => setTimeout(r, 300));
+          }
         }
-      }
-      if (isFirstChunk) {
-        aggregated.ntfySent += chunkResult.ntfySent || 0;
-        aggregated.ntfyFailed += chunkResult.ntfyFailed || 0;
-        aggregated.ntfyErrors.push(...(chunkResult.ntfyErrors || []));
-        aggregated.telegramSent += chunkResult.telegramSent || 0;
-        aggregated.telegramFailed += chunkResult.telegramFailed || 0;
-        aggregated.telegramErrors.push(...(chunkResult.telegramErrors || []));
-      }
-    } else {
-      if (chunks.length === 1 && lastError instanceof Error) {
-        throw lastError;
-      }
-      aggregated.failedBatches = (aggregated.failedBatches || 0) + 1;
-      aggregated.webPushFailed += chunk.length;
-      if (lastError instanceof Error && webPushErrSet.size < 5) {
-        webPushErrSet.add(lastError.message);
-      }
-    }
 
-    processedDevices += chunk.length;
-    payload.onProgress?.({
-      batchIndex: idx + 1,
-      totalBatches: chunks.length,
-      processedDevices,
-      totalDevices: allTargets.length,
-      sentSoFar: aggregated.webPushSent,
-      failedSoFar: aggregated.webPushFailed,
-    });
-  }
+        if (chunkResult) {
+          aggregated.webPushSent += chunkResult.webPushSent || 0;
+          aggregated.webPushFailed += chunkResult.webPushFailed || 0;
+          if (Array.isArray(chunkResult.staleDocIds)) {
+            aggregated.staleDocIds.push(...chunkResult.staleDocIds);
+          }
+          if (Array.isArray(chunkResult.webPushErrors)) {
+            for (const msg of chunkResult.webPushErrors) {
+              if (webPushErrSet.size < 5) webPushErrSet.add(msg);
+            }
+          }
+        } else {
+          if (chunks.length === 1 && lastError instanceof Error) {
+            throw lastError;
+          }
+          aggregated.failedBatches = (aggregated.failedBatches || 0) + 1;
+          aggregated.webPushFailed += chunk.length;
+          if (lastError instanceof Error && webPushErrSet.size < 5) {
+            webPushErrSet.add(lastError.message);
+          }
+        }
+
+        processedDevices += chunk.length;
+        completedChunks += 1;
+        payload.onProgress?.({
+          batchIndex: completedChunks,
+          totalBatches: chunks.length,
+          processedDevices,
+          totalDevices: allTargets.length,
+          sentSoFar: aggregated.webPushSent,
+          failedSoFar: aggregated.webPushFailed,
+        });
+      }
+    })
+  );
 
   aggregated.webPushErrors = Array.from(webPushErrSet);
   return aggregated;
+}
+
+export async function dispatchLectureNotificationIfDue(
+  lec: Lecture
+): Promise<{ dispatched: boolean; sentCount: number }> {
+  if (!lec.isPublished) return { dispatched: false, sentCount: 0 };
+  const relMs = Date.parse(lec.releaseAt);
+  if (!Number.isFinite(relMs) || relMs > Date.now()) {
+    return { dispatched: false, sentCount: 0 };
+  }
+
+  const refKey = `lecture_${lec.id}`;
+  const dispatchedMap = readDispatchedRefs();
+  if (dispatchedMap[refKey]) {
+    return { dispatched: false, sentCount: 0 };
+  }
+
+  const subs = await listPushSubscriptionsForCohort(lec.cohortId);
+  const webPushTargets = subs.map((s) => ({ docId: s.id, token: s.token }));
+  let sentCount = 0;
+
+  if (webPushTargets.length > 0) {
+    const res = await dispatchFreeBroadcast({
+      title: `محاضرة جديدة في ${lec.subject}`,
+      body: `${lec.title} — أصبحت متاحة الآن للاستماع والمشاهدة.`,
+      url: `/#/lecture/${encodeURIComponent(lec.id)}`,
+      tag: refKey,
+      webPushTargets,
+    });
+    sentCount = res.webPushSent;
+    if (res.staleDocIds.length > 0) {
+      await disableStalePushSubscriptions(res.staleDocIds);
+    }
+  }
+
+  writeDispatchedRef(refKey);
+  return { dispatched: true, sentCount };
+}
+
+export async function dispatchQuizNotificationIfDue(
+  qz: Quiz
+): Promise<{ dispatched: boolean; sentCount: number }> {
+  if (!qz.isPublished) return { dispatched: false, sentCount: 0 };
+  const nowMs = Date.now();
+  const openMs = Date.parse(qz.openAt);
+  const closeMs = Date.parse(qz.closeAt);
+  if (!Number.isFinite(openMs) || openMs > nowMs) {
+    return { dispatched: false, sentCount: 0 };
+  }
+  if (Number.isFinite(closeMs) && closeMs <= nowMs) {
+    return { dispatched: false, sentCount: 0 };
+  }
+
+  const refKey = `quiz_${qz.id}`;
+  const dispatchedMap = readDispatchedRefs();
+  if (dispatchedMap[refKey]) {
+    return { dispatched: false, sentCount: 0 };
+  }
+
+  const subs = await listPushSubscriptionsForCohort(qz.cohortId);
+  const webPushTargets = subs.map((s) => ({ docId: s.id, token: s.token }));
+  let sentCount = 0;
+
+  if (webPushTargets.length > 0) {
+    const res = await dispatchFreeBroadcast({
+      title: 'اختبار متاح الآن في أكاديمية زلفى',
+      body: `${qz.title} — يُرجى الدخول وحل الاختبار قبل إغلاقه.`,
+      url: `/#/quiz/${encodeURIComponent(qz.id)}`,
+      tag: refKey,
+      webPushTargets,
+    });
+    sentCount = res.webPushSent;
+    if (res.staleDocIds.length > 0) {
+      await disableStalePushSubscriptions(res.staleDocIds);
+    }
+  }
+
+  writeDispatchedRef(refKey);
+  return { dispatched: true, sentCount };
+}
+
+export async function dispatchDueBatchInBackground(
+  lectures: Lecture[],
+  quizzes: Quiz[],
+  lectureLookbackMs = 12 * 60 * 60 * 1000
+): Promise<number> {
+  const nowMs = Date.now();
+  const dispatchedMap = readDispatchedRefs();
+
+  const dueLectures = lectures.filter((lec) => {
+    if (!lec.isPublished) return false;
+    if (dispatchedMap[`lecture_${lec.id}`]) return false;
+    const relMs = Date.parse(lec.releaseAt);
+    return Number.isFinite(relMs) && relMs <= nowMs && relMs >= nowMs - lectureLookbackMs;
+  });
+
+  const dueQuizzes = quizzes.filter((qz) => {
+    if (!qz.isPublished) return false;
+    if (dispatchedMap[`quiz_${qz.id}`]) return false;
+    const openMs = Date.parse(qz.openAt);
+    const closeMs = Date.parse(qz.closeAt);
+    return (
+      Number.isFinite(openMs) &&
+      openMs <= nowMs &&
+      (!Number.isFinite(closeMs) || closeMs > nowMs)
+    );
+  });
+
+  if (dueLectures.length === 0 && dueQuizzes.length === 0) return 0;
+
+  const allSubs = await listPushSubscriptionsForCohort('all').catch(() => []);
+  const subsByCohort = new Map<string, Array<{ docId: string; token: string }>>();
+  for (const s of allSubs) {
+    const arr = subsByCohort.get(s.cohortId) || [];
+    arr.push({ docId: s.id, token: s.token });
+    subsByCohort.set(s.cohortId, arr);
+  }
+
+  let sentItems = 0;
+  const staleAll: string[] = [];
+
+  for (const lec of dueLectures) {
+    const refKey = `lecture_${lec.id}`;
+    const targets = subsByCohort.get(lec.cohortId) || [];
+    if (targets.length > 0) {
+      const res = await dispatchFreeBroadcast({
+        title: `محاضرة جديدة في ${lec.subject}`,
+        body: `${lec.title} — أصبحت متاحة الآن للاستماع والمشاهدة.`,
+        url: `/#/lecture/${encodeURIComponent(lec.id)}`,
+        tag: refKey,
+        webPushTargets: targets,
+      }).catch(() => null);
+      if (res) {
+        staleAll.push(...res.staleDocIds);
+      }
+    }
+    writeDispatchedRef(refKey);
+    sentItems += 1;
+  }
+
+  for (const qz of dueQuizzes) {
+    const refKey = `quiz_${qz.id}`;
+    const targets = subsByCohort.get(qz.cohortId) || [];
+    if (targets.length > 0) {
+      const res = await dispatchFreeBroadcast({
+        title: 'اختبار متاح الآن في أكاديمية زلفى',
+        body: `${qz.title} — يُرجى الدخول وحل الاختبار قبل إغلاقه.`,
+        url: `/#/quiz/${encodeURIComponent(qz.id)}`,
+        tag: refKey,
+        webPushTargets: targets,
+      }).catch(() => null);
+      if (res) {
+        staleAll.push(...res.staleDocIds);
+      }
+    }
+    writeDispatchedRef(refKey);
+    sentItems += 1;
+  }
+
+  if (staleAll.length > 0) {
+    await disableStalePushSubscriptions(staleAll);
+  }
+
+  return sentItems;
 }
 
 export async function fetchAdminVapidKeyPair(): Promise<{

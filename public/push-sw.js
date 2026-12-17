@@ -1,3 +1,15 @@
+self.addEventListener('install', () => {
+  if (typeof self.skipWaiting === 'function') {
+    self.skipWaiting();
+  }
+});
+
+self.addEventListener('activate', (event) => {
+  if (self.clients && typeof self.clients.claim === 'function') {
+    event.waitUntil(self.clients.claim());
+  }
+});
+
 self.addEventListener('push', (event) => {
   if (!event.data) return;
 
@@ -23,11 +35,14 @@ self.addEventListener('push', (event) => {
   const targetUrl = payload.url || data.url || notif.click_action || '/#/';
   const tag = payload.tag || data.tag || notif.tag || `zulfi-alert-${Date.now()}`;
 
+  const iconUrl = new URL('/pwa-192x192.png', self.location.origin).href;
+  const badgeUrl = new URL('/notification-badge.png', self.location.origin).href;
+
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
-      icon: '/pwa-192x192.png',
-      badge: '/pwa-192x192.png',
+      icon: iconUrl,
+      badge: badgeUrl,
       dir: 'rtl',
       lang: 'ar',
       tag,

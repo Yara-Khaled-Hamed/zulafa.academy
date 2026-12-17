@@ -149,12 +149,14 @@ export function StudentDashboard({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [offlineTick, setOfflineTick] = useState(0);
   const [pushSupport, setPushSupport] = useState(() => getPushSupportInfo());
-  const [pushEnabledLocally, setPushEnabledLocally] = useState(() =>
-    Boolean(
-      readLocalPushSyncState(student.uid)?.enabled &&
+  const [pushEnabledLocally, setPushEnabledLocally] = useState(() => {
+    const localSync = readLocalPushSyncState(student.uid);
+    return Boolean(
+      localSync?.enabled &&
+        localSync?.webPushActive &&
         getPushSupportInfo().permission === 'granted'
-    )
-  );
+    );
+  });
   const [pushDismissed, setPushDismissed] = useState(() => {
     try {
       const raw = localStorage.getItem(`zulfi_push_prompt_dismissed_${student.uid}`);
@@ -1063,12 +1065,16 @@ export function StudentDashboard({
                           });
                           setPushSupport(getPushSupportInfo());
                           if (res.status === 'enabled') {
-                            setPushEnabledLocally(true);
-                            setPushNoticeMsg(
-                              res.backgroundPush
-                                ? 'تم تفعيل إشعارات الخلفية والمتصفح لهذا الجهاز بنجاح.'
-                                : 'تم تفعيل تنبيهات المتصفح داخل المنصة بنجاح.'
-                            );
+                            if (res.backgroundPush) {
+                              setPushEnabledLocally(true);
+                              setPushNoticeMsg('تم تفعيل إشعارات الجوال والمتصفح لهذا الجهاز بنجاح.');
+                            } else {
+                              setPushEnabledLocally(false);
+                              setPushNoticeMsg(
+                                res.errorReason ||
+                                  'تم السماح بالإشعارات داخل المتصفح فقط، لكن تعذر تسجيل هذا الجهاز لاستقبال إشعارات الخلفية.'
+                              );
+                            }
                           } else if (res.status === 'denied') {
                             setPushNoticeMsg('تم رفض إذن الإشعارات من المتصفح.');
                           } else if (res.status === 'needs_ios_install') {

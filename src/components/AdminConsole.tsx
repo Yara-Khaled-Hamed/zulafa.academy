@@ -71,6 +71,11 @@ import {
   updateStudentProfileAdmin,
   updateStudentStatus,
 } from '../lib/academyService';
+import {
+  dispatchDueBatchInBackground,
+  dispatchLectureNotificationIfDue,
+  dispatchQuizNotificationIfDue,
+} from '../lib/pushNotifications';
 import { parseQuizFromWordFile } from '../lib/wordQuizParser';
 import {
   ARABIC_WEEKDAYS,
@@ -352,6 +357,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       setQuizzes(qList);
       setAdminEmails(adminList);
       setAdminRecords(adminRecs);
+      void dispatchDueBatchInBackground(lList, qList, 12 * 60 * 60 * 1000).catch(() => {});
       const preferredCohort = cList.find((c) => c.isActive) || cList[0];
       if (!lecCohortId && cList[0]) {
         setLecCohortId(cList[0].id);
@@ -413,6 +419,16 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     void loadAllAdminData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (loading || (lectures.length === 0 && quizzes.length === 0)) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void dispatchDueBatchInBackground(lectures, quizzes, 12 * 60 * 60 * 1000).catch(() => {});
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [loading, lectures, quizzes]);
 
   useEffect(() => {
     if (tab === 'students' && cohorts.length > 0) {
@@ -807,6 +823,16 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       setLectures(nextLectures);
       resetLectureForm(nextLectures, targetCohortId, lecSubject, resolvedLevel);
       onDataChanged('lectures');
+      void dispatchLectureNotificationIfDue(savedLecture)
+        .then((pushRes) => {
+          if (pushRes.dispatched && pushRes.sentCount > 0) {
+            setFeedback({
+              type: 'ok',
+              text: `${editingLectureId ? 'تم تحديث المحاضرة' : 'تمت إضافة المحاضرة والمرفقات العلمية'}، وتم إرسال إشعارها فوراً إلى ${pushRes.sentCount} جهاز مفعّل.`,
+            });
+          }
+        })
+        .catch(() => {});
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -1196,6 +1222,16 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       setQuizzes((prev) => [...prev.filter((q) => q.id !== savedQuiz.id), savedQuiz]);
       resetQuizForm();
       onDataChanged('quizzes');
+      void dispatchQuizNotificationIfDue(savedQuiz)
+        .then((pushRes) => {
+          if (pushRes.dispatched && pushRes.sentCount > 0) {
+            setFeedback({
+              type: 'ok',
+              text: `${editingQuizId ? 'تم تحديث الاختبار' : 'تم إنشاء الاختبار المجدول'}، وتم إرسال إشعاره فوراً إلى ${pushRes.sentCount} جهاز مفعّل.`,
+            });
+          }
+        })
+        .catch(() => {});
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : '';
       if (raw.includes('موعد إغلاق الاختبار')) {
@@ -1982,6 +2018,16 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     );
                   }
                   onDataChanged('lectures');
+                  void dispatchDueBatchInBackground(importedLectures, [], 48 * 60 * 60 * 1000)
+                    .then((sentItems) => {
+                      if (sentItems > 0) {
+                        setFeedback({
+                          type: 'ok',
+                          text: `${msg} (تم إرسال إشعار الجوال للمحاضرات المتاحة فوراً).`,
+                        });
+                      }
+                    })
+                    .catch(() => {});
                 }}
                 onError={(msg) => setFeedback({ type: 'err', text: msg })}
               />

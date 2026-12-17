@@ -1078,6 +1078,8 @@ function ZulfiAcademyApp() {
   useEffect(() => {
     if (!canViewPortal) return;
     setNotifNowMs(Date.now());
+    let lastWakeSyncMs = 0;
+
     const syncNotifMeta = (force = false) => {
       if (!activePushCohortId || !navigator.onLine) return;
       void fetchCohortNotificationMeta(activePushCohortId, force)
@@ -1101,15 +1103,24 @@ function ZulfiAcademyApp() {
     const interval = window.setInterval(() => {
       setNotifNowMs(Date.now());
       syncNotifMeta(false);
-    }, 60_000);
-    const onFocus = () => {
-      setNotifNowMs(Date.now());
-      syncNotifMeta(false);
+    }, 30_000);
+
+    const onWake = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      setNotifNowMs(now);
+      if (now - lastWakeSyncMs >= 10_000) {
+        lastWakeSyncMs = now;
+        syncNotifMeta(true);
+      }
     };
-    window.addEventListener('focus', onFocus);
+
+    window.addEventListener('focus', onWake);
+    document.addEventListener('visibilitychange', onWake);
     return () => {
       window.clearInterval(interval);
-      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focus', onWake);
+      document.removeEventListener('visibilitychange', onWake);
     };
   }, [activePushCohortId, canViewPortal]);
 
