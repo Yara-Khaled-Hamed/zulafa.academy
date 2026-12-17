@@ -493,6 +493,31 @@ export function formatTwoPartName(fullName: string): string {
   return parts.join(' ');
 }
 
+const ARABIC_ALPHA_COLLATOR = new Intl.Collator('ar', {
+  sensitivity: 'base',
+  numeric: true,
+});
+
+export function normalizeArabicNameForSort(value: string): string {
+  return (value || '')
+    .replace(/[\u064B-\u065F\u0670\u0640\u061C\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function compareArabicNames(a: string, b: string): number {
+  const normA = normalizeArabicNameForSort(a);
+  const normB = normalizeArabicNameForSort(b);
+  const primary = ARABIC_ALPHA_COLLATOR.compare(normA, normB);
+  if (primary !== 0) return primary;
+  const secondary = ARABIC_ALPHA_COLLATOR.compare((a || '').trim(), (b || '').trim());
+  if (secondary !== 0) return secondary;
+  return (a || '').localeCompare(b || '');
+}
+
 export function getTelegramStreamProxyUrl(cdnUrl: string): string {
   return `/api/telegram/stream?url=${encodeURIComponent(cdnUrl)}`;
 }

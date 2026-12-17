@@ -226,6 +226,50 @@
         "sentAt": { "type": "string", "format": "date-time" }
       },
       "required": ["kind", "targetId", "cohortId", "sentCount", "sentAt"]
+    },
+    "UserSyncState": {
+      "title": "UserSyncState",
+      "description": "Per-user cross-device navigation, playback progress, completed lectures, seen notifications, and quiz draft state",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastSection": { "type": "string", "enum": ["lectures", "quizzes", "grades", "admin"] },
+        "lastSubject": { "type": "string", "maxLength": 120 },
+        "lastLectureId": { "type": "string", "maxLength": 128 },
+        "lastQuizId": { "type": "string", "maxLength": 128 },
+        "lastCohortId": { "type": "string", "maxLength": 128 },
+        "lastCourseLectureId": { "type": "string", "maxLength": 128 },
+        "supervisorCohortId": { "type": "string", "maxLength": 128 },
+        "navUpdatedAt": { "type": "integer" },
+        "completedLectures": { "type": "object" },
+        "mediaPositions": { "type": "object" },
+        "mediaUpdatedAt": { "type": "object" },
+        "seenNotificationIds": { "type": "array" },
+        "activeQuizId": { "type": "string", "maxLength": 128 },
+        "activeQuizAnswers": { "type": "array" },
+        "activeQuizStartedAtMs": { "type": "integer" },
+        "lastDeviceId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "lastSection",
+        "lastSubject",
+        "lastLectureId",
+        "lastQuizId",
+        "lastCohortId",
+        "lastCourseLectureId",
+        "supervisorCohortId",
+        "navUpdatedAt",
+        "completedLectures",
+        "mediaPositions",
+        "mediaUpdatedAt",
+        "seenNotificationIds",
+        "lastDeviceId",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -268,6 +312,10 @@
     "/notificationLogs/{logId}": {
       "schema": { "$ref": "#/entities/NotificationLog" },
       "description": "Server-only notification dispatch deduplication logs"
+    },
+    "/userStates/{userId}": {
+      "schema": { "$ref": "#/entities/UserSyncState" },
+      "description": "Owner-only cross-device sync document storing study progress, playback positions, seen alerts, and current route"
     }
   }
 }

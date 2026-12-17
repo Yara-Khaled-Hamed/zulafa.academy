@@ -80,8 +80,10 @@ import { parseQuizFromWordFile } from '../lib/wordQuizParser';
 import {
   ARABIC_WEEKDAYS,
   buildCohortWeeklySchedule,
+  compareArabicNames,
   formatArabicDateShort,
   fromLocalDateTimeInput,
+  normalizeArabicNameForSort,
   normalizeExternalUrl,
   sanitizeEmailInput,
   toLocalDateTimeInput,
@@ -117,8 +119,6 @@ type AdminTab =
   | 'results'
   | 'notifications'
   | 'admins';
-
-const AR_COLLATOR = new Intl.Collator('ar');
 
 export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const isPrimaryAdmin =
@@ -159,6 +159,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [primaryAdminNameInput, setPrimaryAdminNameInput] = useState('');
 
   // Excel & Single Student Registration State
+  const [showSingleStudentForm, setShowSingleStudentForm] = useState(false);
+  const [showExcelImportForm, setShowExcelImportForm] = useState(false);
   const [importCohortId, setImportCohortId] = useState('');
   const [singleStudentName, setSingleStudentName] = useState('');
   const [singleStudentEmail, setSingleStudentEmail] = useState('');
@@ -1532,22 +1534,23 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     }
 
     return Array.from(byEmail.values()).sort((a, b) =>
-      AR_COLLATOR.compare(a.fullName, b.fullName)
+      compareArabicNames(a.fullName, b.fullName)
     );
   }, [students, preEnrolledList, cohorts]);
 
   const filteredUnifiedStudents = useMemo(() => {
     const q = studentRosterSearch.trim().toLowerCase();
+    const normalizedQuery = normalizeArabicNameForSort(studentRosterSearch);
     return unifiedStudents.filter((row) => {
       if (studentRosterCohortFilter !== 'all' && row.cohortId !== studentRosterCohortFilter) {
         return false;
       }
       if (!q) return true;
       return (
-        row.fullName.toLowerCase().includes(q) ||
+        normalizeArabicNameForSort(row.fullName).includes(normalizedQuery) ||
         row.email.toLowerCase().includes(q) ||
         (row.phone || '').toLowerCase().includes(q) ||
-        row.cohortName.toLowerCase().includes(q)
+        normalizeArabicNameForSort(row.cohortName).includes(normalizedQuery)
       );
     });
   }, [unifiedStudents, studentRosterCohortFilter, studentRosterSearch]);
@@ -3303,23 +3306,40 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
           {/* TAB 4: STUDENTS & SUBMISSIONS */}
           {tab === 'students' && (
             <div className="space-y-8">
-              {/* Single Student Quick Registration + Bulk Excel Import */}
+              {/* Single Student Quick Registration + Bulk Excel Import (Collapsible) */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                <form
-                  onSubmit={handleAddSingleStudent}
-                  className="lg:col-span-5 bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4"
-                >
-                  <div className="flex items-start gap-2.5 border-b border-[#EFE8D5] pb-3.5">
-                    <UserPlus className="w-5 h-5 text-[#0F5A45] shrink-0 mt-0.5" />
-                    <div>
-                      <h2 className="text-base font-bold text-[#082E23]">
-                        تسجيل طالب فردي بالاسم والبريد
-                      </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        يُسجَّل البريد بكلمة المرور الخاصة به في قاعدة البيانات للدخول المباشر.
-                      </p>
+                <div className="lg:col-span-5 bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
+                  <button
+                    type="button"
+                    aria-expanded={showSingleStudentForm}
+                    onClick={() => setShowSingleStudentForm((prev) => !prev)}
+                    className="w-full p-5 sm:p-6 flex items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <UserPlus className="w-5 h-5 text-[#0F5A45] shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <h2 className="text-base font-bold text-[#082E23]">
+                          تسجيل طالب فردي بالاسم والبريد
+                        </h2>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {showSingleStudentForm
+                            ? 'اضغط لإغلاق نموذج التسجيل الفردي'
+                            : 'اضغط لفتح نموذج إضافة طالب فردي بالاسم والبريد'}
+                        </p>
+                      </div>
                     </div>
-                  </div>
+                    <ChevronDown
+                      className={`w-5 h-5 text-[#0F5A45] shrink-0 transition-transform ${
+                        showSingleStudentForm ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {showSingleStudentForm && (
+                    <form
+                      onSubmit={handleAddSingleStudent}
+                      className="px-6 pb-6 pt-4 border-t border-[#EFE8D5] space-y-4"
+                    >
 
                   <div className="space-y-1">
                     <label className="block text-xs font-medium text-slate-700">الدفعة</label>
@@ -3415,28 +3435,48 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   >
                     {busy ? 'جارٍ التسجيل...' : 'إدراج الطالب في الدفعة'}
                   </button>
-                </form>
+                    </form>
+                  )}
+                </div>
 
                 {/* Bulk Excel Import Card */}
-                <div className="lg:col-span-7 bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-5">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#EFE8D5] pb-4">
-                    <div className="flex items-start gap-3">
+                <div className="lg:col-span-7 bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
+                  <button
+                    type="button"
+                    aria-expanded={showExcelImportForm}
+                    onClick={() => setShowExcelImportForm((prev) => !prev)}
+                    className="w-full p-5 sm:p-6 flex items-center justify-between gap-3 text-right hover:bg-[#FBF9F4] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
                       <FileSpreadsheet className="w-5 h-5 text-[#C89020] shrink-0 mt-0.5" />
-                      <div className="space-y-1">
+                      <div className="min-w-0 space-y-1">
                         <h2 className="text-base font-bold text-[#082E23]">
                           استيراد جماعي من شيت إكسل (Excel / CSV)
                         </h2>
-                        <p className="text-xs text-slate-600 leading-relaxed">
-                          ارفع ملفاً يحتوي على عمود <span className="font-semibold text-slate-800">الاسم</span> وعمود{' '}
-                          <span className="font-semibold text-slate-800">البريد الإلكتروني</span> وأعمدة اختيارية لـ{' '}
-                          <span className="font-semibold text-slate-800">رقم الهاتف</span> و{' '}
-                          <span className="font-semibold text-slate-800">كلمة المرور</span> (وإلا تُعيَّن{' '}
-                          <span className="font-mono font-semibold text-slate-900" dir="ltr">123456</span>{' '}
-                          مع طلب تغييرها في أول دخول فقط).
+                        <p className="text-xs text-slate-500">
+                          {showExcelImportForm
+                            ? 'اضغط لإغلاق نافذة استيراد ملف الإكسل'
+                            : 'اضغط لفتح أداة استيراد الطلبة من شيت إكسل أو CSV'}
                         </p>
                       </div>
                     </div>
-                  </div>
+                    <ChevronDown
+                      className={`w-5 h-5 text-[#0F5A45] shrink-0 transition-transform ${
+                        showExcelImportForm ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {showExcelImportForm && (
+                    <div className="px-6 pb-6 pt-4 border-t border-[#EFE8D5] space-y-5">
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        ارفع ملفاً يحتوي على عمود <span className="font-semibold text-slate-800">الاسم</span> وعمود{' '}
+                        <span className="font-semibold text-slate-800">البريد الإلكتروني</span> وأعمدة اختيارية لـ{' '}
+                        <span className="font-semibold text-slate-800">رقم الهاتف</span> و{' '}
+                        <span className="font-semibold text-slate-800">كلمة المرور</span> (وإلا تُعيَّن{' '}
+                        <span className="font-mono font-semibold text-slate-900" dir="ltr">123456</span>{' '}
+                        مع طلب تغييرها في أول دخول فقط).
+                      </p>
 
                   <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
                     <div className="md:col-span-5 space-y-1">
@@ -3536,6 +3576,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                           </p>
                         )}
                       </div>
+                    </div>
+                  )}
                     </div>
                   )}
                 </div>

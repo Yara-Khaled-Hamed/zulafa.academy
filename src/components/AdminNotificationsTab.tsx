@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
-  KeyRound,
   RefreshCw,
   Search,
   Send,
@@ -1020,68 +1019,6 @@ export function AdminNotificationsTab({
                 <p className="text-slate-600">
                   تنبيهات الجوال المرسلة (Web Push): {autoResult.webPushSent} جهاز
                 </p>
-              </div>
-            )}
-          </div>
-
-          {/* Optional persistent VAPID keys helper for Vercel/Prod */}
-          <div className="bg-[#FFFDF8] border border-[#E8DFC8] rounded-xl p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#082E23]">
-                <KeyRound className="w-4 h-4 text-[#C89020]" />
-                <span>مفاتيح Web Push (VAPID)</span>
-              </div>
-              <span
-                className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${
-                  serverKeyStatus?.persistent
-                    ? 'bg-[#E9F4EF] text-[#0F5A45]'
-                    : 'bg-[#F5EFE0] text-[#9E6B0D]'
-                }`}
-              >
-                {serverKeyStatus?.persistent ? 'مثبّتة في البيئة' : 'تلقائية للجلسة'}
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-600 leading-relaxed">
-              تعمل إشعارات Web Push مجاناً الآن بدون أي إعداد إضافي. وعند النشر الدائم على Vercel يُنصح بنسخ المفتاحين وإضافتهما كمتغيرات بيئة (<code dir="ltr" className="font-mono">VAPID_PUBLIC_KEY</code> و<code dir="ltr" className="font-mono">VAPID_PRIVATE_KEY</code>) حتى لا تتغير عند إعادة التشغيل.
-            </p>
-            <button
-              type="button"
-              disabled={vapidLoading}
-              onClick={async () => {
-                setVapidLoading(true);
-                try {
-                  const pair = await fetchAdminVapidKeyPair();
-                  setVapidPair(pair);
-                } catch (err) {
-                  onFeedback({
-                    type: 'err',
-                    text: err instanceof Error ? err.message : 'تعذر عرض مفاتيح VAPID.',
-                  });
-                } finally {
-                  setVapidLoading(false);
-                }
-              }}
-              className="text-xs font-semibold text-[#0F5A45] hover:underline cursor-pointer"
-            >
-              {vapidLoading ? 'جارٍ التحميل...' : 'عرض ونسخ مفاتيح VAPID الحالية'}
-            </button>
-            {vapidPair && (
-              <div className="bg-white border border-[#E8DFC8] rounded-lg p-3 space-y-2 text-[11px] font-mono" dir="ltr">
-                <div className="truncate">VAPID_PUBLIC_KEY={vapidPair.publicKey}</div>
-                <div className="truncate">VAPID_PRIVATE_KEY={vapidPair.privateKey}</div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(
-                      `VAPID_PUBLIC_KEY=${vapidPair.publicKey}\nVAPID_PRIVATE_KEY=${vapidPair.privateKey}`
-                    );
-                    onFeedback({ type: 'ok', text: 'تم نسخ متغيرات VAPID بنجاح.' });
-                  }}
-                  className="inline-flex items-center gap-1 text-[#0F5A45] font-sans font-semibold cursor-pointer"
-                >
-                  <Copy className="w-3 h-3" />
-                  <span>نسخ المتغيرين</span>
-                </button>
               </div>
             )}
           </div>

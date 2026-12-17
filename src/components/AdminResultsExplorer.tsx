@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { getCohortLevels, resolveLectureLevel } from '../lib/academyService';
-import { formatArabicDateShort } from '../lib/scheduleUtils';
+import { compareArabicNames, formatArabicDateShort } from '../lib/scheduleUtils';
 import {
   SUBJECT_OPTIONS,
   type Cohort,
@@ -58,8 +58,6 @@ type QuizGradeSort = 'score_desc' | 'score_asc' | 'name_asc';
 type ResultsViewMode = 'subjects' | 'leaderboard';
 type LeaderboardFilter = 'all' | 'top_10' | 'avg_90' | 'avg_85' | 'completed_all';
 type LeaderboardSort = 'total_desc' | 'avg_desc' | 'score_asc';
-
-const AR_COLLATOR = new Intl.Collator('ar');
 
 function sanitizeFilePart(value: string): string {
   return value.replace(/[\\/:*?"<>|]/g, '_').trim() || 'export';
@@ -168,7 +166,7 @@ export function AdminResultsExplorer({
     () =>
       unifiedStudents
         .filter((s) => s.cohortId === selectedCohortId)
-        .sort((a, b) => AR_COLLATOR.compare(a.fullName, b.fullName)),
+        .sort((a, b) => compareArabicNames(a.fullName, b.fullName)),
     [unifiedStudents, selectedCohortId]
   );
 
@@ -379,13 +377,13 @@ export function AdminResultsExplorer({
     } else {
       filtered = [...filtered].sort((a, b) => {
         if (gradeSort === 'name_asc') {
-          return AR_COLLATOR.compare(a.fullName, b.fullName);
+          return compareArabicNames(a.fullName, b.fullName);
         }
         if (gradeSort === 'score_asc') {
           const sa = a.submission ? a.submission.score : 999;
           const sb = b.submission ? b.submission.score : 999;
           if (sa !== sb) return sa - sb;
-          return AR_COLLATOR.compare(a.fullName, b.fullName);
+          return compareArabicNames(a.fullName, b.fullName);
         }
         const sa = a.submission ? a.submission.score : -1;
         const sb = b.submission ? b.submission.score : -1;
@@ -393,7 +391,7 @@ export function AdminResultsExplorer({
         const ca = a.submission ? a.submission.correctCount : -1;
         const cb = b.submission ? b.submission.correctCount : -1;
         if (cb !== ca) return cb - ca;
-        return AR_COLLATOR.compare(a.fullName, b.fullName);
+        return compareArabicNames(a.fullName, b.fullName);
       });
     }
 
@@ -593,19 +591,19 @@ export function AdminResultsExplorer({
         if (b.overallAvg !== a.overallAvg) return b.overallAvg - a.overallAvg;
         if (b.submittedCount !== a.submittedCount) return b.submittedCount - a.submittedCount;
         if (b.totalScorePoints !== a.totalScorePoints) return b.totalScorePoints - a.totalScorePoints;
-        return AR_COLLATOR.compare(a.fullName, b.fullName);
+        return compareArabicNames(a.fullName, b.fullName);
       }
       if (mode === 'score_asc') {
         if (a.submittedCount === 0 && b.submittedCount > 0) return 1;
         if (b.submittedCount === 0 && a.submittedCount > 0) return -1;
         if (a.totalScorePoints !== b.totalScorePoints) return a.totalScorePoints - b.totalScorePoints;
         if (a.overallAvg !== b.overallAvg) return a.overallAvg - b.overallAvg;
-        return AR_COLLATOR.compare(a.fullName, b.fullName);
+        return compareArabicNames(a.fullName, b.fullName);
       }
       if (b.totalScorePoints !== a.totalScorePoints) return b.totalScorePoints - a.totalScorePoints;
       if (b.overallAvg !== a.overallAvg) return b.overallAvg - a.overallAvg;
       if (b.submittedCount !== a.submittedCount) return b.submittedCount - a.submittedCount;
-      return AR_COLLATOR.compare(a.fullName, b.fullName);
+      return compareArabicNames(a.fullName, b.fullName);
     };
 
     return [...leaderboardBase.allRanked].sort((a, b) => compareRows(a, b, leaderboardSort));
@@ -696,7 +694,7 @@ export function AdminResultsExplorer({
       });
 
       const allParticipants = Array.from(studentMap.values()).sort((a, b) =>
-        AR_COLLATOR.compare(a.fullName, b.fullName)
+        compareArabicNames(a.fullName, b.fullName)
       );
 
       const quizColLabels = subjectQuizzes.map((q, idx) => `${idx + 1}. ${q.title} (%)`);
@@ -771,7 +769,7 @@ export function AdminResultsExplorer({
         const sa = a.submission ? a.submission.score : -1;
         const sb = b.submission ? b.submission.score : -1;
         if (sb !== sa) return sb - sa;
-        return AR_COLLATOR.compare(a.fullName, b.fullName);
+        return compareArabicNames(a.fullName, b.fullName);
       });
 
       const excelRows = rows.map((r, idx) => {
@@ -825,7 +823,7 @@ export function AdminResultsExplorer({
       const XLSX = await import('xlsx');
       const missingRows = buildQuizRows(quiz)
         .filter((r) => r.submission === null)
-        .sort((a, b) => AR_COLLATOR.compare(a.fullName, b.fullName));
+        .sort((a, b) => compareArabicNames(a.fullName, b.fullName));
 
       const excelRows = missingRows.map((r, idx) => ({
         م: idx + 1,

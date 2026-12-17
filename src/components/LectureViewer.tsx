@@ -22,12 +22,18 @@ import {
 } from 'lucide-react';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
 import {
+  clearUserMediaPosition,
   formatBytesArabic,
+  getLastActiveUid,
   getOfflineMediaBlobUrl,
   getOfflineMediaRecord,
+  getUserMediaPosition,
   removeOfflineMedia,
   saveMediaForOffline,
+  saveUserMediaPosition,
+  subscribeMediaPositionChanges,
   subscribeOfflineMediaChanges,
+  toVideoMediaKey,
   type OfflineMediaRecord,
 } from '../lib/offlineMedia';
 import {
@@ -48,6 +54,7 @@ const PdfViewerModal = lazyWithRetry(() =>
 );
 
 interface LectureViewerProps {
+  uid?: string;
   lecture: Lecture;
   subjectLectures: Lecture[];
   linkedQuiz?: Quiz;
@@ -62,6 +69,7 @@ interface LectureViewerProps {
 }
 
 export function LectureViewer({
+  uid,
   lecture,
   subjectLectures,
   linkedQuiz,
@@ -74,6 +82,7 @@ export function LectureViewer({
   onSelectLecture,
   onOpenQuiz,
 }: LectureViewerProps) {
+  const effectiveUid = uid || getLastActiveUid() || '';
   const [pdfPreview, setPdfPreview] = useState<{ title: string; url: string } | null>(null);
   const [showPlaylistMenu, setShowPlaylistMenu] = useState(false);
   const playlistMenuRef = useRef<HTMLDivElement | null>(null);
@@ -81,6 +90,7 @@ export function LectureViewer({
   const lastVideoSaveRef = useRef(0);
   const videoCompletedFiredRef = useRef(false);
   const videoPosKey = `zulfi_video_pos_${lecture.id}`;
+  const syncVideoKey = toVideoMediaKey(lecture.id);
 
   const video = getEmbedVideoInfo(lecture.videoUrl);
   const hasVideo = Boolean(lecture.videoUrl && lecture.videoUrl.trim());
@@ -176,14 +186,33 @@ export function LectureViewer({
     return () => {
       const el = videoRef.current;
       if (el && el.currentTime >= 2) {
-        try {
-          localStorage.setItem(videoPosKey, String(Math.floor(el.currentTime)));
-        } catch {
-          // Ignore storage error
-        }
+        saveUserMediaPosition(effectiveUid, syncVideoKey, el.currentTime, {
+          legacyLocalKey: videoPosKey,
+          flushCloud: true,
+        });
       }
     };
-  }, [lecture.id, videoPosKey]);
+  }, [effectiveUid, lecture.id, syncVideoKey, videoPosKey]);
+
+  useEffect(() => {
+    if (!effectiveUid) return;
+    return subscribeMediaPositionChanges((detail) => {
+      if (!detail?.fromRemote) return;
+      if (detail.uid && detail.uid !== effectiveUid) return;
+      const el = videoRef.current;
+      if (!el || !el.paused) return;
+      const saved = getUserMediaPosition(effectiveUid, syncVideoKey, videoPosKey);
+      const dur = el.duration || 0;
+      if (
+        Number.isFinite(saved) &&
+        saved >= 3 &&
+        (dur <= 0 || saved < dur - 3) &&
+        Math.abs((el.currentTime || 0) - saved) >= 2
+      ) {
+        el.currentTime = saved;
+      }
+    });
+  }, [effectiveUid, syncVideoKey, videoPosKey]);
 
   useEffect(() => {
     if (!showPlaylistMenu) return;
@@ -321,11 +350,10 @@ export function LectureViewer({
       videoCompletedFiredRef.current = false;
     }
     if (nextTime >= 2) {
-      try {
-        localStorage.setItem(videoPosKey, String(Math.floor(nextTime)));
-      } catch {
-        // Ignore storage error
-      }
+      saveUserMediaPosition(effectiveUid, syncVideoKey, nextTime, {
+        legacyLocalKey: videoPosKey,
+        flushCloud: true,
+      });
     }
   };
 
@@ -521,15 +549,10 @@ export function LectureViewer({
                       controls
                       playsInline
                       onLoadedMetadata={(e) => {
-                        try {
-                          const raw = localStorage.getItem(videoPosKey);
-                          const saved = raw ? Number(raw) : 0;
-                          const dur = e.currentTarget.duration || 0;
-                          if (saved >= 3 && (dur <= 0 || saved < dur - 3)) {
-                            e.currentTarget.currentTime = saved;
-                          }
-                        } catch {
-                          // Ignore
+                        const saved = getUserMediaPosition(effectiveUid, syncVideoKey, videoPosKey);
+                        const dur = e.currentTarget.duration || 0;
+                        if (saved >= 3 && (dur <= 0 || saved < dur - 3)) {
+                          e.currentTarget.currentTime = saved;
                         }
                       }}
                       onTimeUpdate={(e) => {
@@ -537,28 +560,22 @@ export function LectureViewer({
                         const now = Date.now();
                         if (now - lastVideoSaveRef.current >= 2000 && e.currentTarget.currentTime >= 2) {
                           lastVideoSaveRef.current = now;
-                          try {
-                            localStorage.setItem(videoPosKey, String(Math.floor(e.currentTarget.currentTime)));
-                          } catch {
-                            // Ignore
-                          }
+                          saveUserMediaPosition(effectiveUid, syncVideoKey, e.currentTarget.currentTime, {
+                            legacyLocalKey: videoPosKey,
+                            flushCloud: false,
+                          });
                         }
                       }}
                       onPause={(e) => {
                         if (e.currentTarget.currentTime >= 2) {
-                          try {
-                            localStorage.setItem(videoPosKey, String(Math.floor(e.currentTarget.currentTime)));
-                          } catch {
-                            // Ignore
-                          }
+                          saveUserMediaPosition(effectiveUid, syncVideoKey, e.currentTarget.currentTime, {
+                            legacyLocalKey: videoPosKey,
+                            flushCloud: true,
+                          });
                         }
                       }}
                       onEnded={() => {
-                        try {
-                          localStorage.removeItem(videoPosKey);
-                        } catch {
-                          // Ignore
-                        }
+                        clearUserMediaPosition(effectiveUid, syncVideoKey, videoPosKey);
                         if (!videoCompletedFiredRef.current) {
                           videoCompletedFiredRef.current = true;
                           handleAutoCompletedByMedia();
@@ -624,6 +641,7 @@ export function LectureViewer({
                 </div>
               ) : resolvedDirectTgAudioUrl ? (
                 <AudioRecordingPlayer
+                  uid={effectiveUid}
                   title={`التسجيل الصوتي: ${lecture.title}`}
                   url={lecture.videoUrl}
                   storageKey={`lec_vid_audio_${lecture.id}`}
@@ -699,6 +717,7 @@ export function LectureViewer({
             {/* Dedicated Voice/Recording Audio Player */}
             {hasAudio && lecture.audioUrl && (
               <AudioRecordingPlayer
+                uid={effectiveUid}
                 title="التسجيل الصوتي للمحاضرة"
                 url={lecture.audioUrl}
                 storageKey={`lec_audio_${lecture.id}`}
@@ -747,6 +766,7 @@ export function LectureViewer({
                       return (
                         <li key={`${mat.title}-${idx}`} className="py-3.5 first:pt-0 last:pb-0">
                           <AudioRecordingPlayer
+                            uid={effectiveUid}
                             title={mat.title}
                             url={mat.url}
                             storageKey={`lec_${lecture.id}_mat_${idx}`}

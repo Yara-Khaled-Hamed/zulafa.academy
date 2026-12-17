@@ -135,6 +135,23 @@ async function runSecurityTests() {
   }));
 
   await assertSucceeds(studentA.doc('students/student-a').get());
+
+  // 9. Cross-device userStates owner isolation
+  await assertFails(studentA.doc('userStates/student-b').get());
+  await assertFails(studentA.doc('userStates/student-b').set({
+    uid: 'student-b', lastSection: 'lectures', lastSubject: '', lastLectureId: '', lastQuizId: '',
+    lastCohortId: 'cohort-1', lastCourseLectureId: '', supervisorCohortId: '', navUpdatedAt: 1,
+    completedLectures: {}, mediaPositions: {}, mediaUpdatedAt: {}, seenNotificationIds: [],
+    lastDeviceId: 'dev1', createdAt: now, updatedAt: now,
+  }));
+  await assertSucceeds(studentA.doc('userStates/student-a').set({
+    uid: 'student-a', lastSection: 'lectures', lastSubject: '', lastLectureId: '', lastQuizId: '',
+    lastCohortId: 'cohort-1', lastCourseLectureId: '', supervisorCohortId: '', navUpdatedAt: 1,
+    completedLectures: {}, mediaPositions: {}, mediaUpdatedAt: {}, seenNotificationIds: [],
+    lastDeviceId: 'dev1', createdAt: now, updatedAt: now,
+  }));
+  await assertSucceeds(studentA.doc('userStates/student-a').get());
+
   await env.cleanup();
 }
 

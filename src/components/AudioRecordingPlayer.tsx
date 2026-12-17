@@ -14,12 +14,18 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {
+  clearUserMediaPosition,
   formatBytesArabic,
+  getLastActiveUid,
   getOfflineMediaBlobUrl,
   getOfflineMediaRecord,
+  getUserMediaPosition,
   removeOfflineMedia,
   saveMediaForOffline,
+  saveUserMediaPosition,
+  subscribeMediaPositionChanges,
   subscribeOfflineMediaChanges,
+  toAudioMediaKey,
   type OfflineMediaRecord,
 } from '../lib/offlineMedia';
 import {
@@ -31,6 +37,7 @@ import {
 } from '../lib/scheduleUtils';
 
 interface AudioRecordingPlayerProps {
+  uid?: string;
   title: string;
   url: string;
   storageKey?: string;
@@ -60,12 +67,14 @@ function formatAudioTime(seconds: number): string {
 }
 
 export function AudioRecordingPlayer({
+  uid,
   title,
   url,
   storageKey,
   compact = false,
   onCompleted,
 }: AudioRecordingPlayerProps) {
+  const effectiveUid = uid || getLastActiveUid() || '';
   const audioInfo = getAudioUrlInfo(url);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const lastSavedAtRef = useRef(0);
@@ -74,6 +83,10 @@ export function AudioRecordingPlayer({
 
   const persistenceKey = useMemo(
     () => `zulfi_audio_pos_${storageKey || hashMediaKey(url)}`,
+    [storageKey, url]
+  );
+  const syncMediaKey = useMemo(
+    () => toAudioMediaKey(storageKey, url),
     [storageKey, url]
   );
 
@@ -98,28 +111,45 @@ export function AudioRecordingPlayer({
   const [offlineError, setOfflineError] = useState('');
 
   const persistPosition = useCallback(
-    (timeVal: number) => {
+    (timeVal: number, flushCloud = false) => {
       if (!Number.isFinite(timeVal) || timeVal < 2) return;
-      try {
-        localStorage.setItem(persistenceKey, String(Math.floor(timeVal)));
-      } catch {
-        // Ignore storage quota errors
-      }
+      saveUserMediaPosition(effectiveUid, syncMediaKey, timeVal, {
+        legacyLocalKey: persistenceKey,
+        flushCloud,
+      });
     },
-    [persistenceKey]
+    [effectiveUid, persistenceKey, syncMediaKey]
   );
 
   const clearPosition = useCallback(() => {
-    try {
-      localStorage.removeItem(persistenceKey);
-    } catch {
-      // Ignore storage errors
-    }
-  }, [persistenceKey]);
+    clearUserMediaPosition(effectiveUid, syncMediaKey, persistenceKey);
+  }, [effectiveUid, persistenceKey, syncMediaKey]);
 
   useEffect(() => {
     completedFiredRef.current = false;
   }, [url]);
+
+  useEffect(() => {
+    if (!effectiveUid) return;
+    return subscribeMediaPositionChanges((detail) => {
+      if (!detail?.fromRemote) return;
+      if (detail.uid && detail.uid !== effectiveUid) return;
+      const el = audioRef.current;
+      if (!el || !el.paused) return;
+      const remoteSec = getUserMediaPosition(effectiveUid, syncMediaKey, persistenceKey);
+      const dur = el.duration || 0;
+      if (
+        Number.isFinite(remoteSec) &&
+        remoteSec >= 3 &&
+        (dur <= 0 || remoteSec < dur - 3) &&
+        Math.abs((el.currentTime || 0) - remoteSec) >= 2
+      ) {
+        el.currentTime = remoteSec;
+        setCurrentTime(remoteSec);
+        setResumedFrom(remoteSec);
+      }
+    });
+  }, [effectiveUid, persistenceKey, syncMediaKey]);
 
   useEffect(() => {
     let active = true;
@@ -397,20 +427,15 @@ export function AudioRecordingPlayer({
 
               if (restoredForUrlRef.current !== baseStreamUrl) {
                 restoredForUrlRef.current = baseStreamUrl;
-                try {
-                  const rawSaved = localStorage.getItem(persistenceKey);
-                  const savedSec = rawSaved ? Number(rawSaved) : 0;
-                  if (
-                    Number.isFinite(savedSec) &&
-                    savedSec >= 3 &&
-                    (metaDuration <= 0 || savedSec < metaDuration - 3)
-                  ) {
-                    el.currentTime = savedSec;
-                    setCurrentTime(savedSec);
-                    setResumedFrom(savedSec);
-                  }
-                } catch {
-                  // Ignore storage access errors
+                const savedSec = getUserMediaPosition(effectiveUid, syncMediaKey, persistenceKey);
+                if (
+                  Number.isFinite(savedSec) &&
+                  savedSec >= 3 &&
+                  (metaDuration <= 0 || savedSec < metaDuration - 3)
+                ) {
+                  el.currentTime = savedSec;
+                  setCurrentTime(savedSec);
+                  setResumedFrom(savedSec);
                 }
               }
             }}
@@ -422,7 +447,7 @@ export function AudioRecordingPlayer({
               const now = Date.now();
               if (now - lastSavedAtRef.current >= 2000) {
                 lastSavedAtRef.current = now;
-                persistPosition(t);
+                persistPosition(t, false);
               }
               if (
                 !completedFiredRef.current &&
@@ -445,7 +470,7 @@ export function AudioRecordingPlayer({
             }}
             onPause={(e) => {
               setIsPlaying(false);
-              persistPosition(e.currentTarget.currentTime || 0);
+              persistPosition(e.currentTarget.currentTime || 0, true);
             }}
             onPlay={(e) => {
               setIsPlaying(true);

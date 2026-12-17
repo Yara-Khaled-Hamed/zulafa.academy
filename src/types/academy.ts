@@ -209,6 +209,28 @@ export interface AppNotificationItem {
   timestampMs: number;
 }
 
+export interface UserSyncState {
+  uid: string;
+  lastSection: 'lectures' | 'quizzes' | 'grades' | 'admin';
+  lastSubject: string;
+  lastLectureId: string;
+  lastQuizId: string;
+  lastCohortId: string;
+  lastCourseLectureId: string;
+  supervisorCohortId: string;
+  navUpdatedAt: number;
+  completedLectures: Record<string, number>;
+  mediaPositions: Record<string, number>;
+  mediaUpdatedAt: Record<string, number>;
+  seenNotificationIds: string[];
+  activeQuizId?: string;
+  activeQuizAnswers?: number[];
+  activeQuizStartedAtMs?: number;
+  lastDeviceId: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export const FIELD_LIMITS = {
   idPattern: /^[a-zA-Z0-9_-]+$/,
   maxIdLength: 128,

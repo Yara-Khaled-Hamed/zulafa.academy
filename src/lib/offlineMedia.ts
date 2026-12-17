@@ -21,10 +21,27 @@ const OFFLINE_CACHE_NAME = 'zulfi-offline-media-v1';
 const OFFLINE_INDEX_KEY = 'zulfi_offline_media_index_v1';
 const OFFLINE_MEDIA_EVENT = 'zulfi:offline-media-changed';
 const COMPLETION_EVENT = 'zulfi:lecture-completion-changed';
+const MEDIA_POS_EVENT = 'zulfi:media-position-changed';
+const LAST_LECTURE_EVENT = 'zulfi:last-lecture-changed';
+const QUIZ_DRAFT_EVENT = 'zulfi:quiz-draft-changed';
 const WORKSPACE_CACHE_PREFIX = 'zulfi_workspace_snapshot_v1_';
 const COHORT_CATALOG_PREFIX = 'zulfi_cohort_catalog_v1_';
 const QUIZ_DRAFT_PREFIX = 'zulfi_quiz_draft_v1_';
+const MEDIA_POS_PREFIX = 'zulfi_media_pos_v1_';
 const LAST_ACTIVE_UID_KEY = 'zulfi_last_active_uid_v1';
+const DEVICE_SESSION_ID_KEY = 'zulfi_device_session_id_v1';
+
+export function getDeviceSessionId(): string {
+  try {
+    const existing = sessionStorage.getItem(DEVICE_SESSION_ID_KEY);
+    if (existing && existing.length <= 80) return existing;
+    const generated = `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    sessionStorage.setItem(DEVICE_SESSION_ID_KEY, generated);
+    return generated;
+  } catch {
+    return `dev_${Date.now().toString(36)}`;
+  }
+}
 
 export interface OfflineMediaRecord {
   key: string;
@@ -293,21 +310,37 @@ export async function getOfflineMediaBlobUrl(
   }
 }
 
-// --- Lecture Completion Tracking ---
+// --- Lecture Completion Tracking (Signed ms: >0 completed, <0 unchecked) ---
 
 function getCompletionStorageKey(uid: string): string {
   return `zulfi_completed_lectures_v1_${uid}`;
 }
 
-export function getCompletedLecturesMap(uid: string): Record<string, number> {
+export function getCompletedLecturesRawMap(uid: string): Record<string, number> {
   if (!uid) return {};
   try {
     const raw = localStorage.getItem(getCompletionStorageKey(uid));
     if (!raw) return {};
-    return JSON.parse(raw) as Record<string, number>;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v !== 0) {
+        out[k] = Math.trunc(v);
+      }
+    }
+    return out;
   } catch {
     return {};
   }
+}
+
+export function getCompletedLecturesMap(uid: string): Record<string, number> {
+  const raw = getCompletedLecturesRawMap(uid);
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v > 0) out[k] = v;
+  }
+  return out;
 }
 
 export function getCompletedLectureIds(uid: string): Set<string> {
@@ -316,8 +349,8 @@ export function getCompletedLectureIds(uid: string): Set<string> {
 
 export function isLectureCompleted(uid: string, lectureId: string): boolean {
   if (!uid || !lectureId) return false;
-  const map = getCompletedLecturesMap(uid);
-  return Boolean(map[lectureId]);
+  const map = getCompletedLecturesRawMap(uid);
+  return (map[lectureId] || 0) > 0;
 }
 
 export function markLectureCompleted(
@@ -326,28 +359,364 @@ export function markLectureCompleted(
   completed = true
 ): void {
   if (!uid || !lectureId) return;
-  const map = getCompletedLecturesMap(uid);
-  const currentlyCompleted = Boolean(map[lectureId]);
+  const map = getCompletedLecturesRawMap(uid);
+  const currentlyCompleted = (map[lectureId] || 0) > 0;
   if (currentlyCompleted === completed) return;
 
-  if (completed) {
-    map[lectureId] = Date.now();
-  } else {
-    delete map[lectureId];
-  }
+  map[lectureId] = completed ? Date.now() : -Date.now();
 
   try {
     localStorage.setItem(getCompletionStorageKey(uid), JSON.stringify(map));
   } catch {
     // Ignore storage errors
   }
-  window.dispatchEvent(new CustomEvent(COMPLETION_EVENT, { detail: { uid, lectureId, completed } }));
+  window.dispatchEvent(
+    new CustomEvent(COMPLETION_EVENT, {
+      detail: { uid, lectureId, completed, fromRemote: false },
+    })
+  );
 }
 
-export function subscribeLectureCompletionChanges(callback: () => void): () => void {
-  const handler = () => callback();
+export function mergeRemoteCompletedLectures(
+  uid: string,
+  remoteMap: Record<string, number> | undefined | null
+): { changedLocal: boolean; needsUpload: boolean; mergedMap: Record<string, number> } {
+  const localMap = getCompletedLecturesRawMap(uid);
+  const remote = remoteMap && typeof remoteMap === 'object' ? remoteMap : {};
+  const allKeys = new Set([...Object.keys(localMap), ...Object.keys(remote)]);
+  const mergedEntries: Array<[string, number]> = [];
+  let changedLocal = false;
+  let needsUpload = false;
+
+  for (const k of allKeys) {
+    const lVal = typeof localMap[k] === 'number' && Number.isFinite(localMap[k]) ? Math.trunc(localMap[k]) : 0;
+    const rVal = typeof remote[k] === 'number' && Number.isFinite(remote[k]) ? Math.trunc(remote[k]) : 0;
+    if (lVal === 0 && rVal === 0) continue;
+
+    if (Math.abs(rVal) > Math.abs(lVal)) {
+      mergedEntries.push([k, rVal]);
+      if (lVal !== rVal) changedLocal = true;
+    } else if (Math.abs(lVal) > Math.abs(rVal)) {
+      mergedEntries.push([k, lVal]);
+      needsUpload = true;
+    } else {
+      mergedEntries.push([k, rVal || lVal]);
+    }
+  }
+
+  mergedEntries.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  const capped = mergedEntries.slice(0, 600);
+  const mergedMap: Record<string, number> = {};
+  for (const [k, v] of capped) {
+    mergedMap[k] = v;
+  }
+
+  if (changedLocal) {
+    try {
+      localStorage.setItem(getCompletionStorageKey(uid), JSON.stringify(mergedMap));
+    } catch {
+      // Ignore storage errors
+    }
+    window.dispatchEvent(
+      new CustomEvent(COMPLETION_EVENT, { detail: { uid, fromRemote: true } })
+    );
+  }
+
+  return { changedLocal, needsUpload, mergedMap };
+}
+
+export function subscribeLectureCompletionChanges(
+  callback: (detail?: { uid?: string; lectureId?: string; completed?: boolean; fromRemote?: boolean }) => void
+): () => void {
+  const handler = (event: Event) => {
+    callback((event as CustomEvent).detail);
+  };
   window.addEventListener(COMPLETION_EVENT, handler);
   return () => window.removeEventListener(COMPLETION_EVENT, handler);
+}
+
+// --- Per-User Synced Media Playback Positions ---
+
+export function toVideoMediaKey(lectureId: string): string {
+  return `video_${lectureId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 70)}`;
+}
+
+export function toAudioMediaKey(storageKey?: string, url?: string): string {
+  const base = storageKey || (url ? `h_${hashOfflineKey(url)}` : 'audio');
+  return base.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 75);
+}
+
+export interface UserMediaState {
+  positions: Record<string, number>;
+  updatedAt: Record<string, number>;
+}
+
+function getMediaPosStorageKey(uid: string): string {
+  return `${MEDIA_POS_PREFIX}${uid}`;
+}
+
+export function getUserMediaState(uid: string): UserMediaState {
+  if (!uid) return { positions: {}, updatedAt: {} };
+  try {
+    const raw = localStorage.getItem(getMediaPosStorageKey(uid));
+    if (!raw) return { positions: {}, updatedAt: {} };
+    const parsed = JSON.parse(raw) as Partial<UserMediaState>;
+    const positions: Record<string, number> = {};
+    const updatedAt: Record<string, number> = {};
+    if (parsed.positions && typeof parsed.positions === 'object') {
+      for (const [k, v] of Object.entries(parsed.positions)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+          positions[k] = Math.floor(v);
+        }
+      }
+    }
+    if (parsed.updatedAt && typeof parsed.updatedAt === 'object') {
+      for (const [k, v] of Object.entries(parsed.updatedAt)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          updatedAt[k] = Math.trunc(v);
+        }
+      }
+    }
+    return { positions, updatedAt };
+  } catch {
+    return { positions: {}, updatedAt: {} };
+  }
+}
+
+function writeUserMediaState(uid: string, state: UserMediaState): UserMediaState {
+  const entries = Object.keys(state.positions)
+    .map((k) => ({
+      k,
+      pos: Math.max(0, Math.floor(state.positions[k] || 0)),
+      ts: Math.max(0, Math.trunc(state.updatedAt[k] || 0)),
+    }))
+    .sort((a, b) => b.ts - a.ts)
+    .slice(0, 150);
+
+  const nextState: UserMediaState = { positions: {}, updatedAt: {} };
+  for (const item of entries) {
+    nextState.positions[item.k] = item.pos;
+    nextState.updatedAt[item.k] = item.ts || Date.now();
+  }
+  try {
+    localStorage.setItem(getMediaPosStorageKey(uid), JSON.stringify(nextState));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return nextState;
+}
+
+export function getUserMediaPosition(
+  uid: string,
+  mediaKey: string,
+  legacyLocalKey?: string
+): number {
+  if (!mediaKey) return 0;
+  if (uid) {
+    const state = getUserMediaState(uid);
+    if (Object.prototype.hasOwnProperty.call(state.positions, mediaKey)) {
+      return state.positions[mediaKey] || 0;
+    }
+  }
+  if (legacyLocalKey) {
+    try {
+      const raw = localStorage.getItem(legacyLocalKey);
+      const parsed = raw ? Number(raw) : 0;
+      if (Number.isFinite(parsed) && parsed > 0) {
+        const sec = Math.floor(parsed);
+        if (uid) {
+          const state = getUserMediaState(uid);
+          state.positions[mediaKey] = sec;
+          state.updatedAt[mediaKey] = Date.now();
+          writeUserMediaState(uid, state);
+        }
+        return sec;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return 0;
+}
+
+export function saveUserMediaPosition(
+  uid: string,
+  mediaKey: string,
+  seconds: number,
+  options?: { legacyLocalKey?: string; flushCloud?: boolean }
+): void {
+  if (!Number.isFinite(seconds) || seconds < 2) return;
+  const cleanSec = Math.floor(seconds);
+  if (options?.legacyLocalKey) {
+    try {
+      localStorage.setItem(options.legacyLocalKey, String(cleanSec));
+    } catch {
+      // Ignore
+    }
+  }
+  if (!uid || !mediaKey) return;
+  const state = getUserMediaState(uid);
+  state.positions[mediaKey] = cleanSec;
+  state.updatedAt[mediaKey] = Date.now();
+  writeUserMediaState(uid, state);
+  window.dispatchEvent(
+    new CustomEvent(MEDIA_POS_EVENT, {
+      detail: {
+        uid,
+        mediaKey,
+        seconds: cleanSec,
+        fromRemote: false,
+        flushCloud: Boolean(options?.flushCloud),
+      },
+    })
+  );
+}
+
+export function clearUserMediaPosition(
+  uid: string,
+  mediaKey: string,
+  legacyLocalKey?: string
+): void {
+  if (legacyLocalKey) {
+    try {
+      localStorage.removeItem(legacyLocalKey);
+    } catch {
+      // Ignore
+    }
+  }
+  if (!uid || !mediaKey) return;
+  const state = getUserMediaState(uid);
+  state.positions[mediaKey] = 0;
+  state.updatedAt[mediaKey] = Date.now();
+  writeUserMediaState(uid, state);
+  window.dispatchEvent(
+    new CustomEvent(MEDIA_POS_EVENT, {
+      detail: { uid, mediaKey, seconds: 0, fromRemote: false, flushCloud: true },
+    })
+  );
+}
+
+export function mergeRemoteMediaPositions(
+  uid: string,
+  remotePositions: Record<string, number> | undefined | null,
+  remoteUpdatedAt: Record<string, number> | undefined | null
+): { changedLocal: boolean; needsUpload: boolean; positions: Record<string, number>; updatedAt: Record<string, number> } {
+  const local = getUserMediaState(uid);
+  const rPos = remotePositions && typeof remotePositions === 'object' ? remotePositions : {};
+  const rAt = remoteUpdatedAt && typeof remoteUpdatedAt === 'object' ? remoteUpdatedAt : {};
+  const allKeys = new Set([
+    ...Object.keys(local.positions),
+    ...Object.keys(rPos),
+  ]);
+
+  const merged: UserMediaState = { positions: {}, updatedAt: {} };
+  let changedLocal = false;
+  let needsUpload = false;
+
+  for (const key of allKeys) {
+    const lPos = typeof local.positions[key] === 'number' ? Math.max(0, Math.floor(local.positions[key])) : undefined;
+    const lTs = typeof local.updatedAt[key] === 'number' ? Math.trunc(local.updatedAt[key]) : 0;
+    const rPosVal = typeof rPos[key] === 'number' ? Math.max(0, Math.floor(rPos[key])) : undefined;
+    const rTs = typeof rAt[key] === 'number' ? Math.trunc(rAt[key]) : 0;
+
+    if (rPosVal !== undefined && rTs > lTs) {
+      merged.positions[key] = rPosVal;
+      merged.updatedAt[key] = rTs;
+      if (lPos !== rPosVal || lTs !== rTs) {
+        changedLocal = true;
+      }
+    } else if (lPos !== undefined && (rPosVal === undefined || lTs > rTs)) {
+      merged.positions[key] = lPos;
+      merged.updatedAt[key] = lTs || Date.now();
+      needsUpload = true;
+    } else if (rPosVal !== undefined) {
+      merged.positions[key] = rPosVal;
+      merged.updatedAt[key] = rTs || lTs;
+    }
+  }
+
+  const finalState = changedLocal ? writeUserMediaState(uid, merged) : merged;
+  if (changedLocal) {
+    window.dispatchEvent(
+      new CustomEvent(MEDIA_POS_EVENT, { detail: { uid, fromRemote: true } })
+    );
+  }
+  return {
+    changedLocal,
+    needsUpload,
+    positions: finalState.positions,
+    updatedAt: finalState.updatedAt,
+  };
+}
+
+export function subscribeMediaPositionChanges(
+  callback: (detail?: { uid?: string; mediaKey?: string; seconds?: number; fromRemote?: boolean; flushCloud?: boolean }) => void
+): () => void {
+  const handler = (event: Event) => {
+    callback((event as CustomEvent).detail);
+  };
+  window.addEventListener(MEDIA_POS_EVENT, handler);
+  return () => window.removeEventListener(MEDIA_POS_EVENT, handler);
+}
+
+// --- Last Studied Lecture Tracking ---
+
+function getLastLectureKey(uid: string, cohortId: string): string {
+  return `zulfi_last_lecture_${uid}_${cohortId || 'default'}`;
+}
+
+export function getLastStudiedLecture(
+  uid: string,
+  cohortId: string
+): { lectureId: string; updatedAt: number } | null {
+  if (!uid) return null;
+  try {
+    const raw = localStorage.getItem(getLastLectureKey(uid, cohortId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { lectureId?: string; updatedAt?: number };
+    if (typeof parsed?.lectureId === 'string' && parsed.lectureId) {
+      return {
+        lectureId: parsed.lectureId,
+        updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setLastStudiedLecture(
+  uid: string,
+  cohortId: string,
+  lectureId: string,
+  options?: { fromRemote?: boolean; updatedAt?: number }
+): void {
+  if (!uid || !lectureId) return;
+  const ts = options?.updatedAt ?? Date.now();
+  try {
+    localStorage.setItem(
+      getLastLectureKey(uid, cohortId),
+      JSON.stringify({ lectureId, updatedAt: ts })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+  window.dispatchEvent(
+    new CustomEvent(LAST_LECTURE_EVENT, {
+      detail: { uid, cohortId, lectureId, updatedAt: ts, fromRemote: Boolean(options?.fromRemote) },
+    })
+  );
+}
+
+export function subscribeLastLectureChanges(
+  callback: (detail?: { uid?: string; cohortId?: string; lectureId?: string; fromRemote?: boolean }) => void
+): () => void {
+  const handler = (event: Event) => {
+    callback((event as CustomEvent).detail);
+  };
+  window.addEventListener(LAST_LECTURE_EVENT, handler);
+  return () => window.removeEventListener(LAST_LECTURE_EVENT, handler);
 }
 
 // --- Fast Cohort Catalog & Workspace Snapshot Cache (Zero-Waste Startup & Offline Support) ---
@@ -746,21 +1115,35 @@ export function saveQuizDraft(
   quizId: string,
   uid: string,
   answers: number[],
-  startedAtMs: number
+  startedAtMs: number,
+  options?: { fromRemote?: boolean; updatedAtMs?: number }
 ): void {
   if (!quizId || !uid) return;
+  const updatedAtMs = options?.updatedAtMs ?? Date.now();
   try {
     const payload: QuizDraft = {
       quizId,
       uid,
       answers,
       startedAtMs,
-      updatedAtMs: Date.now(),
+      updatedAtMs,
     };
     localStorage.setItem(getQuizDraftKey(quizId, uid), JSON.stringify(payload));
   } catch {
     // Ignore storage quota errors
   }
+  window.dispatchEvent(
+    new CustomEvent(QUIZ_DRAFT_EVENT, {
+      detail: {
+        uid,
+        quizId,
+        answers,
+        startedAtMs,
+        active: true,
+        fromRemote: Boolean(options?.fromRemote),
+      },
+    })
+  );
 }
 
 export function loadQuizDraft(quizId: string, uid: string): QuizDraft | null {
@@ -783,11 +1166,37 @@ export function loadQuizDraft(quizId: string, uid: string): QuizDraft | null {
   }
 }
 
-export function clearQuizDraft(quizId: string, uid: string): void {
+export function clearQuizDraft(
+  quizId: string,
+  uid: string,
+  options?: { fromRemote?: boolean }
+): void {
   if (!quizId || !uid) return;
   try {
     localStorage.removeItem(getQuizDraftKey(quizId, uid));
   } catch {
     // Ignore
   }
+  window.dispatchEvent(
+    new CustomEvent(QUIZ_DRAFT_EVENT, {
+      detail: { uid, quizId, active: false, fromRemote: Boolean(options?.fromRemote) },
+    })
+  );
+}
+
+export function subscribeQuizDraftChanges(
+  callback: (detail?: {
+    uid?: string;
+    quizId?: string;
+    answers?: number[];
+    startedAtMs?: number;
+    active?: boolean;
+    fromRemote?: boolean;
+  }) => void
+): () => void {
+  const handler = (event: Event) => {
+    callback((event as CustomEvent).detail);
+  };
+  window.addEventListener(QUIZ_DRAFT_EVENT, handler);
+  return () => window.removeEventListener(QUIZ_DRAFT_EVENT, handler);
 }

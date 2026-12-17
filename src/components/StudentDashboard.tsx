@@ -26,7 +26,17 @@ import {
 import { ACADEMY_INFO, getSubjectDetailInfo } from '../lib/academyInfo';
 import { resolveLectureLevel } from '../lib/academyService';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
-import { isMediaSavedOffline, subscribeOfflineMediaChanges } from '../lib/offlineMedia';
+import {
+  getLastStudiedLecture,
+  getUserMediaPosition,
+  isMediaSavedOffline,
+  setLastStudiedLecture,
+  subscribeLastLectureChanges,
+  subscribeMediaPositionChanges,
+  subscribeOfflineMediaChanges,
+  toAudioMediaKey,
+  toVideoMediaKey,
+} from '../lib/offlineMedia';
 import {
   buildCohortWeeklySchedule,
   formatArabicDateShort,
@@ -96,30 +106,26 @@ function formatResumeSeconds(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
-function readSavedLecturePlaybackSeconds(lectureId: string): number {
+function readSavedLecturePlaybackSeconds(uid: string, lectureId: string): number {
   try {
-    const keys = [
-      `zulfi_video_pos_${lectureId}`,
-      `zulfi_audio_pos_lec_audio_${lectureId}`,
-      `zulfi_audio_pos_lec_vid_audio_${lectureId}`,
+    const candidates = [
+      getUserMediaPosition(uid, toVideoMediaKey(lectureId), `zulfi_video_pos_${lectureId}`),
+      getUserMediaPosition(
+        uid,
+        toAudioMediaKey(`lec_audio_${lectureId}`),
+        `zulfi_audio_pos_lec_audio_${lectureId}`
+      ),
+      getUserMediaPosition(
+        uid,
+        toAudioMediaKey(`lec_vid_audio_${lectureId}`),
+        `zulfi_audio_pos_lec_vid_audio_${lectureId}`
+      ),
     ];
-    let best = 0;
-    for (const key of keys) {
-      const raw = localStorage.getItem(key);
-      if (!raw) continue;
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed) && parsed > best) {
-        best = Math.floor(parsed);
-      }
-    }
+    const best = Math.max(0, ...candidates);
     return best > 5 ? best : 0;
   } catch {
     return 0;
   }
-}
-
-function getLastLectureStorageKey(uid: string, cohortId: string): string {
-  return `zulfi_last_lecture_${uid}_${cohortId || 'default'}`;
 }
 
 export function StudentDashboard({
@@ -533,15 +539,22 @@ export function StudentDashboard({
   );
 
   useEffect(() => {
+    if (!student.uid) return;
+    const unsubMedia = subscribeMediaPositionChanges(() => {
+      setOfflineTick((t) => t + 1);
+    });
+    const unsubLast = subscribeLastLectureChanges(() => {
+      setOfflineTick((t) => t + 1);
+    });
+    return () => {
+      unsubMedia();
+      unsubLast();
+    };
+  }, [student.uid]);
+
+  useEffect(() => {
     if (!selectedLecture || !student.uid) return;
-    try {
-      localStorage.setItem(
-        getLastLectureStorageKey(student.uid, student.cohortId),
-        JSON.stringify({ lectureId: selectedLecture.id, updatedAt: Date.now() })
-      );
-    } catch {
-      // Ignore storage restrictions
-    }
+    setLastStudiedLecture(student.uid, student.cohortId, selectedLecture.id);
   }, [selectedLecture, student.uid, student.cohortId]);
 
   const continueLectureInfo = useMemo(() => {
@@ -549,29 +562,24 @@ export function StudentDashboard({
     if (selectedLectureId || releasedLectures.length === 0) return null;
 
     let targetLecture: Lecture | null = null;
-    try {
-      const raw = localStorage.getItem(getLastLectureStorageKey(student.uid, student.cohortId));
-      if (raw) {
-        const parsed = JSON.parse(raw) as { lectureId?: string };
-        if (parsed?.lectureId && !completedLectureIds.has(parsed.lectureId)) {
-          targetLecture = releasedLectures.find((l) => l.id === parsed.lectureId) || null;
-        }
-      }
-    } catch {
-      // Ignore malformed JSON
+    const savedLast = getLastStudiedLecture(student.uid, student.cohortId);
+    if (savedLast?.lectureId && !completedLectureIds.has(savedLast.lectureId)) {
+      targetLecture = releasedLectures.find((l) => l.id === savedLast.lectureId) || null;
     }
 
     if (!targetLecture) {
       targetLecture =
         releasedLectures.find(
-          (l) => !completedLectureIds.has(l.id) && readSavedLecturePlaybackSeconds(l.id) > 0
+          (l) =>
+            !completedLectureIds.has(l.id) &&
+            readSavedLecturePlaybackSeconds(student.uid, l.id) > 0
         ) || null;
     }
 
     if (!targetLecture || completedLectureIds.has(targetLecture.id)) return null;
     return {
       lecture: targetLecture,
-      resumeSeconds: readSavedLecturePlaybackSeconds(targetLecture.id),
+      resumeSeconds: readSavedLecturePlaybackSeconds(student.uid, targetLecture.id),
     };
   }, [
     releasedLectures,
@@ -626,6 +634,7 @@ export function StudentDashboard({
       <main className="max-w-7xl mx-auto px-4 sm:px-8 py-8">
         <Suspense fallback={<LoadingPortalScreen variant="lecture" />}>
           <LectureViewer
+            uid={student.uid}
             lecture={selectedLecture}
             subjectLectures={sameSubjectLectures}
             linkedQuiz={linkedQuiz}

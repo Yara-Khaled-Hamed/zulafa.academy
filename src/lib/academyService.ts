@@ -7,6 +7,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -20,6 +21,7 @@ import {
   type Query,
   type QueryDocumentSnapshot,
   type QuerySnapshot,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import {
   auth,
@@ -51,6 +53,7 @@ import {
   type QuizSubmission,
   type StudentProfile,
   type SubjectName,
+  type UserSyncState,
 } from '../types/academy';
 
 function clampString(val: string, max: number): string {
@@ -1732,6 +1735,156 @@ export async function updateStudentOwnAccount(input: {
     return fresh;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+function sanitizeSyncMap(
+  raw: Record<string, number> | undefined,
+  maxKeys: number,
+  allowNegative = false
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  const entries = Object.entries(raw)
+    .filter(
+      ([k, v]) =>
+        typeof k === 'string' &&
+        k.length >= 1 &&
+        k.length <= 128 &&
+        typeof v === 'number' &&
+        Number.isFinite(v) &&
+        (allowNegative ? v !== 0 : v >= 0)
+    )
+    .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+    .slice(0, maxKeys);
+  for (const [k, v] of entries) {
+    out[k] = Math.trunc(v);
+  }
+  return out;
+}
+
+function normalizeUserSyncStatePayload(
+  uid: string,
+  state: Omit<UserSyncState, 'uid' | 'createdAt' | 'updatedAt'>
+): Omit<UserSyncState, 'createdAt' | 'updatedAt'> {
+  const allowedSections = ['lectures', 'quizzes', 'grades', 'admin'] as const;
+  const safeSection = allowedSections.includes(state.lastSection) ? state.lastSection : 'lectures';
+  const cleanSeen = Array.from(
+    new Set(
+      (state.seenNotificationIds || [])
+        .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        .map((s) => s.trim().slice(0, FIELD_LIMITS.maxIdLength))
+    )
+  ).slice(-200);
+
+  const base: Omit<UserSyncState, 'createdAt' | 'updatedAt'> = {
+    uid,
+    lastSection: safeSection,
+    lastSubject: clampString(state.lastSubject || '', 120),
+    lastLectureId: clampString(state.lastLectureId || '', FIELD_LIMITS.maxIdLength),
+    lastQuizId: clampString(state.lastQuizId || '', FIELD_LIMITS.maxIdLength),
+    lastCohortId: clampString(state.lastCohortId || '', FIELD_LIMITS.maxIdLength),
+    lastCourseLectureId: clampString(state.lastCourseLectureId || '', FIELD_LIMITS.maxIdLength),
+    supervisorCohortId: clampString(state.supervisorCohortId || '', FIELD_LIMITS.maxIdLength),
+    navUpdatedAt: Math.max(0, Math.trunc(state.navUpdatedAt || 0)),
+    completedLectures: sanitizeSyncMap(state.completedLectures, 600, true),
+    mediaPositions: sanitizeSyncMap(state.mediaPositions, 200, false),
+    mediaUpdatedAt: sanitizeSyncMap(state.mediaUpdatedAt, 200, false),
+    seenNotificationIds: cleanSeen,
+    lastDeviceId: clampString(state.lastDeviceId || 'dev', 80) || 'dev',
+  };
+
+  if (typeof state.activeQuizId === 'string') {
+    base.activeQuizId = clampString(state.activeQuizId, FIELD_LIMITS.maxIdLength);
+  }
+  if (Array.isArray(state.activeQuizAnswers)) {
+    base.activeQuizAnswers = state.activeQuizAnswers
+      .slice(0, 25)
+      .map((a) => (typeof a === 'number' && Number.isFinite(a) ? Math.trunc(a) : -1));
+  }
+  if (typeof state.activeQuizStartedAtMs === 'number' && Number.isFinite(state.activeQuizStartedAtMs)) {
+    base.activeQuizStartedAtMs = Math.max(0, Math.trunc(state.activeQuizStartedAtMs));
+  }
+  return base;
+}
+
+export async function getUserSyncState(uid: string): Promise<UserSyncState | null> {
+  if (!uid) return null;
+  try {
+    const snap = await withFirestoreRetry(() => getDoc(doc(db, 'userStates', uid)));
+    if (!snap.exists()) return null;
+    return snap.data() as UserSyncState;
+  } catch (error) {
+    if (isPermissionDeniedError(error)) return null;
+    return null;
+  }
+}
+
+export function subscribeUserSyncState(
+  uid: string,
+  onData: (state: UserSyncState | null, exists: boolean) => void,
+  onPermissionDenied?: () => void
+): Unsubscribe {
+  if (!uid) return () => {};
+  const docRef = doc(db, 'userStates', uid);
+  return onSnapshot(
+    docRef,
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null, false);
+      } else {
+        onData(snap.data() as UserSyncState, true);
+      }
+    },
+    (error) => {
+      if (isPermissionDeniedError(error)) {
+        onPermissionDenied?.();
+      }
+    }
+  );
+}
+
+export async function saveUserSyncState(
+  uid: string,
+  state: Omit<UserSyncState, 'uid' | 'createdAt' | 'updatedAt'>,
+  docExistsHint?: boolean
+): Promise<'ok' | 'permission-denied' | 'error'> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) return 'error';
+  const normalized = normalizeUserSyncStatePayload(uid, state);
+  const docRef = doc(db, 'userStates', uid);
+
+  try {
+    if (docExistsHint === true) {
+      const { uid: _u, ...updateFields } = normalized;
+      try {
+        await withFirestoreRetry(() =>
+          updateDoc(docRef, {
+            ...updateFields,
+            updatedAt: serverTimestamp(),
+          })
+        );
+        return 'ok';
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        if (!code.includes('not-found')) {
+          throw err;
+        }
+      }
+    }
+
+    await withFirestoreRetry(() =>
+      setDoc(docRef, {
+        ...normalized,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    return 'ok';
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      return 'permission-denied';
+    }
+    return 'error';
   }
 }
 

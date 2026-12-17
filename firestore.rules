@@ -253,6 +253,42 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidUserState(data) {
+      return data.keys().hasAll([
+          'uid', 'lastSection', 'lastSubject', 'lastLectureId', 'lastQuizId',
+          'lastCohortId', 'lastCourseLectureId', 'supervisorCohortId', 'navUpdatedAt',
+          'completedLectures', 'mediaPositions', 'mediaUpdatedAt', 'seenNotificationIds',
+          'lastDeviceId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'lastSection', 'lastSubject', 'lastLectureId', 'lastQuizId',
+          'lastCohortId', 'lastCourseLectureId', 'supervisorCohortId', 'navUpdatedAt',
+          'completedLectures', 'mediaPositions', 'mediaUpdatedAt', 'seenNotificationIds',
+          'activeQuizId', 'activeQuizAnswers', 'activeQuizStartedAtMs',
+          'lastDeviceId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.lastSection in ['lectures', 'quizzes', 'grades', 'admin']
+        && data.lastSubject is string && data.lastSubject.size() <= 120
+        && data.lastLectureId is string && data.lastLectureId.size() <= 128
+        && data.lastQuizId is string && data.lastQuizId.size() <= 128
+        && data.lastCohortId is string && data.lastCohortId.size() <= 128
+        && data.lastCourseLectureId is string && data.lastCourseLectureId.size() <= 128
+        && data.supervisorCohortId is string && data.supervisorCohortId.size() <= 128
+        && data.navUpdatedAt is int && data.navUpdatedAt >= 0
+        && data.completedLectures is map && data.completedLectures.keys().size() <= 600
+        && data.mediaPositions is map && data.mediaPositions.keys().size() <= 200
+        && data.mediaUpdatedAt is map && data.mediaUpdatedAt.keys().size() <= 200
+        && data.seenNotificationIds is list && data.seenNotificationIds.size() <= 200
+        && (data.seenNotificationIds.size() == 0 || (data.seenNotificationIds[0] is string && data.seenNotificationIds[0].size() <= 128))
+        && (!('activeQuizId' in data) || (data.activeQuizId is string && data.activeQuizId.size() <= 128))
+        && (!('activeQuizAnswers' in data) || (data.activeQuizAnswers is list && data.activeQuizAnswers.size() <= 25 && (data.activeQuizAnswers.size() == 0 || data.activeQuizAnswers[0] is int)))
+        && (!('activeQuizStartedAtMs' in data) || (data.activeQuizStartedAtMs is int && data.activeQuizStartedAtMs >= 0))
+        && data.lastDeviceId is string && data.lastDeviceId.size() >= 1 && data.lastDeviceId.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /admins/{adminId} {
@@ -520,6 +556,31 @@ service cloud.firestore {
       allow get: if isValidId(logId) && isAdmin();
       allow list: if isAdmin();
       allow create, update, delete: if false;
+    }
+
+    match /userStates/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserState(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserState(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'lastSection', 'lastSubject', 'lastLectureId', 'lastQuizId',
+          'lastCohortId', 'lastCourseLectureId', 'supervisorCohortId', 'navUpdatedAt',
+          'completedLectures', 'mediaPositions', 'mediaUpdatedAt', 'seenNotificationIds',
+          'activeQuizId', 'activeQuizAnswers', 'activeQuizStartedAtMs',
+          'lastDeviceId', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isOwner(userId);
     }
   }
 }

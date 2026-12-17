@@ -17,7 +17,12 @@ import {
   isQuotaExceededError,
   submitQuizAttempt,
 } from '../lib/academyService';
-import { clearQuizDraft, loadQuizDraft, saveQuizDraft } from '../lib/offlineMedia';
+import {
+  clearQuizDraft,
+  loadQuizDraft,
+  saveQuizDraft,
+  subscribeQuizDraftChanges,
+} from '../lib/offlineMedia';
 import type { Quiz, QuizSubmission, StudentProfile } from '../types/academy';
 
 interface QuizRunnerProps {
@@ -56,6 +61,49 @@ export function QuizRunner({
     const elapsedSec = Math.max(0, Math.floor((Date.now() - initialDraft.startedAtMs) / 1000));
     return Math.max(0, totalSec - elapsedSec);
   });
+
+  useEffect(() => {
+    if (existingSubmission) {
+      setAnswers(existingSubmission.answers);
+      return;
+    }
+    const draft = loadQuizDraft(quiz.id, student.uid);
+    const totalSec = quiz.durationMinutes * 60;
+    if (draft && draft.answers.length === quiz.questions.length) {
+      startedAtRef.current = draft.startedAtMs;
+      setAnswers(draft.answers);
+      const elapsedSec = Math.max(0, Math.floor((Date.now() - draft.startedAtMs) / 1000));
+      setSecondsLeft(Math.max(0, totalSec - elapsedSec));
+    } else {
+      startedAtRef.current = Date.now();
+      setAnswers(quiz.questions.map(() => -1));
+      setSecondsLeft(totalSec);
+    }
+    setErrorMsg('');
+  }, [existingSubmission, quiz.durationMinutes, quiz.id, quiz.questions, student.uid]);
+
+  useEffect(() => {
+    if (existingSubmission) return;
+    return subscribeQuizDraftChanges((detail) => {
+      if (!detail || !detail.fromRemote) return;
+      if (detail.uid !== student.uid || detail.quizId !== quiz.id) return;
+      const totalSec = quiz.durationMinutes * 60;
+      if (detail.active === false) {
+        startedAtRef.current = Date.now();
+        setAnswers(quiz.questions.map(() => -1));
+        setSecondsLeft(totalSec);
+        return;
+      }
+      if (Array.isArray(detail.answers) && detail.answers.length === quiz.questions.length) {
+        setAnswers(detail.answers);
+      }
+      if (typeof detail.startedAtMs === 'number' && detail.startedAtMs > 0) {
+        startedAtRef.current = detail.startedAtMs;
+        const elapsedSec = Math.max(0, Math.floor((Date.now() - detail.startedAtMs) / 1000));
+        setSecondsLeft(Math.max(0, totalSec - elapsedSec));
+      }
+    });
+  }, [existingSubmission, quiz.durationMinutes, quiz.id, quiz.questions, student.uid]);
 
   const windowState = getQuizWindowState(quiz, nowMs);
   const closeMs = quiz.closeTimestamp ? quiz.closeTimestamp.toMillis() : Date.parse(quiz.closeAt);

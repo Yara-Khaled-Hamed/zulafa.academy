@@ -27,19 +27,34 @@ import {
   listSubmissionsForStudent,
   markPreEnrolledClaimed,
   resolveAdminContext,
+  saveUserSyncState,
+  subscribeUserSyncState,
 } from './lib/academyService';
 import {
   clearLastActiveUid,
+  clearQuizDraft,
   clearWorkspaceSnapshot,
   getCompletedLectureIds,
+  getCompletedLecturesRawMap,
+  getDeviceSessionId,
   getLastActiveUid,
+  getLastStudiedLecture,
+  getUserMediaState,
   loadCohortCatalog,
+  loadQuizDraft,
   loadWorkspaceSnapshot,
   markLectureCompleted,
+  mergeRemoteCompletedLectures,
+  mergeRemoteMediaPositions,
   saveCohortCatalog,
+  saveQuizDraft,
   saveWorkspaceSnapshot,
   setLastActiveUid,
+  setLastStudiedLecture,
+  subscribeLastLectureChanges,
   subscribeLectureCompletionChanges,
+  subscribeMediaPositionChanges,
+  subscribeQuizDraftChanges,
   type WorkspaceSnapshot,
 } from './lib/offlineMedia';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -75,6 +90,7 @@ import type {
   Quiz,
   QuizSubmission,
   StudentProfile,
+  UserSyncState,
 } from './types/academy';
 
 interface ZulfiNavState {
@@ -194,6 +210,38 @@ function ZulfiAcademyApp() {
   const submissionsRef = useRef<QuizSubmission[]>([]);
   submissionsRef.current = submissions;
 
+  const deviceSessionIdRef = useRef<string>(
+    typeof window !== 'undefined' ? getDeviceSessionId() : 'dev'
+  );
+  const openedWithExplicitHashRef = useRef<boolean>(false);
+  const userNavigatedManuallyRef = useRef<boolean>(false);
+  const restoredCloudNavForUidRef = useRef<string | null>(null);
+  const userStateDocExistsRef = useRef<boolean | undefined>(undefined);
+  const userStateSyncDisabledRef = useRef<boolean>(false);
+  const applyingRemoteSyncRef = useRef<boolean>(false);
+  const lastNavUpdatedAtRef = useRef<number>(0);
+  const lastUploadedDigestRef = useRef<string>('');
+  const lastActiveQuizIdRef = useRef<string>('');
+  const syncFlushTimerRef = useRef<number | null>(null);
+  const lastMediaFlushAtRef = useRef<number>(0);
+  const pendingImmediateFlushRef = useRef<boolean>(false);
+
+  const seenNotificationIdsRef = useRef<Set<string>>(seenNotificationIds);
+  seenNotificationIdsRef.current = seenNotificationIds;
+  const supervisorCohortIdRef = useRef(supervisorCohortId);
+  supervisorCohortIdRef.current = supervisorCohortId;
+  const studentProfileRef = useRef(studentProfile);
+  studentProfileRef.current = studentProfile;
+  const cohortsRef = useRef(cohorts);
+  cohortsRef.current = cohorts;
+  const isAdminRef = useRef(isAdmin);
+  isAdminRef.current = isAdmin;
+  const adminUnlockedRef = useRef(adminUnlocked);
+  adminUnlockedRef.current = adminUnlocked;
+  const handleSupervisorSelectCohortRef = useRef<
+    ((nextCohortId: string) => Promise<void>) | null
+  >(null);
+
   const replaceNavState = useCallback(
     (updater: (prev: ZulfiNavState) => Partial<ZulfiNavState>) => {
       const prev = navStateRef.current;
@@ -233,6 +281,10 @@ function ZulfiAcademyApp() {
       }
       next.depth = prev.depth + 1;
       navStateRef.current = next;
+      if (!applyingRemoteSyncRef.current && !next.loginViewOpen && !next.accountModalOpen) {
+        userNavigatedManuallyRef.current = true;
+        lastNavUpdatedAtRef.current = Date.now();
+      }
       setNavState(next);
       try {
         window.history.pushState(next, '', buildNavHash(next));
@@ -245,6 +297,10 @@ function ZulfiAcademyApp() {
 
   const goBackNav = useCallback(
     (fallbackUpdater?: (prev: ZulfiNavState) => Partial<ZulfiNavState>) => {
+      if (!applyingRemoteSyncRef.current) {
+        userNavigatedManuallyRef.current = true;
+        lastNavUpdatedAtRef.current = Date.now();
+      }
       if (navStateRef.current.depth > 0) {
         window.history.back();
         return;
@@ -272,8 +328,25 @@ function ZulfiAcademyApp() {
         };
         navStateRef.current = restored;
         setNavState(restored);
+        if (
+          restored.lectureId ||
+          restored.quizId ||
+          restored.subject ||
+          restored.activeSection !== 'lectures'
+        ) {
+          openedWithExplicitHashRef.current = true;
+        }
       } else {
         const hashOverrides = parseNavHashTarget(window.location.hash);
+        if (
+          hashOverrides &&
+          (hashOverrides.lectureId ||
+            hashOverrides.quizId ||
+            hashOverrides.subject ||
+            (hashOverrides.activeSection && hashOverrides.activeSection !== 'lectures'))
+        ) {
+          openedWithExplicitHashRef.current = true;
+        }
         const initial: ZulfiNavState = {
           ...INITIAL_NAV_STATE,
           ...(hashOverrides || {}),
@@ -287,6 +360,10 @@ function ZulfiAcademyApp() {
     }
 
     const handlePopState = (event: PopStateEvent) => {
+      if (!applyingRemoteSyncRef.current) {
+        userNavigatedManuallyRef.current = true;
+        lastNavUpdatedAtRef.current = Date.now();
+      }
       const st = event.state as Partial<ZulfiNavState> | null;
       if (st && st.zulfiNav) {
         const restored: ZulfiNavState = {
@@ -891,6 +968,17 @@ function ZulfiAcademyApp() {
           setAuthReady(true);
         }
       } else {
+        if (syncFlushTimerRef.current !== null) {
+          window.clearTimeout(syncFlushTimerRef.current);
+          syncFlushTimerRef.current = null;
+        }
+        restoredCloudNavForUidRef.current = null;
+        userStateDocExistsRef.current = undefined;
+        userStateSyncDisabledRef.current = false;
+        userNavigatedManuallyRef.current = false;
+        lastNavUpdatedAtRef.current = 0;
+        lastUploadedDigestRef.current = '';
+        lastActiveQuizIdRef.current = '';
         clearLastActiveUid();
         hydratedUidRef.current = null;
         setUser(null);
@@ -1038,6 +1126,7 @@ function ZulfiAcademyApp() {
       notifMeta: nextMeta,
     });
   };
+  handleSupervisorSelectCohortRef.current = handleSupervisorSelectCohort;
 
   const handleSupervisorJoinCohort = async (cohortId: string) => {
     if (!user || !user.email) return;
@@ -1091,8 +1180,421 @@ function ZulfiAcademyApp() {
 
   const selectedSupervisorCohort =
     cohorts.find((c) => c.id === supervisorCohortId) || cohorts[0] || null;
+  const selectedSupervisorCohortIdRef = useRef('');
+  selectedSupervisorCohortIdRef.current = selectedSupervisorCohort?.id || '';
 
   const activePushCohortId = studentProfile?.cohortId || selectedSupervisorCohort?.id || '';
+
+  const buildLocalSyncPayload = useCallback(
+    (uid: string): Omit<UserSyncState, 'uid' | 'createdAt' | 'updatedAt'> => {
+      const curNav = navStateRef.current;
+      const effectiveCohortId =
+        studentProfileRef.current?.cohortId ||
+        supervisorCohortIdRef.current ||
+        selectedSupervisorCohortIdRef.current ||
+        '';
+      const lastLec = getLastStudiedLecture(uid, effectiveCohortId);
+      const completedLectures = getCompletedLecturesRawMap(uid);
+      const mediaState = getUserMediaState(uid);
+      const seenList = Array.from(seenNotificationIdsRef.current).slice(-200);
+
+      let activeQuizId = '';
+      let activeQuizAnswers: number[] = [];
+      let activeQuizStartedAtMs = 0;
+      const candidateQuizId =
+        (curNav.quizId && loadQuizDraft(curNav.quizId, uid) ? curNav.quizId : '') ||
+        lastActiveQuizIdRef.current ||
+        '';
+      if (candidateQuizId) {
+        const draft = loadQuizDraft(candidateQuizId, uid);
+        if (draft) {
+          activeQuizId = draft.quizId;
+          activeQuizAnswers = draft.answers;
+          activeQuizStartedAtMs = draft.startedAtMs;
+          lastActiveQuizIdRef.current = draft.quizId;
+        }
+      }
+
+      const safeSection: ActiveSection =
+        curNav.activeSection === 'admin' ||
+        curNav.activeSection === 'quizzes' ||
+        curNav.activeSection === 'grades'
+          ? curNav.activeSection
+          : 'lectures';
+
+      return {
+        lastSection: safeSection,
+        lastSubject: curNav.subject || '',
+        lastLectureId: curNav.lectureId || '',
+        lastQuizId: curNav.quizId || '',
+        lastCohortId: effectiveCohortId,
+        lastCourseLectureId: lastLec?.lectureId || '',
+        supervisorCohortId: supervisorCohortIdRef.current || '',
+        navUpdatedAt: lastNavUpdatedAtRef.current || Date.now(),
+        completedLectures,
+        mediaPositions: mediaState.positions,
+        mediaUpdatedAt: mediaState.updatedAt,
+        seenNotificationIds: seenList,
+        activeQuizId,
+        activeQuizAnswers,
+        activeQuizStartedAtMs,
+        lastDeviceId: deviceSessionIdRef.current,
+      };
+    },
+    []
+  );
+
+  const getSyncPayloadDigest = useCallback(
+    (payload: Omit<UserSyncState, 'uid' | 'createdAt' | 'updatedAt'>): string =>
+      JSON.stringify({
+        lastSection: payload.lastSection,
+        lastSubject: payload.lastSubject,
+        lastLectureId: payload.lastLectureId,
+        lastQuizId: payload.lastQuizId,
+        lastCohortId: payload.lastCohortId,
+        lastCourseLectureId: payload.lastCourseLectureId,
+        supervisorCohortId: payload.supervisorCohortId,
+        completedLectures: payload.completedLectures,
+        mediaPositions: payload.mediaPositions,
+        seenNotificationIds: payload.seenNotificationIds,
+        activeQuizId: payload.activeQuizId || '',
+        activeQuizAnswers: payload.activeQuizAnswers || [],
+        activeQuizStartedAtMs: payload.activeQuizStartedAtMs || 0,
+      }),
+    []
+  );
+
+  const flushCloudSync = useCallback(
+    async (uid: string) => {
+      if (
+        !uid ||
+        !navigator.onLine ||
+        userStateSyncDisabledRef.current ||
+        applyingRemoteSyncRef.current
+      ) {
+        return;
+      }
+      const payload = buildLocalSyncPayload(uid);
+      const digest = getSyncPayloadDigest(payload);
+      if (digest === lastUploadedDigestRef.current) return;
+
+      const status = await saveUserSyncState(uid, payload, userStateDocExistsRef.current);
+      if (status === 'ok') {
+        userStateDocExistsRef.current = true;
+        lastUploadedDigestRef.current = digest;
+      } else if (status === 'permission-denied') {
+        userStateSyncDisabledRef.current = true;
+      }
+    },
+    [buildLocalSyncPayload, getSyncPayloadDigest]
+  );
+
+  const scheduleCloudSync = useCallback(
+    (immediate = false) => {
+      const uid = user?.uid;
+      if (
+        !uid ||
+        !canViewPortal ||
+        applyingRemoteSyncRef.current ||
+        userStateSyncDisabledRef.current
+      ) {
+        return;
+      }
+      if (immediate) {
+        pendingImmediateFlushRef.current = true;
+        if (syncFlushTimerRef.current !== null) {
+          window.clearTimeout(syncFlushTimerRef.current);
+        }
+        syncFlushTimerRef.current = window.setTimeout(() => {
+          syncFlushTimerRef.current = null;
+          pendingImmediateFlushRef.current = false;
+          lastMediaFlushAtRef.current = Date.now();
+          void flushCloudSync(uid);
+        }, 400);
+        return;
+      }
+
+      if (pendingImmediateFlushRef.current || syncFlushTimerRef.current !== null) {
+        return;
+      }
+      const elapsed = Date.now() - lastMediaFlushAtRef.current;
+      const delay = elapsed >= 12_000 ? 800 : 12_000 - elapsed;
+      syncFlushTimerRef.current = window.setTimeout(() => {
+        syncFlushTimerRef.current = null;
+        lastMediaFlushAtRef.current = Date.now();
+        void flushCloudSync(uid);
+      }, delay);
+    },
+    [canViewPortal, flushCloudSync, user?.uid]
+  );
+
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!uid || !canViewPortal || userStateSyncDisabledRef.current) return;
+
+    let active = true;
+    const unsubscribeCloud = subscribeUserSyncState(
+      uid,
+      (remote, exists) => {
+        if (!active) return;
+        userStateDocExistsRef.current = exists;
+        const isInitialSnapshot = restoredCloudNavForUidRef.current !== uid;
+        restoredCloudNavForUidRef.current = uid;
+
+        if (!exists || !remote) {
+          const localPayload = buildLocalSyncPayload(uid);
+          const hasLocalData =
+            Object.keys(localPayload.completedLectures).length > 0 ||
+            Object.keys(localPayload.mediaPositions).length > 0 ||
+            localPayload.seenNotificationIds.length > 0 ||
+            Boolean(localPayload.lastCourseLectureId) ||
+            Boolean(localPayload.activeQuizId);
+          if (hasLocalData || userNavigatedManuallyRef.current) {
+            scheduleCloudSync(true);
+          }
+          return;
+        }
+
+        applyingRemoteSyncRef.current = true;
+        let shouldUploadMerged = false;
+
+        try {
+          const fromOtherDevice = remote.lastDeviceId !== deviceSessionIdRef.current;
+
+          const lecMerge = mergeRemoteCompletedLectures(uid, remote.completedLectures);
+          if (lecMerge.changedLocal) {
+            setCompletedLectureIds(getCompletedLectureIds(uid));
+          }
+          if (lecMerge.needsUpload) shouldUploadMerged = true;
+
+          const mediaMerge = mergeRemoteMediaPositions(
+            uid,
+            remote.mediaPositions,
+            remote.mediaUpdatedAt
+          );
+          if (mediaMerge.needsUpload) shouldUploadMerged = true;
+
+          const remoteSeen = Array.isArray(remote.seenNotificationIds)
+            ? remote.seenNotificationIds
+            : [];
+          if (remoteSeen.length > 0) {
+            setSeenNotificationIds((prev) => {
+              let added = false;
+              const next = new Set(prev);
+              for (const id of remoteSeen) {
+                if (id && !next.has(id)) {
+                  next.add(id);
+                  added = true;
+                }
+              }
+              if (!added) return prev;
+              try {
+                localStorage.setItem(
+                  `zulfi_seen_notifs_${uid}`,
+                  JSON.stringify(Array.from(next).slice(-200))
+                );
+              } catch {
+                // Ignore storage quota errors
+              }
+              return next;
+            });
+          }
+
+          const targetCohortId =
+            studentProfileRef.current?.cohortId ||
+            remote.lastCohortId ||
+            supervisorCohortIdRef.current ||
+            '';
+          if (targetCohortId && remote.lastCourseLectureId) {
+            const localLast = getLastStudiedLecture(uid, targetCohortId);
+            const remoteNavAt = remote.navUpdatedAt || 0;
+            if (!localLast || remoteNavAt > (localLast.updatedAt || 0)) {
+              setLastStudiedLecture(uid, targetCohortId, remote.lastCourseLectureId, {
+                fromRemote: true,
+                updatedAt: remoteNavAt || Date.now(),
+              });
+            } else if ((localLast.updatedAt || 0) > remoteNavAt) {
+              shouldUploadMerged = true;
+            }
+          }
+
+          if (
+            isAdminRef.current &&
+            adminUnlockedRef.current &&
+            remote.supervisorCohortId &&
+            remote.supervisorCohortId !== supervisorCohortIdRef.current &&
+            cohortsRef.current.some((c) => c.id === remote.supervisorCohortId)
+          ) {
+            void handleSupervisorSelectCohortRef.current?.(remote.supervisorCohortId);
+          }
+
+          if (remote.activeQuizId && Array.isArray(remote.activeQuizAnswers)) {
+            const alreadySubmitted = submissionsRef.current.some(
+              (s) => s.quizId === remote.activeQuizId
+            );
+            if (!alreadySubmitted) {
+              const localDraft = loadQuizDraft(remote.activeQuizId, uid);
+              const remoteTs = remote.navUpdatedAt || 0;
+              if (!localDraft || remoteTs > (localDraft.updatedAtMs || 0)) {
+                lastActiveQuizIdRef.current = remote.activeQuizId;
+                saveQuizDraft(
+                  remote.activeQuizId,
+                  uid,
+                  remote.activeQuizAnswers,
+                  remote.activeQuizStartedAtMs || Date.now(),
+                  { fromRemote: true, updatedAtMs: remoteTs || Date.now() }
+                );
+              }
+            }
+          } else if (remote.activeQuizId === '' && fromOtherDevice) {
+            const draftQuizToClear =
+              lastActiveQuizIdRef.current || navStateRef.current.quizId || '';
+            if (draftQuizToClear) {
+              const localDraft = loadQuizDraft(draftQuizToClear, uid);
+              if (localDraft && (remote.navUpdatedAt || 0) > (localDraft.updatedAtMs || 0)) {
+                clearQuizDraft(draftQuizToClear, uid, { fromRemote: true });
+                lastActiveQuizIdRef.current = '';
+                void listSubmissionsForStudent(uid, true)
+                  .then((subs) => setSubmissions(subs))
+                  .catch(() => {});
+              }
+            }
+          }
+
+          const remoteNavAt = remote.navUpdatedAt || 0;
+          const shouldRestoreInitial =
+            isInitialSnapshot &&
+            !openedWithExplicitHashRef.current &&
+            !userNavigatedManuallyRef.current &&
+            remoteNavAt > 0;
+          const shouldMirrorLiveUpdate =
+            !isInitialSnapshot &&
+            fromOtherDevice &&
+            remoteNavAt > lastNavUpdatedAtRef.current &&
+            !navStateRef.current.accountModalOpen &&
+            (document.visibilityState === 'hidden' || !navStateRef.current.quizId);
+
+          if (shouldRestoreInitial || shouldMirrorLiveUpdate) {
+            const safeSection: ActiveSection =
+              remote.lastSection === 'admin'
+                ? isAdminRef.current && adminUnlockedRef.current
+                  ? 'admin'
+                  : 'lectures'
+                : remote.lastSection === 'quizzes' || remote.lastSection === 'grades'
+                ? remote.lastSection
+                : 'lectures';
+            lastNavUpdatedAtRef.current = remoteNavAt;
+            replaceNavState(() => ({
+              activeSection: safeSection,
+              subject: remote.lastSubject || null,
+              lectureId: remote.lastLectureId || null,
+              quizId: remote.lastQuizId || null,
+            }));
+            if (safeSection === 'grades' || safeSection === 'quizzes') {
+              void listSubmissionsForStudent(uid, true)
+                .then((subs) => setSubmissions(subs))
+                .catch(() => {});
+            }
+          }
+        } finally {
+          const settledPayload = buildLocalSyncPayload(uid);
+          lastUploadedDigestRef.current = getSyncPayloadDigest(settledPayload);
+          window.setTimeout(() => {
+            applyingRemoteSyncRef.current = false;
+          }, 0);
+        }
+
+        if (shouldUploadMerged) {
+          window.setTimeout(() => {
+            scheduleCloudSync(true);
+          }, 50);
+        }
+      },
+      () => {
+        userStateSyncDisabledRef.current = true;
+      }
+    );
+
+    const unsubCompletion = subscribeLectureCompletionChanges((detail) => {
+      if (!detail || detail.uid !== uid || detail.fromRemote) return;
+      scheduleCloudSync(true);
+    });
+    const unsubMedia = subscribeMediaPositionChanges((detail) => {
+      if (!detail || detail.uid !== uid || detail.fromRemote) return;
+      scheduleCloudSync(Boolean(detail.flushCloud));
+    });
+    const unsubLastLec = subscribeLastLectureChanges((detail) => {
+      if (!detail || detail.uid !== uid || detail.fromRemote) return;
+      lastNavUpdatedAtRef.current = Date.now();
+      scheduleCloudSync(true);
+    });
+    const unsubQuizDraft = subscribeQuizDraftChanges((detail) => {
+      if (!detail || detail.uid !== uid || detail.fromRemote) return;
+      if (detail.active === false) {
+        if (lastActiveQuizIdRef.current === detail.quizId) {
+          lastActiveQuizIdRef.current = '';
+        }
+      } else if (detail.quizId) {
+        lastActiveQuizIdRef.current = detail.quizId;
+      }
+      lastNavUpdatedAtRef.current = Date.now();
+      scheduleCloudSync(true);
+    });
+
+    const handlePageFlush = () => {
+      if (document.visibilityState && document.visibilityState !== 'hidden') return;
+      void flushCloudSync(uid);
+    };
+    const handlePageHide = () => {
+      void flushCloudSync(uid);
+    };
+
+    document.addEventListener('visibilitychange', handlePageFlush);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      active = false;
+      unsubscribeCloud();
+      unsubCompletion();
+      unsubMedia();
+      unsubLastLec();
+      unsubQuizDraft();
+      document.removeEventListener('visibilitychange', handlePageFlush);
+      window.removeEventListener('pagehide', handlePageHide);
+      if (syncFlushTimerRef.current !== null) {
+        window.clearTimeout(syncFlushTimerRef.current);
+        syncFlushTimerRef.current = null;
+      }
+    };
+  }, [
+    buildLocalSyncPayload,
+    canViewPortal,
+    flushCloudSync,
+    getSyncPayloadDigest,
+    replaceNavState,
+    scheduleCloudSync,
+    user?.uid,
+  ]);
+
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!uid || !canViewPortal || applyingRemoteSyncRef.current) return;
+    if (hydratedUidRef.current !== uid) return;
+    if (restoredCloudNavForUidRef.current !== uid && !userNavigatedManuallyRef.current) {
+      return;
+    }
+    scheduleCloudSync(true);
+  }, [
+    canViewPortal,
+    navState.activeSection,
+    navState.lectureId,
+    navState.quizId,
+    navState.subject,
+    scheduleCloudSync,
+    seenNotificationIds,
+    supervisorCohortId,
+    user?.uid,
+  ]);
 
   useEffect(() => {
     if (!canViewPortal) return;
