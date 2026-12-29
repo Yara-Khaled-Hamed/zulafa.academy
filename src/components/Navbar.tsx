@@ -176,7 +176,7 @@ export function Navbar({
         <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           {hasSocialLinks && !showStudentLinks && (
             <div
-              className="flex items-center gap-0.5 shrink-0"
+              className="flex items-center gap-1.5 shrink-0"
               aria-label="صفحات الأكاديمية"
             >
               {facebookUrl && (
@@ -186,11 +186,17 @@ export function Navbar({
                   rel="noopener noreferrer"
                   aria-label="صفحة أكاديمية زلفى على فيسبوك"
                   title="صفحة فيسبوك"
-                  className="inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-lg text-[#B07D18] hover:text-[#8F630F] hover:bg-[#C89020]/12 transition-colors shrink-0"
+                  className="inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 w-8 sm:w-auto sm:px-2.5 rounded-lg bg-[#C89020]/10 text-[#9E6B0D] hover:text-[#7A5209] hover:bg-[#C89020]/20 transition-colors whitespace-nowrap shrink-0"
                 >
-                  <svg className="w-[15px] h-[15px] fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                  <svg className="w-4 h-4 sm:w-[17px] sm:h-[17px] fill-current text-[#B07D18] shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M22 12c0-5.52-4.48-10-10-10S2 6.48 2 12c0 4.84 3.44 8.87 8 9.8V15H8v-3h2V9.5C10 7.57 11.57 6 13.5 6H16v3h-2c-.55 0-1 .45-1 1v2h3v3h-3v6.95c5.05-.5 9-4.76 9-9.95z" />
                   </svg>
+                  <span className="hidden sm:inline md:hidden lg:inline text-[11px] font-semibold">
+                    صفحة فيسبوك
+                  </span>
+                  <span className="hidden md:inline lg:hidden text-[11px] font-semibold">
+                    فيسبوك
+                  </span>
                 </a>
               )}
               {youtubeUrl && (
@@ -200,14 +206,20 @@ export function Navbar({
                   rel="noopener noreferrer"
                   aria-label="قناة أكاديمية زلفى على يوتيوب"
                   title="قناة يوتيوب"
-                  className="inline-flex items-center justify-center w-7 h-7 sm:w-9 sm:h-9 rounded-lg text-[#B07D18] hover:text-[#8F630F] hover:bg-[#C89020]/12 transition-colors shrink-0"
+                  className="inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 w-8 sm:w-auto sm:px-2.5 rounded-lg bg-[#C89020]/10 text-[#9E6B0D] hover:text-[#7A5209] hover:bg-[#C89020]/20 transition-colors whitespace-nowrap shrink-0"
                 >
-                  <svg className="w-[16px] h-[16px] fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                  <svg className="w-[18px] h-[18px] sm:w-[19px] sm:h-[19px] fill-current text-[#B07D18] shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M23.5 6.2a3.02 3.02 0 0 0-2.12-2.14C19.52 3.55 12 3.55 12 3.55s-7.52 0-9.38.51A3.02 3.02 0 0 0 .5 6.2 31.3 31.3 0 0 0 0 12a31.3 31.3 0 0 0 .5 5.8 3.02 3.02 0 0 0 2.12 2.14c1.86.51 9.38.51 9.38.51s7.52 0 9.38-.51a3.02 3.02 0 0 0 2.12-2.14A31.3 31.3 0 0 0 24 12a31.3 31.3 0 0 0-.5-5.8zM9.6 15.6V8.4L15.8 12l-6.2 3.6z" />
                   </svg>
+                  <span className="hidden sm:inline md:hidden lg:inline text-[11px] font-semibold">
+                    قناة يوتيوب
+                  </span>
+                  <span className="hidden md:inline lg:hidden text-[11px] font-semibold">
+                    يوتيوب
+                  </span>
                 </a>
               )}
-              <span className="hidden sm:block w-px h-4 bg-[#E8DFC8] mx-1.5" aria-hidden="true" />
+              <span className="hidden sm:block w-px h-5 bg-[#E8DFC8] mx-1" aria-hidden="true" />
             </div>
           )}
 
