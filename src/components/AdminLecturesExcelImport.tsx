@@ -305,8 +305,8 @@ export function AdminLecturesExcelImport({
       const lecturerIdx = findCol(['محاضر', 'شيخ', 'استاذ', 'lecturer']);
       const releaseIdx = findCol(['موعد', 'نزول', 'تاريخ', 'وقت', 'date', 'release']);
       const audioIdx = findCol(['صوت', 'صوتي', 'تسجيل', 'audio', 'mp3']);
-      const pdfIdx = findCol(['pdf', 'ملف', 'مذكره', 'مرفق', 'ملخص pdf']);
-      const videoIdx = findCol(['فيديو', 'مرئي', 'يوتيوب', 'video']);
+      const pdfIdx = findCol(['pdf', 'ملف', 'مذكره', 'مرفق', 'ملخص pdf', 'تيرابوكس', 'terabox']);
+      const videoIdx = findCol(['فيديو', 'مرئي', 'يوتيوب', 'video', 'تيرابوكس', 'terabox']);
       const durationIdx = findCol(['مده', 'دقائق', 'duration']);
 
       if (titleIdx === -1 || subjectIdx === -1) {

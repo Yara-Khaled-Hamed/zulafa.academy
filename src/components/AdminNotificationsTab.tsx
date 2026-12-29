@@ -156,24 +156,25 @@ export function AdminNotificationsTab({
   const refreshChannelData = useCallback(async () => {
     try {
       const uid = auth.currentUser?.uid || '';
+      const supportNow = getPushSupportInfo();
       const cachedPushState = uid ? readLocalPushSyncState(uid) : null;
       const syncCohortId =
         targetCohortId !== 'all' ? targetCohortId : cachedPushState?.cohortId || cohorts[0]?.id || '';
       if (
+        supportNow.isStandalone &&
         uid &&
         syncCohortId &&
-        getPushSupportInfo().permission === 'granted' &&
+        supportNow.permission === 'granted' &&
         !cachedPushState?.explicitlyDisabled
       ) {
         await syncPushSubscriptionIfGranted({ uid, cohortId: syncCohortId }).catch(() => {});
       }
 
-      const [, activeCount, totalStudents, keyInfo, deviceStatus] = await Promise.all([
-        listAllLectures().catch(() => [] as Lecture[]),
+      const [activeCount, totalStudents, keyInfo, deviceStatus] = await Promise.all([
         countPushSubscriptionsForCohort('all'),
         countRegisteredStudents('all'),
         fetchServerVapidPublicKeyDetailed(),
-        uid ? getMyDevicePushStatus(uid) : Promise.resolve(null),
+        uid && supportNow.isStandalone ? getMyDevicePushStatus(uid) : Promise.resolve(null),
       ]);
       setSubCount(activeCount);
       setRegisteredCount(totalStudents);
@@ -186,9 +187,7 @@ export function AdminNotificationsTab({
         setServerKeyStatus(null);
         setServerKeyError(keyInfo.errorReason);
       }
-      if (deviceStatus) {
-        setMyDeviceStatus(deviceStatus);
-      }
+      setMyDeviceStatus(deviceStatus);
     } catch {
       // Non-blocking refresh
     }
@@ -816,8 +815,8 @@ export function AdminNotificationsTab({
         )}
       </div>
 
-      {/* Admin's own device push status & activation card */}
-      {myDeviceStatus && (
+      {/* Admin's own device push status & activation card (installed app only) */}
+      {myDeviceStatus && myDeviceStatus.isStandalone && (
         <div
           className={`rounded-xl border p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
             myDeviceStatus.readyForBackgroundPush || myDeviceStatus.hasAnyActiveSubscription

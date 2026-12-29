@@ -371,14 +371,80 @@ export function formatRemainingTime(targetMs: number, nowMs: number): string {
   return `${minutes} دقيقة`;
 }
 
-export function normalizeExternalUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^(t\.me|telegram\.me|youtube\.com|youtu\.be|drive\.google\.com|docs\.google\.com|dropbox\.com|www\.dropbox\.com)/i.test(trimmed)) {
-    return `https://${trimmed}`;
+export function isSafeHttpUrl(rawUrl: string): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
   }
-  return trimmed;
+}
+
+export function isExternalQuiz(quiz: { externalUrl?: string; questions?: unknown[] }): boolean {
+  return Boolean(quiz.externalUrl && isSafeHttpUrl(quiz.externalUrl) && (!quiz.questions || quiz.questions.length === 0));
+}
+
+export function normalizeExternalUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) return '';
+  if (/^https?:\/\//i.test(trimmed)) {
+    return isSafeHttpUrl(trimmed) ? trimmed : '';
+  }
+  if (
+    /^(www\.)?(t\.me|telegram\.me|youtube\.com|youtu\.be|facebook\.com|fb\.com|fb\.watch|m\.facebook\.com|drive\.google\.com|docs\.google\.com|forms\.gle|dropbox\.com|terabox\.com|1024terabox\.com|teraboxapp\.com|teraboxlink\.com|terasharelink\.com|4funbox\.com|mirrobox\.com|nephobox\.com|freeterabox\.com|momerybox\.com|tibibox\.com|terabox\.app)/i.test(
+      trimmed
+    )
+  ) {
+    const candidate = `https://${trimmed}`;
+    return isSafeHttpUrl(candidate) ? candidate : '';
+  }
+  return '';
+}
+
+const TERABOX_HOSTS = [
+  'terabox.com',
+  '1024terabox.com',
+  'teraboxapp.com',
+  'teraboxlink.com',
+  'terasharelink.com',
+  '4funbox.com',
+  'mirrobox.com',
+  'nephobox.com',
+  'freeterabox.com',
+  'momerybox.com',
+  'tibibox.com',
+  'terabox.app',
+  '1024tera.com',
+  'teraboxshare.com',
+];
+
+export function parseTeraboxUrl(rawUrl: string): {
+  isTerabox: boolean;
+  openUrl: string;
+  shareCode: string;
+} {
+  const normalized = normalizeExternalUrl(rawUrl);
+  if (!normalized) return { isTerabox: false, openUrl: '', shareCode: '' };
+  try {
+    const parsed = new URL(normalized);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const isMatch = TERABOX_HOSTS.some((domain) => host === domain || host.endsWith(`.${domain}`));
+    if (!isMatch) {
+      return { isTerabox: false, openUrl: normalized, shareCode: '' };
+    }
+    const shareMatch = parsed.pathname.match(/\/s\/([a-zA-Z0-9_\-]+)/);
+    const shareCode = shareMatch?.[1] || parsed.searchParams.get('surl') || '';
+    return {
+      isTerabox: true,
+      openUrl: normalized,
+      shareCode,
+    };
+  } catch {
+    return { isTerabox: false, openUrl: normalized, shareCode: '' };
+  }
 }
 
 export function sanitizeEmailInput(raw: string): string {
@@ -666,12 +732,17 @@ function normalizeGoogleDocsEmbedUrl(rawUrl: string): string | null {
 }
 
 export function getEmbedVideoInfo(rawUrl: string): {
-  kind: 'iframe' | 'video' | 'telegram-embed' | 'telegram-link' | 'link';
+  kind: 'iframe' | 'video' | 'telegram-embed' | 'telegram-link' | 'terabox' | 'link';
   src: string;
   openUrl: string;
 } {
   const normalized = normalizeDropboxRawUrl(normalizeExternalUrl(rawUrl));
   if (!normalized) return { kind: 'link', src: '', openUrl: '' };
+
+  const terabox = parseTeraboxUrl(normalized);
+  if (terabox.isTerabox) {
+    return { kind: 'terabox', src: terabox.openUrl, openUrl: terabox.openUrl };
+  }
 
   const tg = parseTelegramUrl(normalized);
   if (tg.isTelegram) {
@@ -736,7 +807,7 @@ export function getMaterialTypeLabel(type: string): string {
 }
 
 export interface AudioUrlInfo {
-  kind: 'audio' | 'drive' | 'telegram-embed' | 'telegram-link';
+  kind: 'audio' | 'drive' | 'telegram-embed' | 'telegram-link' | 'terabox';
   streamUrl: string;
   downloadUrl: string;
   embedUrl: string;
@@ -747,6 +818,17 @@ export interface AudioUrlInfo {
 
 export function getAudioUrlInfo(rawUrl: string): AudioUrlInfo {
   const normalized = normalizeDropboxRawUrl(normalizeExternalUrl(rawUrl));
+  const terabox = parseTeraboxUrl(normalized);
+  if (terabox.isTerabox) {
+    return {
+      kind: 'terabox',
+      streamUrl: '',
+      downloadUrl: terabox.openUrl,
+      embedUrl: '',
+      isDriveIframe: false,
+      drivePreviewUrl: '',
+    };
+  }
   const driveId = extractGoogleDriveFileId(normalized);
   if (driveId) {
     const preview = `https://drive.google.com/file/d/${driveId}/preview`;
@@ -790,8 +872,20 @@ export function getPdfUrlInfo(rawUrl: string): {
   originalUrl: string;
   isTelegramPrivate: boolean;
   isTelegramEmbed: boolean;
+  isTerabox?: boolean;
 } {
   const normalized = normalizeDropboxRawUrl(normalizeExternalUrl(rawUrl));
+  const terabox = parseTeraboxUrl(normalized);
+  if (terabox.isTerabox) {
+    return {
+      embedUrl: '',
+      downloadUrl: terabox.openUrl,
+      originalUrl: terabox.openUrl,
+      isTelegramPrivate: false,
+      isTelegramEmbed: false,
+      isTerabox: true,
+    };
+  }
   const driveId = extractGoogleDriveFileId(normalized);
   if (driveId) {
     return {

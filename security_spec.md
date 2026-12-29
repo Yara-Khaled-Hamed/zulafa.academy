@@ -1,27 +1,29 @@
-# Security Specification — Zulfi Sharia Academy (أكاديمية زلفي للعلم الشرعي)
+# Security Specification — Zulfi Sharia Academy (أكاديمية زلفى للعلم الشرعي)
 
 ## 1. Data Invariants
-1. **Verified Identity & Anti-Spoofing**: Every write requires `request.auth != null` and `request.auth.token.email_verified == true`. A user cannot set `uid`, `studentId`, or `createdBy` to another UID.
-2. **Self-Assigned Role Prevention**: Students cannot create records in `/admins/{adminId}` or set `status: 'suspended'` or modify `status` on their own `/students/{studentId}` record. Only the bootstrapped admin (`mustafa.social.try@gmail.com`) or existing admins can manage `/admins`, `/cohorts`, `/lectures`, and `/quizzes`.
-3. **PII Isolation**: `/students/{studentId}` holds student `email` and `pinHash`. Only the owning student (`request.auth.uid == studentId`) or an admin can `get` or `list` `/students`.
-4. **Cohort Scoping & Relational Integrity**: Every `Lecture`, `Quiz`, and `Student` must reference an existing `Cohort` via `exists()`. Students can only list/read `lectures` and `quizzes` belonging to their enrolled `cohortId` where `isPublished == true`.
-5. **Server-Enforced Quiz Window**: A student can create a `quizSubmissions/{submissionId}` only when `request.time >= quiz.openTimestamp && request.time <= quiz.closeTimestamp`, the quiz belongs to the student's active cohort, and `submittedAt == request.time`. Submissions are immutable for students after creation.
-6. **Strict Schema & Bounds**: All strings have explicit `.size()` caps, IDs match `^[a-zA-Z0-9_\-]+$`, arrays (`materials`, `questions`, `answers`) have bounded sizes and element type checks, and no extra shadow fields are permitted (`hasOnly()`).
-7. **Push Token Isolation & Server-Only Dispatch Logs**: `/pushSubscriptions/{subscriptionId}` tokens can only be read, created, updated, or deleted by their owning `uid` (active student matching their cohort, or admin). `/notificationLogs/{logId}` cannot be written from client SDKs (`allow write: if false`).
-8. **Cross-Device Sync State Isolation**: `/userStates/{userId}` can only be read (`get`), created, updated, or deleted by `request.auth.uid == userId`, with `allow list: if false` and bounded schema limits.
+1. **Identity & Anti-Spoofing**: Every write requires `request.auth != null`. A user cannot set `uid`, `studentId`, or `createdBy` to another UID.
+2. **Primary Admin vs. Follow-Up Supervisor Isolation**:
+   - Primary admins (`role: 'primary'` or bootstrapped owner `yarakhaledweschool@gmail.com`) have full read/write access across cohorts, lectures, quizzes, students, pre-enrolled entries, quiz submissions, notifications, and social settings.
+   - Follow-up supervisors (`role: 'supervisor'`) are strictly **read-only** on `students`, `preEnrolledStudents`, and `quizSubmissions`, and can ONLY access documents whose numeric `studentNumber` lies within `[assignedRangeStart, assignedRangeEnd]` (and whose `cohortId` matches `assignedCohortId` when configured).
+   - The authoritative role and assigned range come from `/adminEmails/{email}` (writable only by the bootstrapped owner); supervisors cannot self-elevate or widen their own range in `/admins/{uid}`.
+3. **Student Self-Update Lock**: Students can update only `['fullName', 'phone', 'pinHash', 'mustChangePassword', 'updatedAt']` on their own `/students/{uid}` record. They cannot alter `cohortId`, `cohortName`, `studentNumber`, or `status`.
+4. **Safe URL Validation**: Lecture media URLs (`videoUrl`, `audioUrl`, `materials[0].url`), optional quiz `externalUrl`, and public social links (`/settings/social`) must be empty or begin with `http://` or `https://` (`<= 500` chars).
+5. **Optional External Quiz Links**: A quiz may omit built-in questions (`questions: []`) **only** when a valid `externalUrl` is set. Otherwise, at least one valid question is required.
+6. **Public Social Settings Protection**: `/settings/social` allows public `get` (never `list`) for displaying Facebook and YouTube links on the landing page, while writes require `isPrimaryAdmin()` and valid HTTP/HTTPS URLs.
+7. **Server-Enforced Quiz Window**: Students can create `/quizSubmissions/{submissionId}` only inside `[openTimestamp, closeTimestamp]`, scoped to their active cohort, with `submittedAt == request.time`, and cannot modify or delete submissions afterward.
+8. **Push Token & Notification Log Isolation**: `/pushSubscriptions/{id}` are isolated per owner `uid` or `isPrimaryAdmin()`. `/notificationLogs/{id}` are read-only for `isPrimaryAdmin()` (`allow write: if false`).
+9. **Cross-Device Sync State Isolation**: `/userStates/{userId}` allows owner-only `get`/write with `allow list: if false`.
 
-## 2. The "Dirty Dozen" Adversarial Payloads (Expected: PERMISSION_DENIED)
-1. **Unverified Email Spoof**: User with `email: "mustafa.social.try@gmail.com"` and `email_verified: false` tries to create a cohort.
-2. **Privilege Escalation on Student Signup**: Student creates `/students/{uid}` with extra field `isAdmin: true` or `role: "admin"`.
-3. **Self-Creation of Admin Doc**: Student creates `/admins/{uid}` claiming admin role.
-4. **Cross-Student PII Read**: Student A tries to `get` `/students/{studentB_uid}` or `list` `/students` without being admin.
-5. **Cross-Cohort Lecture Scrape**: Active Student in `cohort-1` tries to `list` `/lectures` with `where('cohortId', '==', 'cohort-2')`.
-6. **Unpublished Lecture Access**: Active Student tries to `get` a lecture in their cohort where `isPublished == false`.
-7. **Quiz Submission Before Open Time**: Student submits to `/quizSubmissions/q1_uid` when `request.time < quiz.openTimestamp`.
-8. **Quiz Submission After Close Time**: Student submits to `/quizSubmissions/q1_uid` when `request.time > quiz.closeTimestamp`.
-9. **Grade Tampering (Post-Submit Update)**: Student tries to `update` their existing `/quizSubmissions/q1_uid` to change `score` from `60` to `100`.
-10. **Orphaned Lecture Creation**: Admin tries to create a lecture with non-existent `cohortId: "fake-cohort-999"`.
-11. **Path ID Poisoning**: Attacker tries to create `/students/invalid..id/..` or a 500-char document ID.
-12. **Timestamp Forgery**: Student tries to create `/quizSubmissions/q1_uid` with a backdated `submittedAt` timestamp different from `request.time`.
-13. **Cross-User Push Token Theft / Forgery**: Student A tries to read/delete Student B's `/pushSubscriptions/{id}`, register a token for `cohort-2`, or write to `/notificationLogs/{id}`.
-14. **Cross-User Sync State Hijack**: Student A tries to read or overwrite Student B's `/userStates/student-b` or `list` `/userStates`.
+## 2. Adversarial Scenarios (Expected: PERMISSION_DENIED)
+1. **Unauthenticated Write**: Anonymous user attempts to write to `/cohorts`, `/lectures`, or `/settings/social`.
+2. **Student Privilege Escalation**: Student writes extra field `isAdmin: true` or creates `/admins/{uid}`.
+3. **Follow-Up Supervisor Self-Elevation**: Supervisor tries to update their own `/admins/{uid}` document to change `role` to `'primary'` or widen `assignedRangeEnd`.
+4. **Follow-Up Supervisor Out-of-Range Read**: Supervisor assigned `1..50` tries to `get` a student or submission with `studentNumber: 51` or missing `studentNumber`.
+5. **Follow-Up Supervisor Write Attempt**: Supervisor tries to delete/edit a student, cohort, lecture, quiz, or `/settings/social`.
+6. **Student Cohort Hijack**: Active student tries to update their own `cohortId` or `studentNumber` in `/students/{uid}`.
+7. **Unsafe URL Injection**: Admin or attacker submits `javascript:alert(1)` in `lecture.videoUrl`, `quiz.externalUrl`, or `settings/social.facebookUrl`.
+8. **Empty Built-In Quiz Without External Link**: Admin tries to create a quiz with `questions: []` and no `externalUrl`.
+9. **Cross-Student PII Read**: Student A tries to `get` `/students/{studentB_uid}` or `list` `/students`.
+10. **Cross-Cohort Lecture Scrape / Unpublished Access**: Student in `cohort-1` tries to read `cohort-2` or unpublished lectures.
+11. **Quiz Submission Outside Window or Timestamp Forgery**: Student submits before `openTimestamp`, after `closeTimestamp`, or with backdated `submittedAt`.
+12. **Cross-User Push Token / Sync State Hijack**: Student A tries to read/overwrite Student B's `/pushSubscriptions` or `/userStates`.

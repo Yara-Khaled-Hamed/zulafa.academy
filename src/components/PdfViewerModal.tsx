@@ -247,6 +247,21 @@ export function PdfViewerModal({ title, url, onClose }: PdfViewerModalProps) {
             <div className="bg-white border border-[#E8DFC8] rounded-xl px-6 py-4 text-sm text-slate-600">
               جارٍ تجهيز الملف للعرض داخل الموقع...
             </div>
+          ) : pdf.isTerabox ? (
+            <div className="max-w-md bg-white border border-[#E8DFC8] rounded-xl p-6 text-center space-y-4">
+              <p className="text-sm text-slate-700 leading-relaxed">
+                هذا الملف محفوظ على <span className="font-bold text-[#082E23]">TeraBox</span>؛ اضغط بالأسفل لفتحه أو تحميله مباشرة من تيرابوكس.
+              </p>
+              <a
+                href={pdf.originalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0F5A45] text-white text-sm font-medium rounded-lg hover:bg-[#0B4635]"
+              >
+                <span>فتح الملف على TeraBox</span>
+                <ExternalLink className="w-4 h-4" />
+              </a>
+            </div>
           ) : pdf.isTelegramPrivate || !activeEmbedUrl ? (
             <div className="max-w-md bg-white border border-[#E8DFC8] rounded-xl p-6 text-center space-y-4">
               <p className="text-sm text-slate-700 leading-relaxed">

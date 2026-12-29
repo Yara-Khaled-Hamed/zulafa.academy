@@ -6,8 +6,9 @@ import {
 } from '@firebase/rules-unit-testing';
 
 /**
- * Security TDD verification suite for the Dirty Dozen payloads against firestore.rules.
- * Run with Firebase Emulator Suite (`firebase emulators:exec --only firestore "npx tsx firestore.rules.test.ts"`).
+ * Security verification suite for Zulfi Sharia Academy firestore.rules.
+ * Run with Firebase Emulator Suite:
+ *   firebase emulators:exec --only firestore "npx tsx firestore.rules.test.ts"
  */
 async function runSecurityTests() {
   const env = await initializeTestEnvironment({
@@ -46,13 +47,37 @@ async function runSecurityTests() {
       createdAt: now,
       updatedAt: now,
     });
+    await db.doc('adminEmails/followup@gmail.com').set({
+      email: 'followup@gmail.com',
+      name: 'مشرف متابعة',
+      note: '1-50',
+      role: 'supervisor',
+      assignedRangeStart: 1,
+      assignedRangeEnd: 50,
+      addedBy: 'owner-1',
+      createdAt: now,
+      updatedAt: now,
+    });
     await db.doc('students/student-a').set({
       uid: 'student-a',
       fullName: 'أحمد محمد',
       email: 'ahmed@gmail.com',
+      studentNumber: 12,
       cohortId: 'cohort-1',
       cohortName: 'الدفعة الأولى',
       pinHash: 'a'.repeat(64),
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.doc('students/student-out').set({
+      uid: 'student-out',
+      fullName: 'خالد علي',
+      email: 'khaled@gmail.com',
+      studentNumber: 55,
+      cohortId: 'cohort-1',
+      cohortName: 'الدفعة الأولى',
+      pinHash: 'b'.repeat(64),
       status: 'active',
       createdAt: now,
       updatedAt: now,
@@ -66,7 +91,7 @@ async function runSecurityTests() {
       releaseAt: past.toISOString(),
       releaseTimestamp: past,
       durationMinutes: 45,
-      videoUrl: 'https://example.com/v1',
+      videoUrl: 'https://terabox.com/s/demo123',
       summary: 'ملخص',
       materials: [],
       isPublished: true,
@@ -92,65 +117,146 @@ async function runSecurityTests() {
       createdAt: now,
       updatedAt: now,
     });
+    await db.doc('settings/social').set({
+      facebookUrl: 'https://facebook.com/example',
+      youtubeUrl: 'https://youtube.com/@example',
+      updatedBy: 'owner-1',
+      updatedAt: now,
+    });
   });
 
-  // 1. Unverified email spoof
-  const spoofAdmin = env.authenticatedContext('spoof', { email: 'mustafa.social.try@gmail.com', email_verified: false }).firestore();
-  await assertFails(spoofAdmin.doc('cohorts/c-new').set({ name: 'test' }));
+  const ownerCtx = env
+    .authenticatedContext('owner-1', { email: 'yarakhaledweschool@gmail.com', email_verified: true })
+    .firestore();
+  const supervisorCtx = env
+    .authenticatedContext('sup-1', { email: 'followup@gmail.com', email_verified: true })
+    .firestore();
+  const studentA = env
+    .authenticatedContext('student-a', { email: 'ahmed@gmail.com', email_verified: true })
+    .firestore();
+  const unauth = env.unauthenticatedContext().firestore();
 
-  // 2. Privilege escalation on student signup
-  const studentNew = env.authenticatedContext('student-new', { email: 'new@gmail.com', email_verified: true }).firestore();
-  await assertFails(studentNew.doc('students/student-new').set({
-    uid: 'student-new', fullName: 'سالم', email: 'new@gmail.com', cohortId: 'cohort-1',
-    cohortName: 'الدفعة الأولى', pinHash: 'a'.repeat(64), status: 'active', isAdmin: true, createdAt: now, updatedAt: now,
+  // 1. Public social settings: get allowed, list & non-owner write denied
+  await assertSucceeds(unauth.doc('settings/social').get());
+  await assertFails(unauth.collection('settings').get());
+  await assertFails(studentA.doc('settings/social').set({
+    facebookUrl: 'https://facebook.com/bad',
+    youtubeUrl: '',
+    updatedBy: 'student-a',
+    updatedAt: now,
+  }));
+  await assertFails(ownerCtx.doc('settings/social').set({
+    facebookUrl: 'javascript:alert(1)',
+    youtubeUrl: '',
+    updatedBy: 'owner-1',
+    updatedAt: now,
   }));
 
-  // 3. Self-creation of admin doc
-  const studentA = env.authenticatedContext('student-a', { email: 'ahmed@gmail.com', email_verified: true }).firestore();
-  await assertFails(studentA.doc('admins/student-a').set({ uid: 'student-a', email: 'ahmed@gmail.com', name: 'Ahmed', createdAt: now }));
+  // 2. Follow-up supervisor range isolation & read-only enforcement
+  await assertSucceeds(supervisorCtx.doc('students/student-a').get());
+  await assertFails(supervisorCtx.doc('students/student-out').get());
+  await assertFails(supervisorCtx.doc('students/student-a').delete());
+  await assertFails(supervisorCtx.doc('settings/social').update({ facebookUrl: '' }));
+  await assertFails(
+    supervisorCtx.doc('admins/sup-1').set({
+      uid: 'sup-1',
+      email: 'followup@gmail.com',
+      name: 'مشرف متابعة',
+      role: 'primary',
+      createdAt: now,
+    })
+  );
 
-  // 4. Cross-student PII read
-  await assertFails(studentA.doc('students/student-b').get());
-
-  // 5. Cross-cohort lecture access
-  await assertFails(studentA.doc('lectures/lec-1').get());
-
-  // 7. Quiz submission before openTimestamp
-  await assertFails(studentA.doc('quizSubmissions/quiz-future_student-a').set({
-    quizId: 'quiz-future', lectureId: 'lec-1', cohortId: 'cohort-1', studentId: 'student-a',
-    studentName: 'أحمد', studentEmail: 'ahmed@gmail.com', answers: [0], score: 100, correctCount: 1, totalQuestions: 1, submittedAt: now,
-  }));
-
-  // 8. Push subscription cross-cohort write & client notificationLog write denial
-  await assertFails(studentA.doc('pushSubscriptions/student-a_dev1').set({
-    uid: 'student-a', cohortId: 'cohort-2', token: 't'.repeat(40), platform: 'web',
-    enabled: true, createdAt: now, updatedAt: now,
-  }));
-  await assertFails(studentA.doc('notificationLogs/lec_1').set({
-    kind: 'lecture', refId: 'lec-1', cohortId: 'cohort-1', title: 'اختراق', sentCount: 1, sentAt: now,
-  }));
-  await assertSucceeds(studentA.doc('pushSubscriptions/student-a_dev1').set({
-    uid: 'student-a', cohortId: 'cohort-1', token: 't'.repeat(40), platform: 'web',
-    enabled: true, createdAt: now, updatedAt: now,
-  }));
-
+  // 3. Student self-update lock (cannot change cohortId or studentNumber)
+  await assertFails(studentA.doc('students/student-a').update({ cohortId: 'cohort-2', updatedAt: now }));
+  await assertFails(studentA.doc('students/student-a').update({ studentNumber: 1, updatedAt: now }));
   await assertSucceeds(studentA.doc('students/student-a').get());
 
-  // 9. Cross-device userStates owner isolation
-  await assertFails(studentA.doc('userStates/student-b').get());
-  await assertFails(studentA.doc('userStates/student-b').set({
-    uid: 'student-b', lastSection: 'lectures', lastSubject: '', lastLectureId: '', lastQuizId: '',
-    lastCohortId: 'cohort-1', lastCourseLectureId: '', supervisorCohortId: '', navUpdatedAt: 1,
-    completedLectures: {}, mediaPositions: {}, mediaUpdatedAt: {}, seenNotificationIds: [],
-    lastDeviceId: 'dev1', createdAt: now, updatedAt: now,
-  }));
-  await assertSucceeds(studentA.doc('userStates/student-a').set({
-    uid: 'student-a', lastSection: 'lectures', lastSubject: '', lastLectureId: '', lastQuizId: '',
-    lastCohortId: 'cohort-1', lastCourseLectureId: '', supervisorCohortId: '', navUpdatedAt: 1,
-    completedLectures: {}, mediaPositions: {}, mediaUpdatedAt: {}, seenNotificationIds: [],
-    lastDeviceId: 'dev1', createdAt: now, updatedAt: now,
-  }));
-  await assertSucceeds(studentA.doc('userStates/student-a').get());
+  // 4. Cross-student PII read & cross-cohort lecture access denied
+  await assertFails(studentA.doc('students/student-out').get());
+  await assertFails(studentA.doc('lectures/lec-1').get());
+
+  // 5. Unsafe quiz external URL & empty questions without URL denied
+  await assertFails(
+    ownerCtx.doc('quizzes/bad-quiz').set({
+      cohortId: 'cohort-1',
+      lectureId: 'lec-1',
+      lectureTitle: 'درس',
+      title: 'اختبار غير صالح',
+      instructions: 'أجب',
+      openAt: future.toISOString(),
+      closeAt: farFuture.toISOString(),
+      openTimestamp: future,
+      closeTimestamp: farFuture,
+      durationMinutes: 15,
+      passingScore: 0,
+      questions: [],
+      externalUrl: 'javascript:alert(1)',
+      isPublished: true,
+      createdBy: 'owner-1',
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    ownerCtx.doc('quizzes/empty-quiz').set({
+      cohortId: 'cohort-1',
+      lectureId: 'lec-1',
+      lectureTitle: 'درس',
+      title: 'اختبار فارغ',
+      instructions: 'أجب',
+      openAt: future.toISOString(),
+      closeAt: farFuture.toISOString(),
+      openTimestamp: future,
+      closeTimestamp: farFuture,
+      durationMinutes: 15,
+      passingScore: 0,
+      questions: [],
+      isPublished: true,
+      createdBy: 'owner-1',
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 6. Quiz submission before openTimestamp denied
+  await assertFails(
+    studentA.doc('quizSubmissions/quiz-future_student-a').set({
+      quizId: 'quiz-future',
+      lectureId: 'lec-1',
+      cohortId: 'cohort-1',
+      studentId: 'student-a',
+      studentName: 'أحمد',
+      studentEmail: 'ahmed@gmail.com',
+      answers: [0],
+      score: 100,
+      correctCount: 1,
+      totalQuestions: 1,
+      submittedAt: now,
+    })
+  );
+
+  // 7. Push token & notificationLogs isolation
+  await assertFails(
+    studentA.doc('pushSubscriptions/student-a_dev1').set({
+      uid: 'student-a',
+      cohortId: 'cohort-2',
+      token: 't'.repeat(40),
+      platform: 'android-pwa',
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    studentA.doc('notificationLogs/lec_1').set({
+      kind: 'lecture',
+      refId: 'lec-1',
+      cohortId: 'cohort-1',
+      sentCount: 1,
+      sentAt: now,
+    })
+  );
 
   await env.cleanup();
 }

@@ -19,12 +19,18 @@ export const SUBJECT_OPTIONS = [
 
 export type SubjectName = (typeof SUBJECT_OPTIONS)[number];
 
+export type AdminRole = 'primary' | 'supervisor';
+
 export interface AdminRecord {
   id: string;
   uid: string;
   email: string;
   name: string;
   passwordHash?: string;
+  role?: AdminRole;
+  assignedRangeStart?: number;
+  assignedRangeEnd?: number;
+  assignedCohortId?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -35,8 +41,19 @@ export interface AdminEmailEntry {
   name?: string;
   note: string;
   passwordHash?: string;
+  role?: AdminRole;
+  assignedRangeStart?: number;
+  assignedRangeEnd?: number;
+  assignedCohortId?: string;
   addedBy: string;
   createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface AcademySocialSettings {
+  facebookUrl?: string;
+  youtubeUrl?: string;
+  updatedBy?: string;
   updatedAt?: Timestamp;
 }
 
@@ -68,6 +85,7 @@ export interface StudentProfile {
   fullName: string;
   email: string;
   phone?: string;
+  studentNumber?: number;
   cohortId: string;
   cohortName: string;
   pinHash: string;
@@ -82,6 +100,7 @@ export interface PreEnrolledStudent {
   email: string;
   fullName: string;
   phone?: string;
+  studentNumber?: number;
   cohortId: string;
   cohortName: string;
   defaultPinHash: string;
@@ -133,6 +152,7 @@ export interface Quiz {
   durationMinutes: number;
   passingScore: number;
   questions: QuizQuestion[];
+  externalUrl?: string;
   isPublished: boolean;
   createdBy: string;
   createdAt?: Timestamp;
@@ -147,6 +167,7 @@ export interface QuizSubmission {
   studentId: string;
   studentName: string;
   studentEmail: string;
+  studentNumber?: number;
   answers: number[];
   score: number;
   correctCount: number;
@@ -249,6 +270,9 @@ export const FIELD_LIMITS = {
   materialUrlMax: 500,
   quizTitleMax: 160,
   quizInstructionsMax: 1000,
+  externalQuizUrlMax: 500,
+  socialUrlMax: 500,
   maxQuestions: 25,
   questionPromptMax: 500,
+  maxStudentNumber: 100000,
 } as const;

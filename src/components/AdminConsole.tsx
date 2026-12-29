@@ -38,14 +38,17 @@ import { AdminResultsExplorer, type UnifiedStudentRow } from './AdminResultsExpl
 import { auth, BOOTSTRAPPED_ADMIN_EMAIL } from '../lib/firebase';
 import {
   addAdminEmail,
+  assignSequentialStudentNumbers,
   bulkImportPreEnrolledStudents,
   deleteCohort,
   deleteLecture,
   deleteQuiz,
   deleteStudentRecord,
   extractAdminDisplayInfo,
+  fetchSocialSettings,
   flagStudentMustChangePassword,
   getAllCachedLevelSchedules,
+  getCachedSocialSettings,
   getCohortLevels,
   getFriendlyFirestoreErrorMessage,
   listAdminEmails,
@@ -55,7 +58,10 @@ import {
   listAllStudents,
   listAllSubmissions,
   listCohorts,
+  listPreEnrolledByRange,
   listPreEnrolledStudents,
+  listStudentsByRange,
+  listSubmissionsByRange,
   removeAdminEmail,
   renameCohortLevel,
   resetPreEnrolledStudentPassword,
@@ -65,6 +71,7 @@ import {
   saveCohortLevelSchedule,
   saveLecture,
   saveQuiz,
+  saveSocialSettings,
   updateAdminEmailInfo,
   updateAdminEmailPassword,
   updateCohortLevels,
@@ -83,6 +90,8 @@ import {
   compareArabicNames,
   formatArabicDateShort,
   fromLocalDateTimeInput,
+  isExternalQuiz,
+  isSafeHttpUrl,
   normalizeArabicNameForSort,
   normalizeExternalUrl,
   sanitizeEmailInput,
@@ -91,8 +100,10 @@ import {
 import {
   FIELD_LIMITS,
   SUBJECT_OPTIONS,
+  type AcademySocialSettings,
   type AdminEmailEntry,
   type AdminRecord,
+  type AdminRole,
   type Cohort,
   type CohortLevelSchedulesMap,
   type Lecture,
@@ -107,8 +118,17 @@ import {
   type SubjectName,
 } from '../types/academy';
 
+export interface AdminContextInfo {
+  role: AdminRole;
+  assignedRangeStart?: number;
+  assignedRangeEnd?: number;
+  assignedCohortId?: string;
+}
+
 interface AdminConsoleProps {
   onDataChanged: (scope?: 'cohorts' | 'lectures' | 'quizzes' | 'admins' | 'schedules') => void;
+  adminContext?: AdminContextInfo;
+  onSocialSettingsChanged?: (settings: AcademySocialSettings) => void;
 }
 
 type AdminTab =
@@ -120,11 +140,23 @@ type AdminTab =
   | 'notifications'
   | 'admins';
 
-export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
-  const isPrimaryAdmin =
+export function AdminConsole({
+  onDataChanged,
+  adminContext,
+  onSocialSettingsChanged,
+}: AdminConsoleProps) {
+  const isBootstrappedOwner =
     auth.currentUser?.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+  const isSupervisor = adminContext?.role === 'supervisor';
+  const isPrimaryAdmin = !isSupervisor;
+  const supervisorRangeStart = adminContext?.assignedRangeStart ?? 1;
+  const supervisorRangeEnd = adminContext?.assignedRangeEnd ?? 50;
+  const supervisorAssignedCohortId = adminContext?.assignedCohortId || '';
+  const supervisorRangeLabel = isSupervisor
+    ? `مشرف متابعة — نطاق الطلاب المخصص لك: من رقم ${supervisorRangeStart} إلى ${supervisorRangeEnd}`
+    : '';
 
-  const [tab, setTab] = useState<AdminTab>('cohorts');
+  const [tab, setTab] = useState<AdminTab>(() => (isSupervisor ? 'students' : 'cohorts'));
   const [loading, setLoading] = useState(true);
   const [studentsLoading, setStudentsLoading] = useState(false);
   const [studentsLoaded, setStudentsLoaded] = useState(false);
@@ -150,13 +182,30 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminNote, setNewAdminNote] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [newAdminRole, setNewAdminRole] = useState<AdminRole>('primary');
+  const [newAdminRangeStart, setNewAdminRangeStart] = useState('1');
+  const [newAdminRangeEnd, setNewAdminRangeEnd] = useState('50');
+  const [newAdminCohortId, setNewAdminCohortId] = useState('');
   const [editingAdminEmail, setEditingAdminEmail] = useState<string | null>(null);
   const [editingAdminPass, setEditingAdminPass] = useState('');
   const [editingAdminInfoEmail, setEditingAdminInfoEmail] = useState<string | null>(null);
   const [editAdminNameInput, setEditAdminNameInput] = useState('');
   const [editAdminNoteInput, setEditAdminNoteInput] = useState('');
+  const [editAdminRoleInput, setEditAdminRoleInput] = useState<AdminRole>('primary');
+  const [editAdminRangeStartInput, setEditAdminRangeStartInput] = useState('1');
+  const [editAdminRangeEndInput, setEditAdminRangeEndInput] = useState('50');
+  const [editAdminCohortIdInput, setEditAdminCohortIdInput] = useState('');
   const [editingPrimaryAdminName, setEditingPrimaryAdminName] = useState(false);
   const [primaryAdminNameInput, setPrimaryAdminNameInput] = useState('');
+
+  // Social Links Settings State (Primary Admin Only)
+  const [socialFacebookInput, setSocialFacebookInput] = useState(
+    () => getCachedSocialSettings().facebookUrl || ''
+  );
+  const [socialYoutubeInput, setSocialYoutubeInput] = useState(
+    () => getCachedSocialSettings().youtubeUrl || ''
+  );
+  const [savingSocial, setSavingSocial] = useState(false);
 
   // Excel & Single Student Registration State
   const [showSingleStudentForm, setShowSingleStudentForm] = useState(false);
@@ -182,6 +231,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   const [editStudentName, setEditStudentName] = useState('');
   const [editStudentPhone, setEditStudentPhone] = useState('');
   const [editStudentCohortId, setEditStudentCohortId] = useState('');
+  const [editStudentNumber, setEditStudentNumber] = useState('');
   const [resettingStudentKey, setResettingStudentKey] = useState<string | null>(null);
   const [resetStudentPassInput, setResetStudentPassInput] = useState('123456');
   const [resetStudentMustChange, setResetStudentMustChange] = useState(true);
@@ -261,6 +311,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   );
   const [quizDuration, setQuizDuration] = useState(20);
   const [quizPublished, setQuizPublished] = useState(true);
+  const [quizMode, setQuizMode] = useState<'questions' | 'link'>('questions');
+  const [quizExternalUrl, setQuizExternalUrl] = useState('');
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([
     { prompt: '', options: ['', '', '', ''], correctIndex: 0 },
   ]);
@@ -285,7 +337,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   };
 
   const refreshAdmins = async () => {
-    if (!isPrimaryAdmin) return;
+    if (!isBootstrappedOwner) return;
     const [emailList, recList] = await Promise.all([
       listAdminEmails(),
       listAdminRecords(),
@@ -315,12 +367,39 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       const runLoad = async () => {
         setStudentsLoading(true);
         try {
-          const queryCohortId = targetScope === 'all' ? undefined : targetScope;
-          const [studentsRes, preEnrolledRes, submissionsRes] = await Promise.allSettled([
-            listAllStudents(queryCohortId, force),
-            listPreEnrolledStudents(force, queryCohortId),
-            listAllSubmissions(queryCohortId, force),
-          ]);
+          const queryCohortId = isSupervisor
+            ? supervisorAssignedCohortId || (targetScope === 'all' ? undefined : targetScope)
+            : targetScope === 'all'
+            ? undefined
+            : targetScope;
+          const [studentsRes, preEnrolledRes, submissionsRes] = await Promise.allSettled(
+            isSupervisor
+              ? [
+                  listStudentsByRange(
+                    supervisorRangeStart,
+                    supervisorRangeEnd,
+                    queryCohortId,
+                    force
+                  ),
+                  listPreEnrolledByRange(
+                    supervisorRangeStart,
+                    supervisorRangeEnd,
+                    queryCohortId,
+                    force
+                  ),
+                  listSubmissionsByRange(
+                    supervisorRangeStart,
+                    supervisorRangeEnd,
+                    queryCohortId,
+                    force
+                  ),
+                ]
+              : [
+                  listAllStudents(queryCohortId, force),
+                  listPreEnrolledStudents(force, queryCohortId),
+                  listAllSubmissions(queryCohortId, force),
+                ]
+          );
 
           const failedLabels: string[] = [];
           let firstErr: unknown = null;
@@ -399,18 +478,19 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       inFlightCohortLoadsRef.current.set(targetScope, promise);
       await promise;
     },
-    [cohorts]
+    [cohorts, isSupervisor, supervisorAssignedCohortId, supervisorRangeStart, supervisorRangeEnd]
   );
 
   const loadAllAdminData = async () => {
     setLoading(true);
     try {
-      const [cList, lList, qList, adminList, adminRecs] = await Promise.all([
+      const [cList, lList, qList, adminList, adminRecs, socialRes] = await Promise.all([
         listCohorts(false),
         listAllLectures(),
         listAllQuizzes(),
-        isPrimaryAdmin ? listAdminEmails() : Promise.resolve([]),
-        isPrimaryAdmin ? listAdminRecords() : Promise.resolve([]),
+        isBootstrappedOwner ? listAdminEmails() : Promise.resolve([]),
+        isBootstrappedOwner ? listAdminRecords() : Promise.resolve([]),
+        isBootstrappedOwner ? fetchSocialSettings().catch(() => null) : Promise.resolve(null),
       ]);
       setCohorts(cList);
       setLectures(lList);
@@ -418,7 +498,13 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       setQuizzes(qList);
       setAdminEmails(adminList);
       setAdminRecords(adminRecs);
-      void dispatchDueBatchInBackground(lList, qList, 12 * 60 * 60 * 1000).catch(() => {});
+      if (socialRes) {
+        setSocialFacebookInput(socialRes.facebookUrl || '');
+        setSocialYoutubeInput(socialRes.youtubeUrl || '');
+      }
+      if (isPrimaryAdmin) {
+        void dispatchDueBatchInBackground(lList, qList, 12 * 60 * 60 * 1000).catch(() => {});
+      }
       const preferredCohort = cList.find((c) => c.isActive) || cList[0];
       if (!lecCohortId && cList[0]) {
         setLecCohortId(cList[0].id);
@@ -482,14 +568,14 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
   }, []);
 
   useEffect(() => {
-    if (loading || (lectures.length === 0 && quizzes.length === 0)) return;
+    if (!isPrimaryAdmin || loading || (lectures.length === 0 && quizzes.length === 0)) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void dispatchDueBatchInBackground(lectures, quizzes, 12 * 60 * 60 * 1000).catch(() => {});
       }
     }, 60_000);
     return () => window.clearInterval(timer);
-  }, [loading, lectures, quizzes]);
+  }, [isPrimaryAdmin, loading, lectures, quizzes]);
 
   useEffect(() => {
     if (tab === 'students' && cohorts.length > 0) {
@@ -1185,6 +1271,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
     setQuizCloseLocal(toLocalDateTimeInput(new Date(Date.now() + 2 * 86_400_000).toISOString()));
     setQuizDuration(20);
     setQuizPublished(true);
+    setQuizMode('questions');
+    setQuizExternalUrl('');
     setQuizQuestions([{ prompt: '', options: ['', '', '', ''], correctIndex: 0 }]);
     setWordFileName('');
     setWordImportInfo(null);
@@ -1248,12 +1336,30 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       setFeedback({ type: 'err', text: 'اختر دفعة ومحاضرة مرتبطة بالاختبار أولاً.' });
       return;
     }
-    const validQuestions = quizQuestions.filter(
-      (q) => q.prompt.trim().length >= 2 && q.options.filter((o) => o.trim()).length >= 2
-    );
-    if (validQuestions.length === 0) {
-      setFeedback({ type: 'err', text: 'أضف سؤالاً واحداً على الأقل مع خيارين للإجابة.' });
-      return;
+    let normalizedExternalUrl = '';
+    let preparedQuestions: QuizQuestion[] = [];
+    if (quizMode === 'link') {
+      normalizedExternalUrl = normalizeExternalUrl(quizExternalUrl);
+      if (!normalizedExternalUrl || !isSafeHttpUrl(normalizedExternalUrl)) {
+        setFeedback({
+          type: 'err',
+          text: 'يرجى إدخال رابط صحيح يبدأ بـ https:// أو http:// للاختبار الخارجي.',
+        });
+        return;
+      }
+    } else {
+      const validQuestions = quizQuestions.filter(
+        (q) => q.prompt.trim().length >= 2 && q.options.filter((o) => o.trim()).length >= 2
+      );
+      if (validQuestions.length === 0) {
+        setFeedback({ type: 'err', text: 'أضف سؤالاً واحداً على الأقل مع خيارين للإجابة أو اختر وضع رابط اختبار خارجي.' });
+        return;
+      }
+      preparedQuestions = validQuestions.map((q) => ({
+        prompt: q.prompt,
+        options: q.options.filter((o) => o.trim()),
+        correctIndex: Math.min(q.correctIndex, q.options.filter((o) => o.trim()).length - 1),
+      }));
     }
 
     const derivedQuizTitle = `اختبار ${targetLecture.subject} — ${targetLecture.title}`.slice(
@@ -1275,11 +1381,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         closeAt: fromLocalDateTimeInput(quizCloseLocal),
         durationMinutes: Number(quizDuration) || 20,
         passingScore: 0,
-        questions: validQuestions.map((q) => ({
-          prompt: q.prompt,
-          options: q.options.filter((o) => o.trim()),
-          correctIndex: Math.min(q.correctIndex, q.options.filter((o) => o.trim()).length - 1),
-        })),
+        questions: preparedQuestions,
+        externalUrl: quizMode === 'link' ? normalizedExternalUrl : undefined,
         isPublished: quizPublished,
       });
       setFeedback({ type: 'ok', text: editingQuizId ? 'تم تحديث الاختبار.' : 'تم إنشاء الاختبار المجدول.' });
@@ -1500,6 +1603,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         key: `st_${st.id}`,
         uid: st.uid || st.id,
         studentDocId: st.id,
+        studentNumber: st.studentNumber,
         fullName: st.fullName,
         email: st.email,
         phone: st.phone || '',
@@ -1518,11 +1622,15 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         if (!existing.phone && entry.phone) {
           existing.phone = entry.phone;
         }
+        if (!existing.studentNumber && entry.studentNumber) {
+          existing.studentNumber = entry.studentNumber;
+        }
         continue;
       }
       byEmail.set(normEmail, {
         key: `pre_${entry.id}`,
         preEnrolledId: entry.id,
+        studentNumber: entry.studentNumber,
         fullName: entry.fullName,
         email: entry.email,
         phone: entry.phone || '',
@@ -1533,9 +1641,14 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       });
     }
 
-    return Array.from(byEmail.values()).sort((a, b) =>
-      compareArabicNames(a.fullName, b.fullName)
-    );
+    return Array.from(byEmail.values()).sort((a, b) => {
+      const na = a.studentNumber;
+      const nb = b.studentNumber;
+      if (na && nb && na !== nb) return na - nb;
+      if (na && !nb) return -1;
+      if (!na && nb) return 1;
+      return compareArabicNames(a.fullName, b.fullName);
+    });
   }, [students, preEnrolledList, cohorts]);
 
   const filteredUnifiedStudents = useMemo(() => {
@@ -1550,6 +1663,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
         normalizeArabicNameForSort(row.fullName).includes(normalizedQuery) ||
         row.email.toLowerCase().includes(q) ||
         (row.phone || '').toLowerCase().includes(q) ||
+        String(row.studentNumber || '').includes(q) ||
         normalizeArabicNameForSort(row.cohortName).includes(normalizedQuery)
       );
     });
@@ -1560,12 +1674,16 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
       {/* Header */}
       <section className="bg-white border border-[#E8DFC8] rounded-xl p-6 sm:p-8">
         <div className="space-y-1.5">
-          <p className="text-xs font-medium text-[#9E6B0D]">لوحة إشراف أكاديمية زلفى</p>
+          <p className="text-xs font-medium text-[#9E6B0D]">
+            {isSupervisor ? 'لوحة مشرف المتابعة — أكاديمية زلفى' : 'لوحة إشراف أكاديمية زلفى'}
+          </p>
           <h1 className="text-2xl sm:text-3xl font-bold text-[#082E23]">
-            إدارة الدفعات والمحاضرات والاختبارات
+            {isSupervisor ? 'متابعة الطلاب المخصصين ونتائجهم' : 'إدارة الدفعات والمحاضرات والاختبارات'}
           </h1>
           <p className="text-sm text-slate-600">
-            أنشئ الدفعات، سجّل الطلبة، حدد أيام نزول المحاضرات المسجلة والمرفقات، واضبط أوقات فتح وإغلاق الاختبارات.
+            {isSupervisor
+              ? supervisorRangeLabel
+              : 'أنشئ الدفعات، سجّل الطلبة، حدد أيام نزول المحاضرات المسجلة والمرفقات، واضبط أوقات فتح وإغلاق الاختبارات.'}
           </p>
         </div>
       </section>
@@ -1584,36 +1702,40 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
       {/* Segmented Admin Tabs */}
       <div className="flex items-center gap-1 p-1 bg-[#F5EFE0] border border-[#E8DFC8] rounded-lg w-fit max-w-full overflow-x-auto">
-        <button
-          type="button"
-          onClick={() => setTab('cohorts')}
-          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
-            tab === 'cohorts' ? 'bg-white text-[#0F5A45] shadow-sm' : 'text-slate-600 hover:text-[#082E23]'
-          }`}
-        >
-          <Users className="w-4 h-4" />
-          <span>الدفعات ({cohorts.length})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('lectures')}
-          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
-            tab === 'lectures' ? 'bg-white text-[#0F5A45] shadow-sm' : 'text-slate-600 hover:text-[#082E23]'
-          }`}
-        >
-          <BookOpen className="w-4 h-4" />
-          <span>المحاضرات والمرفقات ({lectures.length})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('quizzes')}
-          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
-            tab === 'quizzes' ? 'bg-white text-[#0F5A45] shadow-sm' : 'text-slate-600 hover:text-[#082E23]'
-          }`}
-        >
-          <CalendarClock className="w-4 h-4" />
-          <span>الاختبارات ({quizzes.length})</span>
-        </button>
+        {isPrimaryAdmin && (
+          <>
+            <button
+              type="button"
+              onClick={() => setTab('cohorts')}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+                tab === 'cohorts' ? 'bg-white text-[#0F5A45] shadow-sm' : 'text-slate-600 hover:text-[#082E23]'
+              }`}
+            >
+              <Users className="w-4 h-4" />
+              <span>الدفعات ({cohorts.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('lectures')}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+                tab === 'lectures' ? 'bg-white text-[#0F5A45] shadow-sm' : 'text-slate-600 hover:text-[#082E23]'
+              }`}
+            >
+              <BookOpen className="w-4 h-4" />
+              <span>المحاضرات والمرفقات ({lectures.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('quizzes')}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+                tab === 'quizzes' ? 'bg-white text-[#0F5A45] shadow-sm' : 'text-slate-600 hover:text-[#082E23]'
+              }`}
+            >
+              <CalendarClock className="w-4 h-4" />
+              <span>الاختبارات ({quizzes.length})</span>
+            </button>
+          </>
+        )}
         <button
           type="button"
           onClick={() => setTab('students')}
@@ -1634,19 +1756,21 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
           <BarChart3 className="w-4 h-4" />
           <span>نتائج الاختبارات{studentsLoaded ? ` (${submissions.length})` : ''}</span>
         </button>
-        <button
-          type="button"
-          onClick={() => setTab('notifications')}
-          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
-            tab === 'notifications'
-              ? 'bg-white text-[#0F5A45] shadow-sm'
-              : 'text-slate-600 hover:text-[#082E23]'
-          }`}
-        >
-          <Bell className="w-4 h-4" />
-          <span>الإشعارات</span>
-        </button>
         {isPrimaryAdmin && (
+          <button
+            type="button"
+            onClick={() => setTab('notifications')}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+              tab === 'notifications'
+                ? 'bg-white text-[#0F5A45] shadow-sm'
+                : 'text-slate-600 hover:text-[#082E23]'
+            }`}
+          >
+            <Bell className="w-4 h-4" />
+            <span>الإشعارات</span>
+          </button>
+        )}
+        {isBootstrappedOwner && (
           <button
             type="button"
             onClick={() => setTab('admins')}
@@ -1655,7 +1779,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
             }`}
           >
             <ShieldCheck className="w-4 h-4" />
-            <span>المشرفون ({adminEmails.length + 1})</span>
+            <span>المشرفون والإعدادات ({adminEmails.length + 1})</span>
           </button>
         )}
       </div>
@@ -2310,14 +2434,14 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   </div>
                   <div className="space-y-1">
                     <label className="block text-xs font-medium text-slate-700">
-                      رابط الفيديو المسجل — يوتيوب / تليجرام / درايف (اختياري)
+                      رابط الفيديو المسجل — يوتيوب / تليجرام / درايف / TeraBox (اختياري)
                     </label>
                     <input
                       type="text"
                       dir="ltr"
                       value={lecVideoUrl}
                       onChange={(e) => setLecVideoUrl(e.target.value)}
-                      placeholder="https://youtube.com/... أو https://t.me/channel/123"
+                      placeholder="https://youtube.com/... أو https://terabox.com/..."
                       className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg text-sm"
                     />
                   </div>
@@ -2325,18 +2449,18 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
 
                 <div className="space-y-1">
                   <label className="block text-xs font-medium text-slate-700">
-                    رابط التسجيل الصوتي للمحاضرة (MP3 / تليجرام t.me / Google Drive — يظهر كمشغّل صوتي)
+                    رابط التسجيل الصوتي للمحاضرة (MP3 / تليجرام / Drive / TeraBox — يظهر كمشغّل صوتي)
                   </label>
                   <input
                     type="text"
                     dir="ltr"
                     value={lecAudioUrl}
                     onChange={(e) => setLecAudioUrl(e.target.value)}
-                    placeholder="https://t.me/channel/124 أو https://.../lecture.mp3"
+                    placeholder="https://t.me/channel/124 أو https://terabox.com/..."
                     className="w-full px-3 py-2 border border-[#DDD2B5] rounded-lg text-sm"
                   />
                   <p className="text-[11px] text-slate-500">
-                    روابط قنوات تليجرام العامة (t.me/name/123) وGoogle Drive وYouTube وروابط MP3/PDF المباشرة تعمل داخل الموقع مباشرة دون خروج الطالب إلى تليجرام.
+                    يدعم روابط YouTube وTelegram وGoogle Drive وTeraBox (تيرابوكس) وروابط MP3/PDF المباشرة.
                   </p>
                 </div>
 
@@ -2396,7 +2520,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                             prev.map((m, i) => (i === idx ? { ...m, url: e.target.value } : m))
                           )
                         }
-                        placeholder="https://t.me/... أو رابط PDF"
+                        placeholder="https://t.me/... أو https://terabox.com/... أو PDF"
                         className="col-span-4 px-2.5 py-1.5 border border-[#DDD2B5] rounded-lg text-xs"
                       />
                       <button
@@ -2898,6 +3022,55 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   />
                 </div>
 
+                {/* Quiz Mode Toggle: In-App Questions vs External Quiz Link */}
+                <div className="space-y-2 pt-2 border-t border-[#EFE8D5]">
+                  <span className="block text-xs font-semibold text-[#082E23]">طريقة الاختبار</span>
+                  <div className="grid grid-cols-2 gap-2 p-1 bg-[#F5EFE0] border border-[#E8DFC8] rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setQuizMode('questions')}
+                      className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                        quizMode === 'questions'
+                          ? 'bg-white text-[#0F5A45] shadow-sm'
+                          : 'text-slate-600 hover:text-[#082E23]'
+                      }`}
+                    >
+                      أسئلة داخل المنصة
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuizMode('link')}
+                      className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                        quizMode === 'link'
+                          ? 'bg-white text-[#0F5A45] shadow-sm'
+                          : 'text-slate-600 hover:text-[#082E23]'
+                      }`}
+                    >
+                      رابط اختبار خارجي
+                    </button>
+                  </div>
+                </div>
+
+                {quizMode === 'link' ? (
+                  <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-2">
+                    <label className="block text-xs font-bold text-[#082E23]">
+                      رابط الاختبار الخارجي (Google Forms / Microsoft Forms / أي رابط اختبار)
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={quizExternalUrl}
+                      onChange={(e) => setQuizExternalUrl(e.target.value)}
+                      placeholder="https://docs.google.com/forms/..."
+                      className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg bg-white text-sm"
+                      required
+                    />
+                    <p className="text-[11px] text-slate-600">
+                      عند استخدام رابط خارجي يظهر للطالب زر فتح الاختبار مباشرة خلال موعد الفتح والإغلاق المحدد دون الحاجة لإدخال الأسئلة هنا.
+                    </p>
+                  </div>
+                ) : (
+                <>
                 {/* Word / PDF Auto-Import Questions */}
                 <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-xl p-4 space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -3066,6 +3239,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     </div>
                   ))}
                 </div>
+                </>
+                )}
 
                 <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
                   <input
@@ -3227,7 +3402,11 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                 </>
                               ) : null}
                               {' · '}
-                              {q.questions.length} أسئلة
+                              {isExternalQuiz(q) ? (
+                                <span className="font-semibold text-[#9E6B0D]">رابط خارجي</span>
+                              ) : (
+                                `${q.questions.length} أسئلة`
+                              )}
                             </p>
                             <h3 className="text-sm font-bold text-[#082E23]">{q.title}</h3>
                             <p className="text-xs text-slate-600 tabular-nums">
@@ -3254,7 +3433,15 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                 setQuizCloseLocal(toLocalDateTimeInput(q.closeAt));
                                 setQuizDuration(q.durationMinutes);
                                 setQuizPublished(q.isPublished);
-                                setQuizQuestions(q.questions);
+                                if (isExternalQuiz(q)) {
+                                  setQuizMode('link');
+                                  setQuizExternalUrl(q.externalUrl || '');
+                                  setQuizQuestions([{ prompt: '', options: ['', '', '', ''], correctIndex: 0 }]);
+                                } else {
+                                  setQuizMode('questions');
+                                  setQuizExternalUrl('');
+                                  setQuizQuestions(q.questions);
+                                }
                                 setWordFileName('');
                                 setWordImportInfo(null);
                                 setShowQuizForm(true);
@@ -3306,7 +3493,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
           {/* TAB 4: STUDENTS & SUBMISSIONS */}
           {tab === 'students' && (
             <div className="space-y-8">
-              {/* Single Student Quick Registration + Bulk Excel Import (Collapsible) */}
+              {/* Single Student Quick Registration + Bulk Excel Import (Primary Admin Only) */}
+              {isPrimaryAdmin && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                 <div className="lg:col-span-5 bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
                   <button
@@ -3582,6 +3770,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   )}
                 </div>
               </div>
+              )}
 
               {/* Unified Students Roster (Excel pre-enrolled + Active/Suspended Students) */}
               <div className="bg-white border border-[#E8DFC8] rounded-xl overflow-hidden">
@@ -3618,7 +3807,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                         type="text"
                         value={studentRosterSearch}
                         onChange={(e) => setStudentRosterSearch(e.target.value)}
-                        placeholder="بحث بالاسم أو البريد أو الهاتف..."
+                        placeholder="بحث بالرقم أو الاسم أو البريد أو الهاتف..."
                         className="w-full pr-8 pl-7 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs text-[#082E23]"
                       />
                       {studentRosterSearch && (
@@ -3635,6 +3824,49 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     <span className="text-xs text-slate-500 tabular-nums px-1">
                       {filteredUnifiedStudents.length} طالب
                     </span>
+
+                    {isPrimaryAdmin && unifiedStudents.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={busy || studentsLoading}
+                        onClick={async () => {
+                          setBusy(true);
+                          setFeedback(null);
+                          try {
+                            const scopedCohortId =
+                              studentRosterCohortFilter === 'all'
+                                ? undefined
+                                : studentRosterCohortFilter;
+                            const res = await assignSequentialStudentNumbers({
+                              students,
+                              preEnrolled: preEnrolledList,
+                              submissions,
+                              cohortId: scopedCohortId,
+                            });
+                            setFeedback({
+                              type: 'ok',
+                              text: `تم ترقيم ${res.assignedCount} طالباً بالتسلسل (من 1 إلى ${res.assignedCount}).`,
+                            });
+                            await ensureCohortDataLoaded(studentRosterCohortFilter, true);
+                          } catch (err) {
+                            setFeedback({
+                              type: 'err',
+                              text: getFriendlyFirestoreErrorMessage(
+                                err,
+                                'تعذر ترقيم الطلاب تلقائياً.'
+                              ),
+                            });
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C89020]/60 bg-[#FBF9F4] hover:bg-[#F5EFE0] text-xs font-medium text-[#9E6B0D] disabled:opacity-60 cursor-pointer"
+                        title="ترقيم الطلبة بالتسلسل من 1 ليسهل تقسيمهم على مشرفي المتابعة"
+                      >
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>ترقيم تلقائي</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -3672,18 +3904,18 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                           <th className="py-3 px-4 font-semibold">البريد الإلكتروني</th>
                           <th className="py-3 px-4 font-semibold">الدفعة</th>
                           <th className="py-3 px-4 font-semibold">الحالة</th>
-                          <th className="py-3 px-4 font-semibold">إجراء</th>
+                          {isPrimaryAdmin && <th className="py-3 px-4 font-semibold">إجراء</th>}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#EFE8D5]">
-                        {filteredUnifiedStudents.slice(0, studentsVisibleCount).map((st, idx) => {
+                        {filteredUnifiedStudents.slice(0, studentsVisibleCount).map((st) => {
                           const isEditingThis = editingStudentKey === st.key;
                           const isResettingThis = resettingStudentKey === st.key;
                           return (
                             <Fragment key={st.key}>
                               <tr className="hover:bg-[#FBF9F4]/60">
-                                <td className="py-3.5 px-4 text-xs text-slate-500 tabular-nums">
-                                  {idx + 1}
+                                <td className="py-3.5 px-4 text-xs font-semibold text-[#0F5A45] tabular-nums">
+                                  {st.studentNumber ?? '—'}
                                 </td>
                                 <td className="py-3.5 px-4 font-medium text-[#082E23]">{st.fullName}</td>
                                 <td className="py-3.5 px-4 font-mono text-xs text-slate-600 tabular-nums" dir="ltr">
@@ -3704,6 +3936,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                     </span>
                                   )}
                                 </td>
+                                {isPrimaryAdmin && (
                                 <td className="py-3.5 px-4">
                                   <div className="flex flex-wrap items-center gap-2">
                                     <button
@@ -3716,11 +3949,14 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                           setEditStudentName(st.fullName);
                                           setEditStudentPhone(st.phone || '');
                                           setEditStudentCohortId(st.cohortId);
+                                          setEditStudentNumber(
+                                            st.studentNumber ? String(st.studentNumber) : ''
+                                          );
                                           setResettingStudentKey(null);
                                         }
                                       }}
                                       className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#DDD2B5] rounded-lg text-xs font-medium text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
-                                      title="تعديل اسم الطالب أو رقمه أو الدفعة"
+                                      title="تعديل بيانات الطالب أو رقمه أو الدفعة"
                                     >
                                       <Edit3 className="w-3.5 h-3.5 text-[#0F5A45]" />
                                       <span>تعديل</span>
@@ -3829,9 +4065,10 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                       ))}
                                   </div>
                                 </td>
+                                )}
                               </tr>
 
-                              {isEditingThis && (
+                              {isPrimaryAdmin && isEditingThis && (
                                 <tr className="bg-[#FBF9F4]">
                                   <td colSpan={7} className="px-5 py-4">
                                     <form
@@ -3853,6 +4090,16 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                         setFeedback(null);
                                         try {
                                           const phoneChanged = cleanPhone !== (st.phone || '');
+                                          const parsedNum = editStudentNumber.trim()
+                                            ? Math.floor(Number(editStudentNumber))
+                                            : undefined;
+                                          const validStudentNumber =
+                                            parsedNum &&
+                                            Number.isFinite(parsedNum) &&
+                                            parsedNum >= 1 &&
+                                            parsedNum <= FIELD_LIMITS.maxStudentNumber
+                                              ? parsedNum
+                                              : undefined;
                                           await updateStudentProfileAdmin({
                                             studentDocId: st.studentDocId,
                                             preEnrolledId: st.preEnrolledId,
@@ -3860,6 +4107,7 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                             phone: phoneChanged ? cleanPhone : undefined,
                                             cohortId: targetCohort.id,
                                             cohortName: targetCohort.name,
+                                            studentNumber: validStudentNumber,
                                           });
                                           if (st.studentDocId) {
                                             setStudents((prev) =>
@@ -3869,6 +4117,9 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                                       ...s,
                                                       fullName: cleanName,
                                                       ...(phoneChanged ? { phone: cleanPhone } : {}),
+                                                      ...(validStudentNumber
+                                                        ? { studentNumber: validStudentNumber }
+                                                        : {}),
                                                       cohortId: targetCohort.id,
                                                       cohortName: targetCohort.name,
                                                     }
@@ -3884,6 +4135,9 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                                       ...p,
                                                       fullName: cleanName,
                                                       ...(phoneChanged ? { phone: cleanPhone } : {}),
+                                                      ...(validStudentNumber
+                                                        ? { studentNumber: validStudentNumber }
+                                                        : {}),
                                                       cohortId: targetCohort.id,
                                                       cohortName: targetCohort.name,
                                                     }
@@ -3907,6 +4161,21 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                       }}
                                       className="flex flex-wrap items-end gap-3"
                                     >
+                                      <div className="w-24 space-y-1">
+                                        <label className="block text-xs font-medium text-slate-700">
+                                          رقم الطالب
+                                        </label>
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          max={FIELD_LIMITS.maxStudentNumber}
+                                          value={editStudentNumber}
+                                          onChange={(e) => setEditStudentNumber(e.target.value)}
+                                          placeholder="1"
+                                          className="w-full px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs font-mono tabular-nums text-[#082E23]"
+                                        />
+                                      </div>
+
                                       <div className="flex-1 min-w-[180px] space-y-1">
                                         <label className="block text-xs font-medium text-slate-700">
                                           الاسم الكامل للطالب
@@ -4204,6 +4473,8 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                 submissions={submissions}
                 unifiedStudents={unifiedStudents}
                 loadingCohortData={studentsLoading}
+                isSupervisor={isSupervisor}
+                supervisorRangeLabel={supervisorRangeLabel}
                 onCohortSelected={(cId) => {
                   void ensureCohortDataLoaded(cId, false);
                 }}
@@ -4214,8 +4485,9 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
             </div>
           )}
 
-          {/* TAB 5: ALLOWED ADMIN EMAILS (PRIMARY ADMIN ONLY) */}
-          {tab === 'admins' && isPrimaryAdmin && (
+          {/* TAB 5: ALLOWED ADMIN EMAILS & SOCIAL SETTINGS (PRIMARY OWNER ONLY) */}
+          {tab === 'admins' && isBootstrappedOwner && (
+            <div className="space-y-8">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
               <form
                 onSubmit={async (e) => {
@@ -4240,14 +4512,35 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   setBusy(true);
                   setFeedback(null);
                   try {
-                    await addAdminEmail(emailVal, cleanName, newAdminNote, newAdminPassword);
+                    const rangeStartNum =
+                      newAdminRole === 'supervisor'
+                        ? Math.max(1, Math.floor(Number(newAdminRangeStart) || 1))
+                        : undefined;
+                    const rangeEndNum =
+                      newAdminRole === 'supervisor'
+                        ? Math.max(rangeStartNum || 1, Math.floor(Number(newAdminRangeEnd) || 50))
+                        : undefined;
+                    await addAdminEmail(emailVal, cleanName, newAdminNote, newAdminPassword, {
+                      role: newAdminRole,
+                      assignedRangeStart: rangeStartNum,
+                      assignedRangeEnd: rangeEndNum,
+                      assignedCohortId:
+                        newAdminRole === 'supervisor' ? newAdminCohortId || undefined : undefined,
+                    });
                     setNewAdminName('');
                     setNewAdminEmail('');
                     setNewAdminNote('');
                     setNewAdminPassword('');
+                    setNewAdminRole('primary');
+                    setNewAdminRangeStart('1');
+                    setNewAdminRangeEnd('50');
+                    setNewAdminCohortId('');
                     setFeedback({
                       type: 'ok',
-                      text: `تمت إضافة المشرف "${cleanName}" (${emailVal}) وتعيين كلمة المرور الخاصة به.`,
+                      text:
+                        newAdminRole === 'supervisor'
+                          ? `تمت إضافة مشرف المتابعة "${cleanName}" للطلاب من رقم ${rangeStartNum} إلى ${rangeEndNum}.`
+                          : `تمت إضافة المشرف الرئيسي "${cleanName}" (${emailVal}) وتعيين كلمة المرور الخاصة به.`,
                     });
                     await refreshAdmins();
                   } catch {
@@ -4315,6 +4608,61 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                     placeholder="مثال: مشرف الدفعة الثانية"
                     className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
                   />
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-[#EFE8D5]">
+                  <label className="block text-xs font-semibold text-[#082E23]">نوع الصلاحية</label>
+                  <select
+                    value={newAdminRole}
+                    onChange={(e) => setNewAdminRole(e.target.value as AdminRole)}
+                    className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg bg-white text-sm"
+                  >
+                    <option value="primary">مشرف رئيسي (كامل الصلاحيات وجميع الطلبة)</option>
+                    <option value="supervisor">مشرف متابعة (نطاق أرقام طلاب محدد فقط)</option>
+                  </select>
+                  {newAdminRole === 'supervisor' && (
+                    <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg p-3 space-y-2.5">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-medium text-slate-600">من رقم طالب</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={FIELD_LIMITS.maxStudentNumber}
+                            value={newAdminRangeStart}
+                            onChange={(e) => setNewAdminRangeStart(e.target.value)}
+                            className="w-full px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs tabular-nums"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-medium text-slate-600">إلى رقم طالب</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={FIELD_LIMITS.maxStudentNumber}
+                            value={newAdminRangeEnd}
+                            onChange={(e) => setNewAdminRangeEnd(e.target.value)}
+                            className="w-full px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs tabular-nums"
+                          />
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-slate-600">تخصيص دفعة (اختياري)</label>
+                        <select
+                          value={newAdminCohortId}
+                          onChange={(e) => setNewAdminCohortId(e.target.value)}
+                          className="w-full px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs"
+                        >
+                          <option value="">جميع الدفعات ضمن هذا النطاق</option>
+                          {cohorts.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <button
@@ -4431,6 +4779,18 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                               {entry.email}
                             </p>
                             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                              <span
+                                className={
+                                  (entry.role || matchingAdmin?.role) === 'supervisor'
+                                    ? 'font-semibold text-[#9E6B0D]'
+                                    : 'font-semibold text-[#0F5A45]'
+                                }
+                              >
+                                {(entry.role || matchingAdmin?.role) === 'supervisor'
+                                  ? `مشرف متابعة (${entry.assignedRangeStart ?? matchingAdmin?.assignedRangeStart ?? 1}–${entry.assignedRangeEnd ?? matchingAdmin?.assignedRangeEnd ?? 50})`
+                                  : 'مشرف رئيسي'}
+                              </span>
+                              <span aria-hidden="true">·</span>
                               {displayNote && <span>{displayNote}</span>}
                               {displayNote && <span aria-hidden="true">·</span>}
                               <span className={entry.passwordHash ? 'text-[#0F5A45]' : 'text-[#9E6B0D]'}>
@@ -4449,11 +4809,31 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                   setEditingAdminInfoEmail(entry.email);
                                   setEditAdminNameInput(displayName);
                                   setEditAdminNoteInput(displayNote);
+                                  const resolvedRole =
+                                    entry.role || matchingAdmin?.role || 'primary';
+                                  setEditAdminRoleInput(resolvedRole);
+                                  setEditAdminRangeStartInput(
+                                    String(
+                                      entry.assignedRangeStart ??
+                                        matchingAdmin?.assignedRangeStart ??
+                                        1
+                                    )
+                                  );
+                                  setEditAdminRangeEndInput(
+                                    String(
+                                      entry.assignedRangeEnd ??
+                                        matchingAdmin?.assignedRangeEnd ??
+                                        50
+                                    )
+                                  );
+                                  setEditAdminCohortIdInput(
+                                    entry.assignedCohortId || matchingAdmin?.assignedCohortId || ''
+                                  );
                                   setEditingAdminEmail(null);
                                 }
                               }}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#E8DFC8] rounded-lg text-xs font-medium text-[#082E23] hover:bg-[#F5EFE0] cursor-pointer"
-                              title="تعديل اسم المشرف وصفته"
+                              title="تعديل بيانات المشرف وصلاحياته"
                             >
                               <Edit3 className="w-3.5 h-3.5 text-[#0F5A45]" />
                               <span>الاسم والصفة</span>
@@ -4511,6 +4891,60 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                 className="w-full px-3 py-1.5 border border-[#DDD2B5] rounded-lg text-xs"
                               />
                             </div>
+                            <div className="flex-1 min-w-[160px] space-y-1">
+                              <label className="block text-[11px] font-medium text-slate-600">
+                                الصفحات / الصلاحية
+                              </label>
+                              <select
+                                value={editAdminRoleInput}
+                                onChange={(e) => setEditAdminRoleInput(e.target.value as AdminRole)}
+                                className="w-full px-3 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs"
+                              >
+                                <option value="primary">مشرف رئيسي</option>
+                                <option value="supervisor">مشرف متابعة</option>
+                              </select>
+                            </div>
+                            {editAdminRoleInput === 'supervisor' && (
+                              <>
+                                <div className="w-24 space-y-1">
+                                  <label className="block text-[11px] font-medium text-slate-600">من رقم</label>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={FIELD_LIMITS.maxStudentNumber}
+                                    value={editAdminRangeStartInput}
+                                    onChange={(e) => setEditAdminRangeStartInput(e.target.value)}
+                                    className="w-full px-2.5 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs tabular-nums"
+                                  />
+                                </div>
+                                <div className="w-24 space-y-1">
+                                  <label className="block text-[11px] font-medium text-slate-600">إلى رقم</label>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={FIELD_LIMITS.maxStudentNumber}
+                                    value={editAdminRangeEndInput}
+                                    onChange={(e) => setEditAdminRangeEndInput(e.target.value)}
+                                    className="w-full px-2.5 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs tabular-nums"
+                                  />
+                                </div>
+                                <div className="min-w-[150px] space-y-1">
+                                  <label className="block text-[11px] font-medium text-slate-600">الدفعة</label>
+                                  <select
+                                    value={editAdminCohortIdInput}
+                                    onChange={(e) => setEditAdminCohortIdInput(e.target.value)}
+                                    className="w-full px-2.5 py-1.5 border border-[#DDD2B5] rounded-lg bg-white text-xs"
+                                  >
+                                    <option value="">كل الدفعات</option>
+                                    {cohorts.map((c) => (
+                                      <option key={c.id} value={c.id}>
+                                        {c.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </>
+                            )}
                             <button
                               type="button"
                               disabled={busy}
@@ -4525,11 +4959,29 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                                 }
                                 setBusy(true);
                                 try {
+                                  const rStart =
+                                    editAdminRoleInput === 'supervisor'
+                                      ? Math.max(1, Math.floor(Number(editAdminRangeStartInput) || 1))
+                                      : undefined;
+                                  const rEnd =
+                                    editAdminRoleInput === 'supervisor'
+                                      ? Math.max(
+                                          rStart || 1,
+                                          Math.floor(Number(editAdminRangeEndInput) || 50)
+                                        )
+                                      : undefined;
                                   await updateAdminEmailInfo({
                                     email: entry.email,
                                     name: cleanName,
                                     note: editAdminNoteInput,
                                     adminDocId: matchingAdmin?.id,
+                                    role: editAdminRoleInput,
+                                    assignedRangeStart: rStart,
+                                    assignedRangeEnd: rEnd,
+                                    assignedCohortId:
+                                      editAdminRoleInput === 'supervisor'
+                                        ? editAdminCohortIdInput || undefined
+                                        : undefined,
                                   });
                                   setEditingAdminInfoEmail(null);
                                   setFeedback({
@@ -4601,6 +5053,84 @@ export function AdminConsole({ onDataChanged }: AdminConsoleProps) {
                   })
                 )}
               </div>
+            </div>
+
+            {/* Social Media Links Settings Card */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSavingSocial(true);
+                setFeedback(null);
+                try {
+                  const saved = await saveSocialSettings({
+                    facebookUrl: socialFacebookInput,
+                    youtubeUrl: socialYoutubeInput,
+                  });
+                  setSocialFacebookInput(saved.facebookUrl || '');
+                  setSocialYoutubeInput(saved.youtubeUrl || '');
+                  onSocialSettingsChanged?.(saved);
+                  setFeedback({
+                    type: 'ok',
+                    text: 'تم حفظ روابط صفحات فيسبوك ويوتيوب بنجاح وستظهر للطلبة والزوار.',
+                  });
+                } catch (err) {
+                  setFeedback({
+                    type: 'err',
+                    text: getFriendlyFirestoreErrorMessage(
+                      err,
+                      'تعذر حفظ روابط التواصل. تأكد أن الروابط تبدأ بـ https://.'
+                    ),
+                  });
+                } finally {
+                  setSavingSocial(false);
+                }
+              }}
+              className="bg-white border border-[#E8DFC8] rounded-xl p-6 space-y-4"
+            >
+              <div>
+                <h2 className="text-lg font-bold text-[#082E23]">
+                  صفحات الأكاديمية (فيسبوك ويوتيوب)
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  أضف الروابط الرسمية لصفحة الفيسبوك وقناة اليوتيوب ليظهرا في الصفحة الرئيسية وشاشة تسجيل الدخول وتذييل المنصة.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-700">
+                    رابط صفحة فيسبوك (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={socialFacebookInput}
+                    onChange={(e) => setSocialFacebookInput(e.target.value)}
+                    placeholder="https://facebook.com/yourpage"
+                    className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-700">
+                    رابط قناة يوتيوب (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={socialYoutubeInput}
+                    onChange={(e) => setSocialYoutubeInput(e.target.value)}
+                    placeholder="https://youtube.com/@yourchannel"
+                    className="w-full px-3.5 py-2 border border-[#DDD2B5] rounded-lg text-sm"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={savingSocial}
+                className="px-5 py-2 bg-[#0F5A45] text-white text-sm font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer"
+              >
+                {savingSocial ? 'جارٍ الحفظ...' : 'حفظ روابط فيسبوك ويوتيوب'}
+              </button>
+            </form>
             </div>
           )}
 

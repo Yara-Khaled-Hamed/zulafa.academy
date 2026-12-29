@@ -91,11 +91,16 @@ export function AccountSettingsModal({
 
   useEffect(() => {
     let active = true;
+    const initialSupport = getPushSupportInfo();
+    if (!initialSupport.isStandalone) {
+      setPushChecked(true);
+      return;
+    }
     const loadPush = async () => {
       const localSync = readLocalPushSyncState(user.uid);
       if (
         effectivePushCohortId &&
-        getPushSupportInfo().permission === 'granted' &&
+        initialSupport.permission === 'granted' &&
         !localSync?.explicitlyDisabled
       ) {
         await syncPushSubscriptionIfGranted({
@@ -108,6 +113,7 @@ export function AccountSettingsModal({
       setPushSupport({
         supported: status.supported,
         pushManagerSupported: status.pushManagerSupported,
+        isStandalone: status.isStandalone,
         needsIosInstall: status.needsIosInstall,
         inAppBrowser: status.inAppBrowser,
         permission: status.permission,
@@ -408,7 +414,8 @@ export function AccountSettingsModal({
         )}
 
         {effectivePushCohortId &&
-          (pushSupport.supported || pushSupport.needsIosInstall || pushSupport.inAppBrowser) && (
+          pushSupport.isStandalone &&
+          pushSupport.supported && (
             <div
               className={`space-y-3 ${studentProfile ? 'pt-4 border-t border-[#E8DFC8]' : ''}`}
             >
@@ -457,6 +464,7 @@ export function AccountSettingsModal({
                           setPushSupport({
                             supported: verified.supported,
                             pushManagerSupported: verified.pushManagerSupported,
+                            isStandalone: verified.isStandalone,
                             needsIosInstall: verified.needsIosInstall,
                             inAppBrowser: verified.inAppBrowser,
                             permission: verified.permission,

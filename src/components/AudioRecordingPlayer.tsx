@@ -706,6 +706,21 @@ export function AudioRecordingPlayer({
             </button>
           </div>
         </div>
+      ) : audioInfo.kind === 'terabox' ? (
+        <div className="bg-white border border-[#E8DFC8] rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-slate-600 leading-relaxed">
+            التسجيل الصوتي محفوظ على <span className="font-semibold text-[#082E23]">TeraBox</span> — اضغط لفتحه أو تحميله مباشرة.
+          </p>
+          <a
+            href={audioInfo.downloadUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] shrink-0"
+          >
+            <span>فتح على TeraBox</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
       ) : (
         <div className="bg-white border border-[#E8DFC8] rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-slate-600 leading-relaxed">

@@ -45,6 +45,7 @@ import {
   getLectureAvailability,
   getMaterialTypeLabel,
   getQuizWindowState,
+  isExternalQuiz,
   isLectureReleasedThisWeek,
 } from '../lib/scheduleUtils';
 import { LoadingPortalScreen } from './LoadingPortalScreen';
@@ -184,11 +185,16 @@ export function StudentDashboard({
 
   useEffect(() => {
     if (supervisorCohortMode || !student.uid || !student.cohortId) return;
+    const initialSupport = getPushSupportInfo();
+    if (!initialSupport.isStandalone) {
+      setPushSupport(initialSupport);
+      return;
+    }
     let active = true;
     const checkStatus = async () => {
       const localSync = readLocalPushSyncState(student.uid);
       if (
-        getPushSupportInfo().permission === 'granted' &&
+        initialSupport.permission === 'granted' &&
         !localSync?.explicitlyDisabled
       ) {
         await syncPushSubscriptionIfGranted({
@@ -201,6 +207,7 @@ export function StudentDashboard({
       setPushSupport({
         supported: status.supported,
         pushManagerSupported: status.pushManagerSupported,
+        isStandalone: status.isStandalone,
         needsIosInstall: status.needsIosInstall,
         inAppBrowser: status.inAppBrowser,
         permission: status.permission,
@@ -1078,9 +1085,10 @@ export function StudentDashboard({
         <section className="space-y-6">
           {!supervisorCohortMode &&
             student.cohortId &&
+            pushSupport.isStandalone &&
             !pushDismissed &&
             ((!pushEnabledLocally && !hasAccountPush) || Boolean(pushNoticeMsg)) &&
-            (pushSupport.supported || pushSupport.needsIosInstall || pushSupport.inAppBrowser) && (
+            pushSupport.supported && (
               <div className="bg-[#FFFDF8] border border-[#E8DFC8] rounded-xl p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
                   <Bell className="w-5 h-5 text-[#C89020] shrink-0 mt-0.5" />
@@ -1122,6 +1130,7 @@ export function StudentDashboard({
                             setPushSupport({
                               supported: verified.supported,
                               pushManagerSupported: verified.pushManagerSupported,
+                              isStandalone: verified.isStandalone,
                               needsIosInstall: verified.needsIosInstall,
                               inAppBrowser: verified.inAppBrowser,
                               permission: verified.permission,
@@ -1405,7 +1414,9 @@ export function StudentDashboard({
                       <div className="space-y-3">
                         <div className="flex items-center justify-between gap-3 text-xs tabular-nums">
                           <span className="text-slate-500">
-                            {quiz.questions.length} أسئلة · {quiz.durationMinutes} دقيقة
+                            {isExternalQuiz(quiz)
+                              ? `اختبار خارجي · ${quiz.durationMinutes} دقيقة`
+                              : `${quiz.questions.length} أسئلة · ${quiz.durationMinutes} دقيقة`}
                           </span>
                           {sub ? (
                             <span className="inline-flex items-center gap-1 text-[#0F5A45] font-semibold">

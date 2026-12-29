@@ -29,10 +29,21 @@ const inFlightDispatchRefs = new Set<string>();
 export interface PushSupportInfo {
   supported: boolean;
   pushManagerSupported: boolean;
+  isStandalone: boolean;
   needsIosInstall: boolean;
   inAppBrowser: boolean;
   permission: NotificationPermission | 'unsupported';
   vapidConfigured: boolean;
+}
+
+export function isInstalledPwaApp(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const navWithStandalone = navigator as Navigator & { standalone?: boolean };
+  return Boolean(
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+      window.matchMedia?.('(display-mode: fullscreen)').matches ||
+      Boolean(navWithStandalone.standalone)
+  );
 }
 
 export interface ForegroundPushPayload {
@@ -133,6 +144,7 @@ export function getPushSupportInfo(): PushSupportInfo {
     return {
       supported: false,
       pushManagerSupported: false,
+      isStandalone: false,
       needsIosInstall: false,
       inAppBrowser: false,
       permission: 'unsupported',
@@ -144,18 +156,16 @@ export function getPushSupportInfo(): PushSupportInfo {
   const isIos =
     /iPhone|iPad|iPod/i.test(ua) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  const navWithStandalone = navigator as Navigator & { standalone?: boolean };
-  const isStandalone =
-    window.matchMedia?.('(display-mode: standalone)').matches ||
-    Boolean(navWithStandalone.standalone);
+  const isStandalone = isInstalledPwaApp();
 
   const hasNotification = 'Notification' in window;
   const hasSw = 'serviceWorker' in navigator;
   const hasPush = 'PushManager' in window;
 
   return {
-    supported: hasNotification,
-    pushManagerSupported: hasNotification && hasSw && hasPush,
+    supported: isStandalone && hasNotification,
+    pushManagerSupported: isStandalone && hasNotification && hasSw && hasPush,
+    isStandalone,
     needsIosInstall: isIos && !isStandalone,
     inAppBrowser: detectInAppBrowser(),
     permission: hasNotification ? Notification.permission : 'unsupported',
@@ -450,6 +460,7 @@ export async function enableStudentPushNotifications(input: {
   silentTestNotice?: boolean;
 }): Promise<EnablePushResult> {
   const info = getPushSupportInfo();
+  if (!info.isStandalone) return { status: 'unsupported' };
   if (info.needsIosInstall) return { status: 'needs_ios_install' };
   if (!info.supported) return { status: 'unsupported' };
   if (!input.cohortId) return { status: 'unsupported' };
@@ -649,6 +660,7 @@ export async function enableStudentPushNotifications(input: {
 }
 
 export interface DevicePushStatus {
+  isStandalone: boolean;
   supported: boolean;
   pushManagerSupported: boolean;
   needsIosInstall: boolean;
@@ -679,12 +691,11 @@ export async function getMyDevicePushStatus(uid: string): Promise<DevicePushStat
     otherActiveCount: 0,
     hasAnyActiveSubscription: false,
   };
-  if (!uid) return baseFail;
+  if (!uid || !info.isStandalone) return baseFail;
 
   try {
     const subDocId = getSubscriptionDocId(uid);
-    const [snap, mySubs, swReg, serverKey] = await Promise.all([
-      getDoc(doc(db, 'pushSubscriptions', subDocId)),
+    const [mySubs, swReg, serverKey] = await Promise.all([
       listMyPushSubscriptions(uid),
       info.pushManagerSupported ? getActiveServiceWorkerRegistration() : Promise.resolve(undefined),
       fetchServerVapidPublicKey(),
@@ -705,9 +716,7 @@ export async function getMyDevicePushStatus(uid: string): Promise<DevicePushStat
       (rec) => rec.enabled === true && extractEndpointFromToken(rec.token).length >= 20
     );
 
-    const directData = snap.exists()
-      ? (snap.data() as { enabled?: boolean; cohortId?: string; token?: string })
-      : null;
+    const directData = mySubs.find((rec) => rec.id === subDocId) || null;
 
     const matchingRecByEndpoint = browserEndpoint
       ? activeSubs.find((rec) => extractEndpointFromToken(rec.token) === browserEndpoint)
@@ -779,8 +788,7 @@ export async function disableStudentPushNotifications(uid: string): Promise<void
     const currentEndpoint = sub?.endpoint || '';
 
     const toDisableIds = new Set<string>();
-    const defaultSnap = await getDoc(doc(db, 'pushSubscriptions', defaultSubDocId)).catch(() => null);
-    if (defaultSnap?.exists()) {
+    if (mySubs.some((rec) => rec.id === defaultSubDocId && rec.enabled === true)) {
       toDisableIds.add(defaultSubDocId);
     }
     if (currentEndpoint) {
@@ -820,7 +828,7 @@ export async function syncPushSubscriptionIfGranted(input: {
 }): Promise<void> {
   if (!input.uid || !input.cohortId) return;
   const info = getPushSupportInfo();
-  if (!info.supported || info.permission !== 'granted') return;
+  if (!info.isStandalone || !info.supported || info.permission !== 'granted') return;
 
   const existingInFlight = inFlightPushSyncByUid.get(input.uid);
   if (existingInFlight) {
@@ -1503,17 +1511,14 @@ export async function sendSelfTestWebPushNotification(uid: string): Promise<{
   error?: string;
 }> {
   const defaultDocId = getSubscriptionDocId(uid);
-  const [snap, mySubs, swReg] = await Promise.all([
-    getDoc(doc(db, 'pushSubscriptions', defaultDocId)).catch(() => null),
+  const [mySubs, swReg] = await Promise.all([
     listMyPushSubscriptions(uid),
     getActiveServiceWorkerRegistration().catch(() => undefined),
   ]);
   const browserSub = await swReg?.pushManager?.getSubscription().catch(() => null);
   const browserEndpoint = browserSub?.endpoint || '';
 
-  const directData = snap?.exists()
-    ? (snap.data() as { token?: string; enabled?: boolean })
-    : null;
+  const directData = mySubs.find((rec) => rec.id === defaultDocId) || null;
   const activeSubs = mySubs.filter(
     (rec) => rec.enabled === true && extractEndpointFromToken(rec.token).length >= 20
   );
@@ -1543,8 +1548,8 @@ export async function sendSelfTestWebPushNotification(uid: string): Promise<{
     targetToken = activeSubs[0].token;
   }
 
-  if (!targetDocId || !targetToken) {
-    if (!snap?.exists() && mySubs.length === 0) {
+  if (!targetToken) {
+    if (mySubs.length === 0) {
       throw new Error('لم يتم العثور على اشتراك هذا الجهاز في قاعدة البيانات. اضغط تفعيل الجهاز أولاً.');
     }
     throw new Error('اشتراك هذا الجهاز غير مفعّل. اضغط تفعيل الجهاز أولاً.');
@@ -1606,6 +1611,16 @@ export async function diagnoseAndTestDevicePush(input: {
   cohortId: string;
 }): Promise<DeviceDiagnosticResult> {
   const preStatus = await getMyDevicePushStatus(input.uid);
+
+  if (!preStatus.isStandalone) {
+    return {
+      ok: false,
+      repaired: false,
+      readyForBackgroundPush: false,
+      localAlertShown: false,
+      message: 'تفعيل الإشعارات متاح فقط داخل التطبيق المثبّت على الجهاز وليس عبر المتصفح.',
+    };
+  }
 
   if (preStatus.inAppBrowser) {
     return {

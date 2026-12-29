@@ -21,6 +21,14 @@ service cloud.firestore {
       return emailId is string && emailId.size() >= 5 && emailId.size() <= 160 && emailId.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
     }
 
+    function isSafeHttpUrlOrEmpty(url) {
+      return url is string && url.size() <= 500 && (url == '' || url.matches('^https?://.+'));
+    }
+
+    function isValidStudentNumber(num) {
+      return num is int && num >= 1 && num <= 100000;
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -33,6 +41,8 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // Email/password logins in this app do not use email verification links,
+    // so keep isVerified aligned with authenticated sessions.
     function isVerified() {
       return isSignedIn();
     }
@@ -49,10 +59,50 @@ service cloud.firestore {
       return hasVerifiedEmail() && request.auth.token.email.lower() == 'yarakhaledweschool@gmail.com';
     }
 
+    function adminEmailDocExists() {
+      return hasVerifiedEmail() && exists(/databases/$(database)/documents/adminEmails/$(request.auth.token.email.lower()));
+    }
+
+    function adminEmailData() {
+      return get(/databases/$(database)/documents/adminEmails/$(request.auth.token.email.lower())).data;
+    }
+
+    function adminDocExists() {
+      return isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function adminData() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
+    }
+
     function isAdmin() {
+      return isBootstrappedAdmin() || adminEmailDocExists() || adminDocExists();
+    }
+
+    function isPrimaryAdmin() {
       return isBootstrappedAdmin()
-        || (hasVerifiedEmail() && exists(/databases/$(database)/documents/adminEmails/$(request.auth.token.email.lower())))
-        || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+        || (adminEmailDocExists() && (!('role' in adminEmailData()) || adminEmailData().role == 'primary'))
+        || (!adminEmailDocExists() && adminDocExists() && (!('role' in adminData()) || adminData().role == 'primary'));
+    }
+
+    function isFollowUpSupervisor() {
+      return !isBootstrappedAdmin()
+        && (
+          (adminEmailDocExists() && ('role' in adminEmailData()) && adminEmailData().role == 'supervisor')
+          || (!adminEmailDocExists() && adminDocExists() && ('role' in adminData()) && adminData().role == 'supervisor')
+        );
+    }
+
+    function isWithinSupervisorRange(data) {
+      let cfg = adminEmailDocExists() ? adminEmailData() : adminData();
+      let startNum = ('assignedRangeStart' in cfg && cfg.assignedRangeStart is int) ? cfg.assignedRangeStart : 1;
+      let endNum = ('assignedRangeEnd' in cfg && cfg.assignedRangeEnd is int) ? cfg.assignedRangeEnd : 0;
+      let hasCohortLimit = ('assignedCohortId' in cfg && cfg.assignedCohortId is string && cfg.assignedCohortId.size() > 0);
+      return ('studentNumber' in data)
+        && data.studentNumber is int
+        && data.studentNumber >= startNum
+        && data.studentNumber <= endNum
+        && (!hasCohortLimit || data.cohortId == cfg.assignedCohortId);
     }
 
     function studentDocExists() {
@@ -67,14 +117,27 @@ service cloud.firestore {
       return studentDocExists() && studentData().status == 'active';
     }
 
+    function hasValidRoleFields(data) {
+      return (!('role' in data) || data.role in ['primary', 'supervisor'])
+        && (!('assignedRangeStart' in data) || isValidStudentNumber(data.assignedRangeStart))
+        && (!('assignedRangeEnd' in data) || isValidStudentNumber(data.assignedRangeEnd))
+        && (
+          !('assignedRangeStart' in data)
+          || !('assignedRangeEnd' in data)
+          || data.assignedRangeEnd >= data.assignedRangeStart
+        )
+        && (!('assignedCohortId' in data) || (data.assignedCohortId is string && data.assignedCohortId.size() <= 128));
+    }
+
     // --- Validation Blueprints ---
     function isValidAdmin(data) {
       return data.keys().hasAll(['uid', 'email', 'name', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'email', 'name', 'passwordHash', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'name', 'passwordHash', 'role', 'assignedRangeStart', 'assignedRangeEnd', 'assignedCohortId', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
         && (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 128))
+        && hasValidRoleFields(data)
         && data.createdAt is timestamp
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -95,11 +158,12 @@ service cloud.firestore {
 
     function isValidStudent(data) {
       return data.keys().hasAll(['uid', 'fullName', 'email', 'cohortId', 'cohortName', 'pinHash', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'fullName', 'email', 'phone', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'phone', 'studentNumber', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'status', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('studentNumber' in data) || isValidStudentNumber(data.studentNumber))
         && isValidCohortId(data.cohortId)
         && data.cohortName is string && data.cohortName.size() >= 2 && data.cohortName.size() <= 120
         && data.pinHash is string && data.pinHash.size() >= 64 && data.pinHash.size() <= 128
@@ -111,10 +175,11 @@ service cloud.firestore {
 
     function isValidPreEnrolled(data) {
       return data.keys().hasAll(['email', 'fullName', 'cohortId', 'cohortName', 'defaultPinHash', 'mustChangePassword', 'status', 'importedBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['email', 'fullName', 'phone', 'cohortId', 'cohortName', 'defaultPinHash', 'mustChangePassword', 'status', 'importedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'fullName', 'phone', 'studentNumber', 'cohortId', 'cohortName', 'defaultPinHash', 'mustChangePassword', 'status', 'importedBy', 'createdAt', 'updatedAt'])
         && isValidEmailId(data.email)
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('studentNumber' in data) || isValidStudentNumber(data.studentNumber))
         && isValidCohortId(data.cohortId)
         && data.cohortName is string && data.cohortName.size() >= 2 && data.cohortName.size() <= 120
         && data.defaultPinHash is string && data.defaultPinHash.size() >= 64 && data.defaultPinHash.size() <= 128
@@ -127,11 +192,12 @@ service cloud.firestore {
 
     function isValidAdminEmail(data) {
       return data.keys().hasAll(['email', 'note', 'addedBy', 'createdAt'])
-        && data.keys().hasOnly(['email', 'name', 'note', 'passwordHash', 'addedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'name', 'note', 'passwordHash', 'role', 'assignedRangeStart', 'assignedRangeEnd', 'assignedCohortId', 'addedBy', 'createdAt', 'updatedAt'])
         && isValidEmailId(data.email)
         && (!('name' in data) || (data.name is string && data.name.size() <= 100))
         && data.note is string && data.note.size() <= 120
         && (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 128))
+        && hasValidRoleFields(data)
         && isValidId(data.addedBy)
         && data.createdAt is timestamp
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
@@ -161,8 +227,8 @@ service cloud.firestore {
         && data.releaseAt is string && data.releaseAt.size() >= 10 && data.releaseAt.size() <= 40
         && data.releaseTimestamp is timestamp
         && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 600
-        && data.videoUrl is string && data.videoUrl.size() <= 500
-        && (!('audioUrl' in data) || (data.audioUrl is string && data.audioUrl.size() <= 500))
+        && isSafeHttpUrlOrEmpty(data.videoUrl)
+        && (!('audioUrl' in data) || isSafeHttpUrlOrEmpty(data.audioUrl))
         && data.summary is string && data.summary.size() <= 4000
         && data.materials is list && data.materials.size() <= 10
         && (data.materials.size() == 0 || (
@@ -171,7 +237,7 @@ service cloud.firestore {
           && data.materials[0].keys().hasOnly(['title', 'type', 'url'])
           && data.materials[0].title is string && data.materials[0].title.size() <= 120
           && data.materials[0].type in ['pdf', 'slides', 'audio', 'notes']
-          && data.materials[0].url is string && data.materials[0].url.size() <= 500
+          && isSafeHttpUrlOrEmpty(data.materials[0].url)
         ))
         && data.isPublished is bool
         && isValidId(data.createdBy)
@@ -180,6 +246,7 @@ service cloud.firestore {
     }
 
     function isValidQuiz(data) {
+      let hasExternalUrl = ('externalUrl' in data) && (data.externalUrl is string) && data.externalUrl.size() > 0;
       return data.keys().hasAll([
           'cohortId', 'lectureId', 'lectureTitle', 'title', 'instructions',
           'openAt', 'closeAt', 'openTimestamp', 'closeTimestamp',
@@ -189,7 +256,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'cohortId', 'lectureId', 'lectureTitle', 'title', 'instructions',
           'openAt', 'closeAt', 'openTimestamp', 'closeTimestamp',
-          'durationMinutes', 'passingScore', 'questions', 'isPublished',
+          'durationMinutes', 'passingScore', 'questions', 'externalUrl', 'isPublished',
           'createdBy', 'createdAt', 'updatedAt'
         ])
         && isValidCohortId(data.cohortId)
@@ -204,14 +271,21 @@ service cloud.firestore {
         && data.closeTimestamp > data.openTimestamp
         && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 300
         && data.passingScore is int && data.passingScore >= 0 && data.passingScore <= 100
-        && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 25
-        && data.questions[0] is map
-        && data.questions[0].keys().hasAll(['prompt', 'options', 'correctIndex'])
-        && data.questions[0].keys().hasOnly(['prompt', 'options', 'correctIndex'])
-        && data.questions[0].prompt is string && data.questions[0].prompt.size() >= 2 && data.questions[0].prompt.size() <= 500
-        && data.questions[0].options is list && data.questions[0].options.size() >= 2 && data.questions[0].options.size() <= 6
-        && data.questions[0].options[0] is string
-        && data.questions[0].correctIndex is int && data.questions[0].correctIndex >= 0 && data.questions[0].correctIndex < 6
+        && (!('externalUrl' in data) || isSafeHttpUrlOrEmpty(data.externalUrl))
+        && data.questions is list && data.questions.size() <= 25
+        && (
+          (hasExternalUrl && data.questions.size() == 0)
+          || (
+            data.questions.size() >= 1
+            && data.questions[0] is map
+            && data.questions[0].keys().hasAll(['prompt', 'options', 'correctIndex'])
+            && data.questions[0].keys().hasOnly(['prompt', 'options', 'correctIndex'])
+            && data.questions[0].prompt is string && data.questions[0].prompt.size() >= 2 && data.questions[0].prompt.size() <= 500
+            && data.questions[0].options is list && data.questions[0].options.size() >= 2 && data.questions[0].options.size() <= 6
+            && data.questions[0].options[0] is string
+            && data.questions[0].correctIndex is int && data.questions[0].correctIndex >= 0 && data.questions[0].correctIndex < 6
+          )
+        )
         && data.isPublished is bool
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
@@ -224,13 +298,14 @@ service cloud.firestore {
           'studentEmail', 'answers', 'score', 'correctCount', 'totalQuestions', 'submittedAt'
         ])
         && data.keys().hasOnly([
-          'quizId', 'lectureId', 'cohortId', 'studentId', 'studentName',
+          'quizId', 'lectureId', 'cohortId', 'studentId', 'studentNumber', 'studentName',
           'studentEmail', 'answers', 'score', 'correctCount', 'totalQuestions', 'submittedAt'
         ])
         && isValidId(data.quizId)
         && isValidId(data.lectureId)
         && isValidCohortId(data.cohortId)
         && isValidId(data.studentId)
+        && (!('studentNumber' in data) || isValidStudentNumber(data.studentNumber))
         && data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 100
         && data.studentEmail is string && data.studentEmail.size() >= 3 && data.studentEmail.size() <= 160
         && data.answers is list && data.answers.size() >= 1 && data.answers.size() <= 25
@@ -250,6 +325,15 @@ service cloud.firestore {
         && data.platform in ['web', 'ios-pwa', 'android-pwa']
         && data.enabled is bool
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSocialSettings(data) {
+      return data.keys().hasAll(['facebookUrl', 'youtubeUrl', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['facebookUrl', 'youtubeUrl', 'updatedBy', 'updatedAt'])
+        && isSafeHttpUrlOrEmpty(data.facebookUrl)
+        && isSafeHttpUrlOrEmpty(data.youtubeUrl)
+        && isValidId(data.updatedBy)
         && data.updatedAt is timestamp;
     }
 
@@ -291,16 +375,46 @@ service cloud.firestore {
 
     // --- Collection Rules ---
 
+    match /settings/social {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isPrimaryAdmin()
+        && isValidSocialSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isBootstrappedAdmin();
+    }
+
     match /admins/{adminId} {
-      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isValidId(adminId) && isAdmin() && isValidAdmin(incoming()) && incoming().uid == adminId && incoming().createdAt == request.time;
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isPrimaryAdmin());
+      allow list: if isPrimaryAdmin();
+      allow create: if isValidId(adminId)
+        && isValidAdmin(incoming())
+        && incoming().uid == adminId
+        && incoming().createdAt == request.time
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+        && (
+          isPrimaryAdmin()
+          || (
+            isOwner(adminId)
+            && hasVerifiedEmail()
+            && incoming().email.lower() == request.auth.token.email.lower()
+            && adminEmailDocExists()
+            && (!('role' in incoming()) || incoming().role == (('role' in adminEmailData()) ? adminEmailData().role : 'primary'))
+            && (!('assignedRangeStart' in incoming()) || (('assignedRangeStart' in adminEmailData()) && incoming().assignedRangeStart == adminEmailData().assignedRangeStart))
+            && (!('assignedRangeEnd' in incoming()) || (('assignedRangeEnd' in adminEmailData()) && incoming().assignedRangeEnd == adminEmailData().assignedRangeEnd))
+            && (!('assignedCohortId' in incoming()) || (('assignedCohortId' in adminEmailData()) && incoming().assignedCohortId == adminEmailData().assignedCohortId))
+          )
+        );
       allow update: if isValidId(adminId)
-        && isAdmin()
         && isValidAdmin(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'name', 'passwordHash', 'updatedAt']);
+        && incoming().updatedAt == request.time
+        && (
+          (isPrimaryAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'name', 'passwordHash', 'role', 'assignedRangeStart', 'assignedRangeEnd', 'assignedCohortId', 'updatedAt']))
+          || (isOwner(adminId) && isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'passwordHash', 'updatedAt']))
+        );
       allow delete: if isValidId(adminId) && isBootstrappedAdmin();
     }
 
@@ -321,7 +435,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isBootstrappedAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'note', 'passwordHash', 'updatedAt']))
+          (isBootstrappedAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'note', 'passwordHash', 'role', 'assignedRangeStart', 'assignedRangeEnd', 'assignedCohortId', 'updatedAt']))
           || (request.auth.token.email.lower() == adminEmail && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'passwordHash', 'updatedAt']))
         );
       allow delete: if isValidEmailId(adminEmail) && isBootstrappedAdmin();
@@ -331,24 +445,30 @@ service cloud.firestore {
       allow get: if isValidCohortId(cohortId) && isVerified() && (isAdmin() || existing().isActive == true);
       allow list: if isVerified() && (isAdmin() || resource.data.isActive == true);
       allow create: if isValidCohortId(cohortId)
-        && isAdmin()
+        && isPrimaryAdmin()
         && isValidCohort(incoming())
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidCohortId(cohortId)
-        && isAdmin()
+        && isPrimaryAdmin()
         && isValidCohort(incoming())
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'termLabel', 'isActive', 'requiresCode', 'accessCodeHash', 'updatedAt']);
-      allow delete: if isValidCohortId(cohortId) && isAdmin();
+      allow delete: if isValidCohortId(cohortId) && isPrimaryAdmin();
     }
 
     match /students/{studentId} {
-      allow get: if isValidId(studentId) && (isOwner(studentId) || isAdmin());
-      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow get: if isValidId(studentId) && (
+        isOwner(studentId)
+        || isPrimaryAdmin()
+        || (isFollowUpSupervisor() && isWithinSupervisorRange(existing()))
+      );
+      allow list: if isPrimaryAdmin()
+        || (isFollowUpSupervisor() && isWithinSupervisorRange(resource.data))
+        || (isVerified() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(studentId)
         && isOwner(studentId)
         && isValidStudent(incoming())
@@ -359,11 +479,15 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
         && (
-          isAdmin()
+          isPrimaryAdmin()
           || (
             hasVerifiedEmail()
             && exists(/databases/$(database)/documents/preEnrolledStudents/$(request.auth.token.email.lower()))
             && get(/databases/$(database)/documents/preEnrolledStudents/$(request.auth.token.email.lower())).data.cohortId == incoming().cohortId
+            && (!('studentNumber' in incoming()) || (
+              'studentNumber' in get(/databases/$(database)/documents/preEnrolledStudents/$(request.auth.token.email.lower())).data
+              && incoming().studentNumber == get(/databases/$(database)/documents/preEnrolledStudents/$(request.auth.token.email.lower())).data.studentNumber
+            ))
           )
         );
       allow update: if isValidId(studentId)
@@ -375,22 +499,29 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'status', 'updatedAt']))
+          (isPrimaryAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'studentNumber', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'status', 'updatedAt']))
           || (
             isOwner(studentId)
             && existing().status == 'active'
             && incoming().status == existing().status
-            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'cohortId', 'cohortName', 'pinHash', 'mustChangePassword', 'updatedAt'])
+            && incoming().cohortId == existing().cohortId
+            && incoming().cohortName == existing().cohortName
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'pinHash', 'mustChangePassword', 'updatedAt'])
           )
         );
-      allow delete: if isValidId(studentId) && isAdmin();
+      allow delete: if isValidId(studentId) && isPrimaryAdmin();
     }
 
     match /preEnrolledStudents/{emailId} {
-      allow get: if isValidEmailId(emailId) && isVerified() && (request.auth.token.email.lower() == emailId || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidEmailId(emailId) && isVerified() && (
+        request.auth.token.email.lower() == emailId
+        || isPrimaryAdmin()
+        || (isFollowUpSupervisor() && isWithinSupervisorRange(existing()))
+      );
+      allow list: if isPrimaryAdmin()
+        || (isFollowUpSupervisor() && isWithinSupervisorRange(resource.data));
       allow create: if isValidEmailId(emailId)
-        && isAdmin()
+        && isPrimaryAdmin()
         && isValidPreEnrolled(incoming())
         && incoming().email == emailId
         && incoming().importedBy == request.auth.uid
@@ -406,14 +537,14 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'cohortId', 'cohortName', 'defaultPinHash', 'mustChangePassword', 'status', 'updatedAt']))
+          (isPrimaryAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'studentNumber', 'cohortId', 'cohortName', 'defaultPinHash', 'mustChangePassword', 'status', 'updatedAt']))
           || (
             request.auth.token.email.lower() == emailId
             && incoming().status == 'claimed'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           )
         );
-      allow delete: if isValidEmailId(emailId) && isAdmin();
+      allow delete: if isValidEmailId(emailId) && isPrimaryAdmin();
     }
 
     match /lectures/{lectureId} {
@@ -427,7 +558,7 @@ service cloud.firestore {
         && resource.data.cohortId == studentData().cohortId
       );
       allow create: if isValidId(lectureId)
-        && isAdmin()
+        && isPrimaryAdmin()
         && isValidLecture(incoming())
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
@@ -437,7 +568,7 @@ service cloud.firestore {
           || existsAfter(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
         );
       allow update: if isValidId(lectureId)
-        && isAdmin()
+        && isPrimaryAdmin()
         && isValidLecture(incoming())
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
@@ -448,7 +579,7 @@ service cloud.firestore {
           'releaseAt', 'releaseTimestamp', 'durationMinutes', 'videoUrl', 'audioUrl',
           'summary', 'materials', 'isPublished', 'updatedAt'
         ]);
-      allow delete: if isValidId(lectureId) && isAdmin();
+      allow delete: if isValidId(lectureId) && isPrimaryAdmin();
     }
 
     match /quizzes/{quizId} {
@@ -462,7 +593,7 @@ service cloud.firestore {
         && resource.data.cohortId == studentData().cohortId
       );
       allow create: if isValidId(quizId)
-        && isAdmin()
+        && isPrimaryAdmin()
         && isValidQuiz(incoming())
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
@@ -476,7 +607,7 @@ service cloud.firestore {
           || existsAfter(/databases/$(database)/documents/lectures/$(incoming().lectureId))
         );
       allow update: if isValidId(quizId)
-        && isAdmin()
+        && isPrimaryAdmin()
         && isValidQuiz(incoming())
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
@@ -486,17 +617,20 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'cohortId', 'lectureId', 'lectureTitle', 'title', 'instructions',
           'openAt', 'closeAt', 'openTimestamp', 'closeTimestamp',
-          'durationMinutes', 'passingScore', 'questions', 'isPublished', 'updatedAt'
+          'durationMinutes', 'passingScore', 'questions', 'externalUrl', 'isPublished', 'updatedAt'
         ]);
-      allow delete: if isValidId(quizId) && isAdmin();
+      allow delete: if isValidId(quizId) && isPrimaryAdmin();
     }
 
     match /quizSubmissions/{submissionId} {
       allow get: if isValidId(submissionId) && (
-        isAdmin()
+        isPrimaryAdmin()
+        || (isFollowUpSupervisor() && isWithinSupervisorRange(existing()))
         || (isVerified() && existing().studentId == request.auth.uid)
       );
-      allow list: if isAdmin() || (isVerified() && resource.data.studentId == request.auth.uid);
+      allow list: if isPrimaryAdmin()
+        || (isFollowUpSupervisor() && isWithinSupervisorRange(resource.data))
+        || (isVerified() && resource.data.studentId == request.auth.uid);
       allow create: if isValidId(submissionId)
         && isActiveStudent()
         && isValidSubmission(incoming())
@@ -504,30 +638,34 @@ service cloud.firestore {
         && incoming().studentEmail.lower() == request.auth.token.email.lower()
         && incoming().cohortId == studentData().cohortId
         && incoming().submittedAt == request.time
+        && (!('studentNumber' in incoming()) || (
+          'studentNumber' in studentData()
+          && incoming().studentNumber == studentData().studentNumber
+        ))
         && exists(/databases/$(database)/documents/quizzes/$(incoming().quizId))
         && get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data.isPublished == true
         && get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data.cohortId == studentData().cohortId
         && request.time >= get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data.openTimestamp
         && request.time <= get(/databases/$(database)/documents/quizzes/$(incoming().quizId)).data.closeTimestamp;
       allow update: if isValidId(submissionId)
-        && isAdmin()
+        && isPrimaryAdmin()
         && isValidSubmission(incoming())
         && incoming().quizId == existing().quizId
         && incoming().studentId == existing().studentId
         && incoming().submittedAt == existing().submittedAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['answers', 'score', 'correctCount']);
-      allow delete: if isValidId(submissionId) && isAdmin();
+        && incoming().diff(existing()).affectedKeys().hasOnly(['studentNumber', 'answers', 'score', 'correctCount']);
+      allow delete: if isValidId(submissionId) && isPrimaryAdmin();
     }
 
     match /pushSubscriptions/{subscriptionId} {
       allow get: if isValidId(subscriptionId) && (
-        isAdmin()
+        isPrimaryAdmin()
         || (isVerified() && (
           (resource == null && subscriptionId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$'))
           || (resource != null && existing().uid == request.auth.uid)
         ))
       );
-      allow list: if isAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow list: if isPrimaryAdmin() || (isVerified() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(subscriptionId)
         && isVerified()
         && isValidPushSubscription(incoming())
@@ -536,7 +674,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
-        && (isAdmin() || (isActiveStudent() && incoming().cohortId == studentData().cohortId));
+        && (isPrimaryAdmin() || (isActiveStudent() && incoming().cohortId == studentData().cohortId));
       allow update: if isValidId(subscriptionId)
         && isVerified()
         && isValidPushSubscription(incoming())
@@ -544,17 +682,17 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/cohorts/$(incoming().cohortId))
-        && (isAdmin() || (isOwner(existing().uid) && (!studentDocExists() || studentData().cohortId == incoming().cohortId)))
+        && (isPrimaryAdmin() || (isOwner(existing().uid) && (!studentDocExists() || studentData().cohortId == incoming().cohortId)))
         && incoming().diff(existing()).affectedKeys().hasOnly(['cohortId', 'token', 'platform', 'enabled', 'updatedAt']);
       allow delete: if isValidId(subscriptionId) && (
-        isAdmin()
+        isPrimaryAdmin()
         || (isVerified() && existing().uid == request.auth.uid)
       );
     }
 
     match /notificationLogs/{logId} {
-      allow get: if isValidId(logId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(logId) && isPrimaryAdmin();
+      allow list: if isPrimaryAdmin();
       allow create, update, delete: if false;
     }
 

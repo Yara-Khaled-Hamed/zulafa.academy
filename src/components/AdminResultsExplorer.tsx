@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { getCohortLevels, resolveLectureLevel } from '../lib/academyService';
-import { compareArabicNames, formatArabicDateShort } from '../lib/scheduleUtils';
+import { compareArabicNames, formatArabicDateShort, isExternalQuiz } from '../lib/scheduleUtils';
 import {
   SUBJECT_OPTIONS,
   type Cohort,
@@ -33,6 +33,7 @@ export interface UnifiedStudentRow {
   uid?: string;
   studentDocId?: string;
   preEnrolledId?: string;
+  studentNumber?: number;
   fullName: string;
   email: string;
   phone?: string;
@@ -49,12 +50,14 @@ interface AdminResultsExplorerProps {
   submissions: QuizSubmission[];
   unifiedStudents: UnifiedStudentRow[];
   loadingCohortData?: boolean;
+  isSupervisor?: boolean;
+  supervisorRangeLabel?: string;
   onCohortSelected?: (cohortId: string) => void;
   onRefreshCohortData?: (cohortId: string) => void;
 }
 
 type QuizGradeFilter = 'all' | 'top_85' | 'top_10' | 'submitted' | 'not_submitted';
-type QuizGradeSort = 'score_desc' | 'score_asc' | 'name_asc';
+type QuizGradeSort = 'score_desc' | 'score_asc' | 'name_asc' | 'number_asc';
 type ResultsViewMode = 'subjects' | 'leaderboard';
 type LeaderboardFilter = 'all' | 'top_10' | 'avg_90' | 'avg_85' | 'completed_all';
 type LeaderboardSort = 'total_desc' | 'avg_desc' | 'score_asc';
@@ -70,6 +73,8 @@ export function AdminResultsExplorer({
   submissions,
   unifiedStudents,
   loadingCohortData = false,
+  isSupervisor = false,
+  supervisorRangeLabel,
   onCohortSelected,
   onRefreshCohortData,
 }: AdminResultsExplorerProps) {
@@ -282,6 +287,7 @@ export function AdminResultsExplorer({
     const matchedSubIds = new Set<string>();
     const rows: Array<{
       key: string;
+      studentNumber?: number;
       fullName: string;
       email: string;
       phone: string;
@@ -298,6 +304,7 @@ export function AdminResultsExplorer({
       if (sub) matchedSubIds.add(sub.id);
       rows.push({
         key: st.key,
+        studentNumber: st.studentNumber,
         fullName: st.fullName,
         email: st.email,
         phone: st.phone || '',
@@ -311,6 +318,7 @@ export function AdminResultsExplorer({
       if (matchedSubIds.has(sub.id)) continue;
       rows.push({
         key: `sub_${sub.id}`,
+        studentNumber: sub.studentNumber,
         fullName: sub.studentName,
         email: sub.studentEmail,
         phone: '',
@@ -356,7 +364,8 @@ export function AdminResultsExplorer({
         const hit =
           row.fullName.toLowerCase().includes(queryText) ||
           row.email.toLowerCase().includes(queryText) ||
-          row.phone.toLowerCase().includes(queryText);
+          row.phone.toLowerCase().includes(queryText) ||
+          String(row.studentNumber || '').includes(queryText);
         if (!hit) return false;
       }
       if (gradeFilter === 'submitted') return row.submission !== null;
@@ -376,6 +385,12 @@ export function AdminResultsExplorer({
         .slice(0, 10);
     } else {
       filtered = [...filtered].sort((a, b) => {
+        if (gradeSort === 'number_asc') {
+          const na = a.studentNumber ?? Number.MAX_SAFE_INTEGER;
+          const nb = b.studentNumber ?? Number.MAX_SAFE_INTEGER;
+          if (na !== nb) return na - nb;
+          return compareArabicNames(a.fullName, b.fullName);
+        }
         if (gradeSort === 'name_asc') {
           return compareArabicNames(a.fullName, b.fullName);
         }
@@ -401,7 +416,8 @@ export function AdminResultsExplorer({
           (r) =>
             r.fullName.toLowerCase().includes(missingQuery) ||
             r.email.toLowerCase().includes(missingQuery) ||
-            r.phone.toLowerCase().includes(missingQuery)
+            r.phone.toLowerCase().includes(missingQuery) ||
+            String(r.studentNumber || '').includes(missingQuery)
         )
       : notSubmittedRows;
 
@@ -440,6 +456,7 @@ export function AdminResultsExplorer({
     type StudentAccum = {
       key: string;
       uid?: string;
+      studentNumber?: number;
       fullName: string;
       email: string;
       phone: string;
@@ -456,6 +473,7 @@ export function AdminResultsExplorer({
       const acc: StudentAccum = {
         key: st.key,
         uid: st.uid,
+        studentNumber: st.studentNumber,
         fullName: st.fullName,
         email: st.email,
         phone: st.phone || '',
@@ -480,6 +498,7 @@ export function AdminResultsExplorer({
           studentMap.set(targetKey, {
             key: targetKey,
             uid: sub.studentId,
+            studentNumber: sub.studentNumber,
             fullName: sub.studentName,
             email: sub.studentEmail,
             phone: '',
@@ -536,6 +555,7 @@ export function AdminResultsExplorer({
 
       return {
         key: acc.key,
+        studentNumber: acc.studentNumber,
         fullName: acc.fullName,
         email: acc.email,
         phone: acc.phone,
@@ -616,7 +636,8 @@ export function AdminResultsExplorer({
         const hit =
           r.fullName.toLowerCase().includes(q) ||
           r.email.toLowerCase().includes(q) ||
-          r.phone.toLowerCase().includes(q);
+          r.phone.toLowerCase().includes(q) ||
+          String(r.studentNumber || '').includes(q);
         if (!hit) return false;
       }
       if (leaderboardFilter === 'avg_90') return r.submittedCount > 0 && r.overallAvg >= 90;
@@ -1082,6 +1103,12 @@ export function AdminResultsExplorer({
         </div>
       </div>
 
+      {isSupervisor && supervisorRangeLabel && (
+        <div className="bg-[#F5EFE0] border border-[#C89020]/50 rounded-lg px-4 py-2.5 text-xs font-semibold text-[#0F5A45]">
+          {supervisorRangeLabel}
+        </div>
+      )}
+
       {loadingCohortData && (
         <div className="bg-[#FBF9F4] border border-[#E8DFC8] rounded-lg px-4 py-2.5 text-xs font-medium text-[#0F5A45]">
           جارٍ تحميل بيانات الطلبة ونتائج الدفعة المختارة...
@@ -1225,9 +1252,11 @@ export function AdminResultsExplorer({
                     <tbody className="divide-y divide-[#EFE8D5]">
                       {selectedQuizData.filteredNotSubmitted
                         .slice(0, missingVisibleCount)
-                        .map((row, idx) => (
+                        .map((row) => (
                           <tr key={row.key} className="hover:bg-[#FBF9F4]/60">
-                            <td className="py-2.5 px-3 text-slate-500 tabular-nums">{idx + 1}</td>
+                            <td className="py-2.5 px-3 text-slate-600 font-semibold tabular-nums">
+                              {row.studentNumber ?? '—'}
+                            </td>
                             <td className="py-2.5 px-3 font-medium text-[#082E23]">{row.fullName}</td>
                             <td className="py-2.5 px-3 font-mono text-[#0F5A45] tabular-nums" dir="ltr">
                               {row.phone ? (
@@ -1342,6 +1371,7 @@ export function AdminResultsExplorer({
                     >
                       <option value="score_desc">ترتيب: الأعلى درجة</option>
                       <option value="score_asc">ترتيب: الأقل درجة</option>
+                      <option value="number_asc">ترتيب: حسب رقم الطالب</option>
                       <option value="name_asc">ترتيب: حسب الاسم</option>
                     </select>
                   </div>
@@ -1368,12 +1398,12 @@ export function AdminResultsExplorer({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EFE8D5]">
-                      {selectedQuizData.filtered.slice(0, quizVisibleCount).map((row, idx) => {
+                      {selectedQuizData.filtered.slice(0, quizVisibleCount).map((row) => {
                         const sub = row.submission;
                         return (
                           <tr key={row.key} className="hover:bg-[#FBF9F4]/60">
-                            <td className="py-3.5 px-4 text-xs text-slate-500 tabular-nums">
-                              {idx + 1}
+                            <td className="py-3.5 px-4 text-xs font-semibold text-slate-600 tabular-nums">
+                              {row.studentNumber ?? '—'}
                             </td>
                             <td className="py-3.5 px-4 font-medium text-[#082E23]">
                               {row.fullName}
@@ -1518,7 +1548,9 @@ export function AdminResultsExplorer({
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2 text-xs text-slate-500 tabular-nums">
                         <span>
-                          {quiz.questions.length} أسئلة · {quiz.durationMinutes} دقيقة
+                          {isExternalQuiz(quiz)
+                            ? `اختبار خارجي · ${quiz.durationMinutes} دقيقة`
+                            : `${quiz.questions.length} أسئلة · ${quiz.durationMinutes} دقيقة`}
                         </span>
                       </div>
                       <h3 className="text-base font-bold text-[#082E23] group-hover:text-[#0F5A45] transition-colors">
@@ -1730,7 +1762,14 @@ export function AdminResultsExplorer({
                           )}
                         </td>
                         <td className="py-3 px-3.5">
-                          <div className="font-semibold text-[#082E23]">{row.fullName}</div>
+                          <div className="font-semibold text-[#082E23]">
+                            {row.studentNumber ? (
+                              <span className="text-xs font-mono text-[#0F5A45] ml-1.5">
+                                #{row.studentNumber}
+                              </span>
+                            ) : null}
+                            {row.fullName}
+                          </div>
                           <div className="text-[11px] font-mono text-slate-500" dir="ltr">
                             {row.email}
                           </div>

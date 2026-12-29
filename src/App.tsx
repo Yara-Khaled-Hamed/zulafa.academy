@@ -5,6 +5,7 @@ import { auth } from './lib/firebase';
 import {
   dispatchDueBatchInBackground,
   EXISTING_STUDENTS_NOTIF_CUTOFF_MS,
+  isInstalledPwaApp,
   readLocalPushSyncState,
   showLocalBrowserNotification,
   subscribeForegroundPushMessages,
@@ -16,8 +17,10 @@ import {
   clearAcademyMemoryCache,
   createOrUpdateStudentProfile,
   fetchCohortNotificationMeta,
+  fetchSocialSettings,
   getCachedCohortLevelSchedules,
   getCachedCohortNotificationMeta,
+  getCachedSocialSettings,
   getCohortById,
   getPreEnrolledStudent,
   getStudentProfile,
@@ -30,6 +33,7 @@ import {
   saveUserSyncState,
   subscribeUserSyncState,
 } from './lib/academyService';
+import { isSafeHttpUrl } from './lib/scheduleUtils';
 import {
   clearLastActiveUid,
   clearQuizDraft,
@@ -81,6 +85,8 @@ const AdminConsole = lazyWithRetry(loadAdminConsole);
 const AccountSettingsModal = lazyWithRetry(loadAccountSettingsModal);
 
 import type {
+  AcademySocialSettings,
+  AdminRole,
   AppNotificationItem,
   Cohort,
   CohortLevelSchedulesMap,
@@ -180,6 +186,13 @@ function ZulfiAcademyApp() {
   const [adminUnlocked, setAdminUnlocked] = useState(false);
   const [adminPasswordHash, setAdminPasswordHash] = useState<string | null>(null);
   const [adminName, setAdminName] = useState<string | null>(null);
+  const [adminRole, setAdminRole] = useState<AdminRole>('primary');
+  const [adminRangeStart, setAdminRangeStart] = useState<number | undefined>(undefined);
+  const [adminRangeEnd, setAdminRangeEnd] = useState<number | undefined>(undefined);
+  const [adminAssignedCohortId, setAdminAssignedCohortId] = useState<string | undefined>(undefined);
+  const [socialSettings, setSocialSettings] = useState<AcademySocialSettings>(() =>
+    getCachedSocialSettings()
+  );
 
   const [cohorts, setCohorts] = useState<Cohort[]>([]);
   const [activeCohort, setActiveCohort] = useState<Cohort | null>(null);
@@ -497,6 +510,10 @@ function ZulfiAcademyApp() {
                 permissionDenied: false,
                 passwordHash: null,
                 adminName: null,
+                role: 'primary' as AdminRole,
+                assignedRangeStart: undefined,
+                assignedRangeEnd: undefined,
+                assignedCohortId: undefined,
               })
             : resolveAdminContext(currentUser.uid, currentUser.email, forceRefresh),
           options?.knownProfile
@@ -527,6 +544,10 @@ function ZulfiAcademyApp() {
 
         setIsAdmin(adminFlag);
         setAdminName(adminCtx.adminName);
+        setAdminRole(adminCtx.role || 'primary');
+        setAdminRangeStart(adminCtx.assignedRangeStart);
+        setAdminRangeEnd(adminCtx.assignedRangeEnd);
+        setAdminAssignedCohortId(adminCtx.assignedCohortId);
 
         if (adminFlag) {
           void loadAdminConsole();
@@ -986,6 +1007,10 @@ function ZulfiAcademyApp() {
         setAdminUnlocked(false);
         setAdminPasswordHash(null);
         setAdminName(null);
+        setAdminRole('primary');
+        setAdminRangeStart(undefined);
+        setAdminRangeEnd(undefined);
+        setAdminAssignedCohortId(undefined);
         setStudentProfile(null);
         setActiveCohort(null);
         setPreEnrolled(null);
@@ -1159,6 +1184,10 @@ function ZulfiAcademyApp() {
       setAdminUnlocked(false);
       setAdminPasswordHash(null);
       setAdminName(null);
+      setAdminRole('primary');
+      setAdminRangeStart(undefined);
+      setAdminRangeEnd(undefined);
+      setAdminAssignedCohortId(undefined);
       setPreEnrolled(null);
       setExternalAuthError('');
       await signOut(auth);
@@ -1876,7 +1905,14 @@ function ZulfiAcademyApp() {
   }, [appNotifications, canViewPortal, notifNowMs, notifStartCutoffMs, user?.uid]);
 
   useEffect(() => {
+    void fetchSocialSettings()
+      .then((res) => setSocialSettings(res))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (!canViewPortal || !user?.uid || !activePushCohortId) return;
+    if (!isInstalledPwaApp()) return;
 
     let cancelled = false;
     let cleanupForeground: (() => void) | undefined;
@@ -2039,6 +2075,7 @@ function ZulfiAcademyApp() {
             adminPasswordHash={adminPasswordHash}
             adminName={adminName}
             preEnrolled={preEnrolled}
+            socialSettings={socialSettings}
             loginViewOpen={navState.loginViewOpen}
             externalError={externalAuthError}
             onClearExternalError={() => setExternalAuthError('')}
@@ -2091,7 +2128,16 @@ function ZulfiAcademyApp() {
           />
         ) : navState.activeSection === 'admin' && isAdmin && adminUnlocked ? (
           <Suspense fallback={<LoadingPortalScreen variant="admin" />}>
-            <AdminConsole onDataChanged={handleAdminDataChanged} />
+            <AdminConsole
+              onDataChanged={handleAdminDataChanged}
+              adminContext={{
+                role: adminRole,
+                assignedRangeStart: adminRangeStart,
+                assignedRangeEnd: adminRangeEnd,
+                assignedCohortId: adminAssignedCohortId,
+              }}
+              onSocialSettingsChanged={(next) => setSocialSettings(next)}
+            />
           </Suspense>
         ) : effectiveStudentViewProfile ? (
           <Suspense fallback={<LoadingPortalScreen variant="portal" />}>
@@ -2224,7 +2270,35 @@ function ZulfiAcademyApp() {
       <footer className="border-t border-[#E8DFC8] bg-[#FFFDF8] mt-12">
         <div className="max-w-7xl mx-auto px-4 sm:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
           <span>أكاديمية زلفى للعلم الشرعي — منصة الطلبة والمحاضرات المجدولة</span>
-          <span>جميع الحقوق محفوظة للأكاديمية</span>
+          <div className="flex flex-wrap items-center gap-3">
+            {socialSettings.facebookUrl && isSafeHttpUrl(socialSettings.facebookUrl) && (
+              <a
+                href={socialSettings.facebookUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDD2B5] bg-white text-[#1877F2] hover:bg-[#F5EFE0] transition-colors font-medium"
+              >
+                <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M22 12c0-5.52-4.48-10-10-10S2 6.48 2 12c0 4.84 3.44 8.87 8 9.8V15H8v-3h2V9.5C10 7.57 11.57 6 13.5 6H16v3h-2c-.55 0-1 .45-1 1v2h3v3h-3v6.95c5.05-.5 9-4.76 9-9.95z" />
+                </svg>
+                <span>فيسبوك</span>
+              </a>
+            )}
+            {socialSettings.youtubeUrl && isSafeHttpUrl(socialSettings.youtubeUrl) && (
+              <a
+                href={socialSettings.youtubeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDD2B5] bg-white text-[#DC2626] hover:bg-[#F5EFE0] transition-colors font-medium"
+              >
+                <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M23.5 6.2a3.02 3.02 0 0 0-2.12-2.14C19.52 3.55 12 3.55 12 3.55s-7.52 0-9.38.51A3.02 3.02 0 0 0 .5 6.2 31.3 31.3 0 0 0 0 12a31.3 31.3 0 0 0 .5 5.8 3.02 3.02 0 0 0 2.12 2.14c1.86.51 9.38.51 9.38.51s7.52 0 9.38-.51a3.02 3.02 0 0 0 2.12-2.14A31.3 31.3 0 0 0 24 12a31.3 31.3 0 0 0-.5-5.8zM9.6 15.6V8.4L15.8 12l-6.2 3.6z" />
+                </svg>
+                <span>يوتيوب</span>
+              </a>
+            )}
+            <span>جميع الحقوق محفوظة للأكاديمية</span>
+          </div>
         </div>
       </footer>
 

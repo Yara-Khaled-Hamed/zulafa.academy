@@ -38,6 +38,8 @@ export const ACADEMY_INFO = {
   combinedExamTitle: 'تنبيـه هــام',
   combinedExamNote:
     'مادتا الحديث والتزكية يكونان في اختبارٍ واحد، يشمل هذا الاختبار أسئلة على المحاضرة الخاصة بكلٍ من المادتين.',
+  defaultFacebookUrl: '',
+  defaultYoutubeUrl: '',
 } as const;
 
 export const INTRO_LECTURES_SCHEDULE: WeeklyScheduleItem[] = [

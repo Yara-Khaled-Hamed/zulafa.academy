@@ -32,12 +32,19 @@ import {
   sha256Hex,
 } from './firebase';
 import { invalidateCohortCatalog } from './offlineMedia';
-import { sanitizeEmailInput } from './scheduleUtils';
+import {
+  compareArabicNames,
+  isSafeHttpUrl,
+  normalizeExternalUrl,
+  sanitizeEmailInput,
+} from './scheduleUtils';
 import {
   FIELD_LIMITS,
   type AcademyAnnouncement,
+  type AcademySocialSettings,
   type AdminEmailEntry,
   type AdminRecord,
+  type AdminRole,
   type Cohort,
   type CohortLevelSchedulesMap,
   type CohortNotificationConfig,
@@ -528,8 +535,10 @@ async function withFirestoreRetry<T>(operation: () => Promise<T>, maxRetries = 2
 const memoryCache = new Map<string, { value: unknown; expiresAt: number }>();
 const inFlightReads = new Map<string, Promise<unknown>>();
 
-const MEMORY_CACHE_SHORT_MS = 60_000;
-const MEMORY_CACHE_CATALOG_MS = 3 * 60_000;
+const MEMORY_CACHE_SHORT_MS = 3 * 60_000;
+const MEMORY_CACHE_CATALOG_MS = 10 * 60_000;
+const SOCIAL_SETTINGS_CACHE_KEY = 'zulfi_social_settings_v1';
+const SOCIAL_SETTINGS_TTL_MS = 30 * 60_000;
 
 async function cachedRead<T>(
   key: string,
@@ -707,6 +716,10 @@ export interface ResolvedAdminContext {
   permissionDenied: boolean;
   passwordHash: string | null;
   adminName: string | null;
+  role: AdminRole;
+  assignedRangeStart?: number;
+  assignedRangeEnd?: number;
+  assignedCohortId?: string;
 }
 
 export async function resolveAdminContext(
@@ -751,11 +764,36 @@ export async function resolveAdminContext(
       const rawAdminName = (displayInfo?.name || adminData?.name || '').trim();
       const adminName = rawAdminName && rawAdminName !== 'مشرف الأكاديمية' ? rawAdminName : null;
 
+      const role: AdminRole = isBootstrapped
+        ? 'primary'
+        : emailData?.role === 'supervisor' || adminData?.role === 'supervisor'
+        ? 'supervisor'
+        : 'primary';
+
+      const assignedRangeStart =
+        typeof emailData?.assignedRangeStart === 'number'
+          ? emailData.assignedRangeStart
+          : typeof adminData?.assignedRangeStart === 'number'
+          ? adminData.assignedRangeStart
+          : undefined;
+      const assignedRangeEnd =
+        typeof emailData?.assignedRangeEnd === 'number'
+          ? emailData.assignedRangeEnd
+          : typeof adminData?.assignedRangeEnd === 'number'
+          ? adminData.assignedRangeEnd
+          : undefined;
+      const assignedCohortId =
+        (emailData?.assignedCohortId || adminData?.assignedCohortId || '').trim() || undefined;
+
       return {
         isAdmin,
         permissionDenied: isAdmin ? false : permissionDenied,
         passwordHash,
         adminName,
+        role,
+        ...(assignedRangeStart !== undefined ? { assignedRangeStart } : {}),
+        ...(assignedRangeEnd !== undefined ? { assignedRangeEnd } : {}),
+        ...(assignedCohortId ? { assignedCohortId } : {}),
       };
     },
     forceRefresh
@@ -804,26 +842,39 @@ export async function saveAdminOwnPassword(input: {
         updatedAt: serverTimestamp(),
       });
     } else {
+      const isBootstrapped = normalizedEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+      let emailData: Partial<AdminEmailEntry> | null = null;
+      if (!isBootstrapped) {
+        const emailSnap = await getDoc(doc(db, 'adminEmails', normalizedEmail)).catch(() => null);
+        if (emailSnap?.exists()) {
+          emailData = emailSnap.data() as Partial<AdminEmailEntry>;
+        }
+      }
       await setDoc(adminRef, {
         uid: input.uid,
         email: clampString(normalizedEmail, FIELD_LIMITS.emailMax),
         name: safeName,
         passwordHash,
+        role: isBootstrapped ? 'primary' : emailData?.role === 'supervisor' ? 'supervisor' : 'primary',
+        ...(typeof emailData?.assignedRangeStart === 'number'
+          ? { assignedRangeStart: emailData.assignedRangeStart }
+          : {}),
+        ...(typeof emailData?.assignedRangeEnd === 'number'
+          ? { assignedRangeEnd: emailData.assignedRangeEnd }
+          : {}),
+        ...(emailData?.assignedCohortId ? { assignedCohortId: emailData.assignedCohortId } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
 
     if (normalizedEmail !== BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
-      const emailRef = doc(db, 'adminEmails', normalizedEmail);
-      const emailSnap = await getDoc(emailRef);
-      if (emailSnap.exists()) {
-        await updateDoc(emailRef, {
-          passwordHash,
-          updatedAt: serverTimestamp(),
-        });
-      }
+      await updateDoc(doc(db, 'adminEmails', normalizedEmail), {
+        passwordHash,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
     }
+    invalidateMemoryPrefix('adminCtx:');
     return passwordHash;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `admins/${input.uid}`);
@@ -843,33 +894,29 @@ export async function saveAdminDisplayName(input: {
 
   const adminRef = doc(db, 'admins', input.uid);
   try {
-    const existingAdmin = await getDoc(adminRef);
-    if (existingAdmin.exists()) {
-      await updateDoc(adminRef, {
-        email: clampString(normalizedEmail, FIELD_LIMITS.emailMax),
-        name: cleanName,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
+    await updateDoc(adminRef, {
+      email: clampString(normalizedEmail, FIELD_LIMITS.emailMax),
+      name: cleanName,
+      updatedAt: serverTimestamp(),
+    }).catch(async () => {
+      const isBootstrapped = normalizedEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
       await setDoc(adminRef, {
         uid: input.uid,
         email: clampString(normalizedEmail, FIELD_LIMITS.emailMax),
         name: cleanName,
+        ...(isBootstrapped ? { role: 'primary' } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    }
+    });
 
     if (normalizedEmail !== BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
-      const emailRef = doc(db, 'adminEmails', normalizedEmail);
-      const emailSnap = await getDoc(emailRef).catch(() => null);
-      if (emailSnap && emailSnap.exists()) {
-        await updateDoc(emailRef, {
-          name: cleanName,
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
-      }
+      await updateDoc(doc(db, 'adminEmails', normalizedEmail), {
+        name: cleanName,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
     }
+    invalidateMemoryPrefix('adminCtx:');
     return cleanName;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `admins/${input.uid}`);
@@ -903,7 +950,13 @@ export async function addAdminEmail(
   email: string,
   name: string,
   note: string,
-  plainPassword: string
+  plainPassword: string,
+  options?: {
+    role?: AdminRole;
+    assignedRangeStart?: number;
+    assignedRangeEnd?: number;
+    assignedCohortId?: string;
+  }
 ): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
@@ -911,6 +964,20 @@ export async function addAdminEmail(
   const cleanName = clampString(name, FIELD_LIMITS.studentNameMax);
   const cleanNote = clampString(note, 120);
   const passwordHash = plainPassword.trim() ? await sha256Hex(plainPassword.trim()) : '';
+  const role: AdminRole = options?.role === 'supervisor' ? 'supervisor' : 'primary';
+  const rangeStart =
+    role === 'supervisor' && Number.isFinite(options?.assignedRangeStart)
+      ? Math.max(1, Math.min(FIELD_LIMITS.maxStudentNumber, Math.round(options!.assignedRangeStart!)))
+      : undefined;
+  const rangeEnd =
+    role === 'supervisor' && rangeStart !== undefined && Number.isFinite(options?.assignedRangeEnd)
+      ? Math.max(rangeStart, Math.min(FIELD_LIMITS.maxStudentNumber, Math.round(options!.assignedRangeEnd!)))
+      : undefined;
+  const assignedCohortId =
+    role === 'supervisor' && options?.assignedCohortId?.trim()
+      ? options.assignedCohortId.trim()
+      : undefined;
+
   const path = `adminEmails/${normalizedEmail}`;
   const docRef = doc(db, 'adminEmails', normalizedEmail);
   try {
@@ -919,26 +986,15 @@ export async function addAdminEmail(
       ...(cleanName ? { name: cleanName } : {}),
       note: cleanNote,
       passwordHash,
+      role,
+      ...(rangeStart !== undefined ? { assignedRangeStart: rangeStart } : {}),
+      ...(rangeEnd !== undefined ? { assignedRangeEnd: rangeEnd } : {}),
+      ...(assignedCohortId ? { assignedCohortId } : {}),
       addedBy: uid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    if (isPermissionDeniedError(error) && cleanName) {
-      try {
-        await setDoc(docRef, {
-          email: clampString(normalizedEmail, FIELD_LIMITS.emailMax),
-          note: packAdminNoteFallback(cleanName, cleanNote),
-          passwordHash,
-          addedBy: uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        return;
-      } catch (fallbackErr) {
-        handleFirestoreError(fallbackErr, OperationType.CREATE, path);
-      }
-    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -947,41 +1003,63 @@ export async function updateAdminEmailInfo(input: {
   email: string;
   name: string;
   note: string;
+  role?: AdminRole;
+  assignedRangeStart?: number;
+  assignedRangeEnd?: number;
+  assignedCohortId?: string;
   adminDocId?: string;
 }): Promise<void> {
   const normalizedEmail = sanitizeEmailInput(input.email).toLowerCase();
   const cleanName = clampString(input.name, FIELD_LIMITS.studentNameMax);
   const cleanNote = clampString(input.note, 120);
+  const role: AdminRole = input.role === 'supervisor' ? 'supervisor' : 'primary';
+  const rangeStart =
+    role === 'supervisor' && Number.isFinite(input.assignedRangeStart)
+      ? Math.max(1, Math.min(FIELD_LIMITS.maxStudentNumber, Math.round(input.assignedRangeStart!)))
+      : undefined;
+  const rangeEnd =
+    role === 'supervisor' && rangeStart !== undefined && Number.isFinite(input.assignedRangeEnd)
+      ? Math.max(rangeStart, Math.min(FIELD_LIMITS.maxStudentNumber, Math.round(input.assignedRangeEnd!)))
+      : undefined;
+  const assignedCohortId =
+    role === 'supervisor' && input.assignedCohortId?.trim()
+      ? input.assignedCohortId.trim()
+      : '';
+
   const path = `adminEmails/${normalizedEmail}`;
   const docRef = doc(db, 'adminEmails', normalizedEmail);
+  const payload: Record<string, unknown> = {
+    name: cleanName,
+    note: cleanNote,
+    role,
+    assignedCohortId,
+    updatedAt: serverTimestamp(),
+  };
+  if (rangeStart !== undefined && rangeEnd !== undefined) {
+    payload.assignedRangeStart = rangeStart;
+    payload.assignedRangeEnd = rangeEnd;
+  }
 
   try {
-    await updateDoc(docRef, {
-      name: cleanName,
-      note: cleanNote,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(docRef, payload);
   } catch (error) {
-    if (isPermissionDeniedError(error)) {
-      try {
-        await updateDoc(docRef, {
-          note: packAdminNoteFallback(cleanName, cleanNote),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (fallbackErr) {
-        handleFirestoreError(fallbackErr, OperationType.UPDATE, path);
-      }
-    } else {
-      handleFirestoreError(error, OperationType.UPDATE, path);
-    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 
   if (input.adminDocId && cleanName.length >= 2) {
-    await updateDoc(doc(db, 'admins', input.adminDocId), {
+    const adminPayload: Record<string, unknown> = {
       name: cleanName,
+      role,
+      assignedCohortId,
       updatedAt: serverTimestamp(),
-    }).catch(() => {});
+    };
+    if (rangeStart !== undefined && rangeEnd !== undefined) {
+      adminPayload.assignedRangeStart = rangeStart;
+      adminPayload.assignedRangeEnd = rangeEnd;
+    }
+    await updateDoc(doc(db, 'admins', input.adminDocId), adminPayload).catch(() => {});
   }
+  invalidateMemoryPrefix('adminCtx:');
 }
 
 export async function updateAdminEmailPassword(email: string, plainPassword: string): Promise<void> {
@@ -1005,6 +1083,110 @@ export async function removeAdminEmail(email: string): Promise<void> {
     await deleteDoc(doc(db, 'adminEmails', normalizedEmail));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function getCachedSocialSettings(): AcademySocialSettings {
+  try {
+    const raw = localStorage.getItem(SOCIAL_SETTINGS_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as { data?: AcademySocialSettings };
+    return {
+      facebookUrl: normalizeExternalUrl(parsed?.data?.facebookUrl || ''),
+      youtubeUrl: normalizeExternalUrl(parsed?.data?.youtubeUrl || ''),
+    };
+  } catch {
+    return {};
+  }
+}
+
+export async function fetchSocialSettings(forceRefresh = false): Promise<AcademySocialSettings> {
+  if (!forceRefresh) {
+    try {
+      const raw = localStorage.getItem(SOCIAL_SETTINGS_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { expiresAt?: number; data?: AcademySocialSettings };
+        if (parsed.expiresAt && Date.now() < parsed.expiresAt && parsed.data) {
+          return {
+            facebookUrl: normalizeExternalUrl(parsed.data.facebookUrl || ''),
+            youtubeUrl: normalizeExternalUrl(parsed.data.youtubeUrl || ''),
+          };
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+  }
+  return cachedRead(
+    'settings:social',
+    SOCIAL_SETTINGS_TTL_MS,
+    async () => {
+      try {
+        const snap = await withFirestoreRetry(() => getDoc(doc(db, 'settings', 'social')));
+        if (!snap.exists()) return {};
+        const data = snap.data() as AcademySocialSettings;
+        const cleaned: AcademySocialSettings = {
+          facebookUrl: normalizeExternalUrl(data.facebookUrl || ''),
+          youtubeUrl: normalizeExternalUrl(data.youtubeUrl || ''),
+        };
+        try {
+          localStorage.setItem(
+            SOCIAL_SETTINGS_CACHE_KEY,
+            JSON.stringify({ expiresAt: Date.now() + SOCIAL_SETTINGS_TTL_MS, data: cleaned })
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
+        return cleaned;
+      } catch {
+        return getCachedSocialSettings();
+      }
+    },
+    forceRefresh
+  );
+}
+
+export async function saveSocialSettings(input: {
+  facebookUrl: string;
+  youtubeUrl: string;
+}): Promise<AcademySocialSettings> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
+  const rawFb = input.facebookUrl.trim();
+  const rawYt = input.youtubeUrl.trim();
+  const facebookUrl = rawFb ? normalizeExternalUrl(rawFb) : '';
+  const youtubeUrl = rawYt ? normalizeExternalUrl(rawYt) : '';
+  if (rawFb && !isSafeHttpUrl(facebookUrl)) {
+    throw new Error('رابط صفحة الفيسبوك غير صالح. تأكد من بدء الرابط بـ https://');
+  }
+  if (rawYt && !isSafeHttpUrl(youtubeUrl)) {
+    throw new Error('رابط قناة اليوتيوب غير صالح. تأكد من بدء الرابط بـ https://');
+  }
+  try {
+    await withFirestoreRetry(() =>
+      setDoc(doc(db, 'settings', 'social'), {
+        facebookUrl: facebookUrl.slice(0, FIELD_LIMITS.socialUrlMax),
+        youtubeUrl: youtubeUrl.slice(0, FIELD_LIMITS.socialUrlMax),
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    const saved: AcademySocialSettings = { facebookUrl, youtubeUrl };
+    memoryCache.set('settings:social', {
+      value: saved,
+      expiresAt: Date.now() + SOCIAL_SETTINGS_TTL_MS,
+    });
+    try {
+      localStorage.setItem(
+        SOCIAL_SETTINGS_CACHE_KEY,
+        JSON.stringify({ expiresAt: Date.now() + SOCIAL_SETTINGS_TTL_MS, data: saved })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+    return saved;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'settings/social');
   }
 }
 
@@ -1599,6 +1781,7 @@ export async function createOrUpdateStudentProfile(input: {
   fullName: string;
   email: string;
   phone?: string;
+  studentNumber?: number;
   cohortId: string;
   cohortName: string;
   pinPlain?: string;
@@ -1614,6 +1797,12 @@ export async function createOrUpdateStudentProfile(input: {
   const cleanEmail = clampString(input.email.toLowerCase(), FIELD_LIMITS.emailMax);
   const cleanCohortName = clampString(input.cohortName, FIELD_LIMITS.cohortNameMax);
   const cleanPhone = input.phone !== undefined ? clampPhone(input.phone) : undefined;
+  const cleanStudentNumber =
+    typeof input.studentNumber === 'number' &&
+    Number.isFinite(input.studentNumber) &&
+    input.studentNumber >= 1
+      ? Math.min(FIELD_LIMITS.maxStudentNumber, Math.round(input.studentNumber))
+      : undefined;
 
   try {
     if (input.isUpdate) {
@@ -1627,6 +1816,9 @@ export async function createOrUpdateStudentProfile(input: {
       if (cleanPhone !== undefined) {
         updatePayload.phone = cleanPhone;
       }
+      if (cleanStudentNumber !== undefined) {
+        updatePayload.studentNumber = cleanStudentNumber;
+      }
       if (typeof input.mustChangePassword === 'boolean') {
         updatePayload.mustChangePassword = input.mustChangePassword;
       }
@@ -1637,6 +1829,7 @@ export async function createOrUpdateStudentProfile(input: {
         fullName: cleanFullName,
         email: cleanEmail,
         ...(cleanPhone ? { phone: cleanPhone } : {}),
+        ...(cleanStudentNumber !== undefined ? { studentNumber: cleanStudentNumber } : {}),
         cohortId: input.cohortId,
         cohortName: cleanCohortName,
         pinHash,
@@ -1654,12 +1847,15 @@ export async function createOrUpdateStudentProfile(input: {
     const cachedExisting = memoryCache.get(`student:${input.uid}`)?.value as StudentProfile | null | undefined;
     const effectivePhone =
       cleanPhone !== undefined ? cleanPhone : cachedExisting?.phone;
+    const effectiveStudentNumber =
+      cleanStudentNumber !== undefined ? cleanStudentNumber : cachedExisting?.studentNumber;
     const constructed: StudentProfile = {
       id: input.uid,
       uid: input.uid,
       fullName: cleanFullName,
       email: cleanEmail,
       ...(effectivePhone ? { phone: effectivePhone } : {}),
+      ...(effectiveStudentNumber !== undefined ? { studentNumber: effectiveStudentNumber } : {}),
       cohortId: input.cohortId,
       cohortName: cleanCohortName,
       pinHash,
@@ -2174,12 +2370,19 @@ export async function updateStudentProfileAdmin(input: {
   preEnrolledId?: string;
   fullName: string;
   phone?: string;
+  studentNumber?: number;
   cohortId: string;
   cohortName: string;
 }): Promise<void> {
   const safeName = clampString(input.fullName, FIELD_LIMITS.studentNameMax);
   const safeCohortName = clampString(input.cohortName, FIELD_LIMITS.cohortNameMax);
   const safePhone = input.phone !== undefined ? clampPhone(input.phone) : undefined;
+  const safeStudentNumber =
+    typeof input.studentNumber === 'number' &&
+    Number.isFinite(input.studentNumber) &&
+    input.studentNumber >= 1
+      ? Math.min(FIELD_LIMITS.maxStudentNumber, Math.round(input.studentNumber))
+      : undefined;
   if (safeName.length < 2) {
     throw new Error('يجب أن يتكون اسم الطالب من حرفين على الأقل.');
   }
@@ -2191,6 +2394,7 @@ export async function updateStudentProfileAdmin(input: {
         updateDoc(doc(db, 'students', input.studentDocId!), {
           fullName: safeName,
           ...(safePhone !== undefined ? { phone: safePhone } : {}),
+          ...(safeStudentNumber !== undefined ? { studentNumber: safeStudentNumber } : {}),
           cohortId: input.cohortId,
           cohortName: safeCohortName,
           updatedAt: serverTimestamp(),
@@ -2206,6 +2410,7 @@ export async function updateStudentProfileAdmin(input: {
           ...target,
           fullName: safeName,
           ...(safePhone !== undefined ? { phone: safePhone } : {}),
+          ...(safeStudentNumber !== undefined ? { studentNumber: safeStudentNumber } : {}),
           cohortId: input.cohortId,
           cohortName: safeCohortName,
         };
@@ -2233,6 +2438,7 @@ export async function updateStudentProfileAdmin(input: {
         updateDoc(doc(db, 'preEnrolledStudents', input.preEnrolledId!), {
           fullName: safeName,
           ...(safePhone !== undefined ? { phone: safePhone } : {}),
+          ...(safeStudentNumber !== undefined ? { studentNumber: safeStudentNumber } : {}),
           cohortId: input.cohortId,
           cohortName: safeCohortName,
           updatedAt: serverTimestamp(),
@@ -2247,6 +2453,7 @@ export async function updateStudentProfileAdmin(input: {
           ...target,
           fullName: safeName,
           ...(safePhone !== undefined ? { phone: safePhone } : {}),
+          ...(safeStudentNumber !== undefined ? { studentNumber: safeStudentNumber } : {}),
           cohortId: input.cohortId,
           cohortName: safeCohortName,
         };
@@ -2747,6 +2954,7 @@ export async function saveQuiz(input: {
   durationMinutes: number;
   passingScore: number;
   questions: QuizQuestion[];
+  externalUrl?: string;
   isPublished: boolean;
 }): Promise<Quiz> {
   const uid = auth.currentUser?.uid;
@@ -2760,13 +2968,26 @@ export async function saveQuiz(input: {
     throw new Error('يجب أن يكون موعد إغلاق الاختبار بعد موعد الفتح.');
   }
 
-  const sanitizedQuestions = input.questions
-    .slice(0, FIELD_LIMITS.maxQuestions)
-    .map((q) => ({
-      prompt: clampString(q.prompt, FIELD_LIMITS.questionPromptMax),
-      options: q.options.slice(0, 6).map((opt) => clampString(opt, 200)),
-      correctIndex: Math.max(0, Math.min(q.options.length - 1, Math.round(q.correctIndex))),
-    }));
+  const rawExternalUrl = (input.externalUrl || '').trim();
+  const normalizedExternalUrl = rawExternalUrl ? normalizeExternalUrl(rawExternalUrl) : '';
+  if (rawExternalUrl && !isSafeHttpUrl(normalizedExternalUrl)) {
+    throw new Error('رابط الاختبار الخارجي غير صالح. يرجى إدخال رابط يبدأ بـ https://');
+  }
+  const cleanExternalUrl = normalizedExternalUrl.slice(0, FIELD_LIMITS.externalQuizUrlMax);
+
+  const sanitizedQuestions = cleanExternalUrl
+    ? []
+    : input.questions
+        .slice(0, FIELD_LIMITS.maxQuestions)
+        .map((q) => ({
+          prompt: clampString(q.prompt, FIELD_LIMITS.questionPromptMax),
+          options: q.options.slice(0, 6).map((opt) => clampString(opt, 200)),
+          correctIndex: Math.max(0, Math.min(q.options.length - 1, Math.round(q.correctIndex))),
+        }));
+
+  if (!cleanExternalUrl && sanitizedQuestions.length === 0) {
+    throw new Error('أضف سؤالاً واحداً على الأقل أو أدخل رابط اختبار خارجي.');
+  }
 
   const cleanLectureTitle = clampString(input.lectureTitle, FIELD_LIMITS.lectureTitleMax);
   const cleanTitle = clampString(input.title, FIELD_LIMITS.quizTitleMax);
@@ -2793,6 +3014,7 @@ export async function saveQuiz(input: {
         durationMinutes: cleanDuration,
         passingScore: cleanPassing,
         questions: sanitizedQuestions,
+        externalUrl: cleanExternalUrl,
         isPublished: input.isPublished,
         updatedAt: serverTimestamp(),
       });
@@ -2810,6 +3032,7 @@ export async function saveQuiz(input: {
         durationMinutes: cleanDuration,
         passingScore: cleanPassing,
         questions: sanitizedQuestions,
+        ...(cleanExternalUrl ? { externalUrl: cleanExternalUrl } : {}),
         isPublished: input.isPublished,
         createdBy: uid,
         createdAt: serverTimestamp(),
@@ -2832,6 +3055,7 @@ export async function saveQuiz(input: {
       durationMinutes: cleanDuration,
       passingScore: cleanPassing,
       questions: sanitizedQuestions,
+      ...(cleanExternalUrl ? { externalUrl: cleanExternalUrl } : {}),
       isPublished: input.isPublished,
       createdBy: uid,
       createdAt: nowTs,
@@ -2943,6 +3167,194 @@ export async function listAllSubmissions(
   );
 }
 
+export async function listStudentsByRange(
+  rangeStart: number,
+  rangeEnd: number,
+  cohortId?: string,
+  forceRefresh = false
+): Promise<StudentProfile[]> {
+  const path = 'students';
+  const start = Math.max(1, Math.round(rangeStart));
+  const end = Math.max(start, Math.round(rangeEnd));
+  return cachedRead(
+    `studentsRange:${cohortId || 'all'}:${start}:${end}`,
+    MEMORY_CACHE_SHORT_MS,
+    async () => {
+      try {
+        const constraints = [
+          where('studentNumber', '>=', start),
+          where('studentNumber', '<=', end),
+        ];
+        if (cohortId) {
+          constraints.push(where('cohortId', '==', cohortId));
+        }
+        const q = query(collection(db, path), ...constraints, limit(500));
+        const snap = await withFirestoreRetry(() => getDocs(q));
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentProfile, 'id'>) }));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
+}
+
+export async function listPreEnrolledByRange(
+  rangeStart: number,
+  rangeEnd: number,
+  cohortId?: string,
+  forceRefresh = false
+): Promise<PreEnrolledStudent[]> {
+  const path = 'preEnrolledStudents';
+  const start = Math.max(1, Math.round(rangeStart));
+  const end = Math.max(start, Math.round(rangeEnd));
+  return cachedRead(
+    `preEnrolledRange:${cohortId || 'all'}:${start}:${end}`,
+    MEMORY_CACHE_SHORT_MS,
+    async () => {
+      try {
+        const constraints = [
+          where('studentNumber', '>=', start),
+          where('studentNumber', '<=', end),
+        ];
+        if (cohortId) {
+          constraints.push(where('cohortId', '==', cohortId));
+        }
+        const q = query(collection(db, path), ...constraints, limit(500));
+        const snap = await withFirestoreRetry(() => getDocs(q));
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PreEnrolledStudent, 'id'>) }));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
+}
+
+export async function listSubmissionsByRange(
+  rangeStart: number,
+  rangeEnd: number,
+  cohortId?: string,
+  forceRefresh = false
+): Promise<QuizSubmission[]> {
+  const path = 'quizSubmissions';
+  const start = Math.max(1, Math.round(rangeStart));
+  const end = Math.max(start, Math.round(rangeEnd));
+  return cachedRead(
+    `submissionsRange:${cohortId || 'all'}:${start}:${end}`,
+    MEMORY_CACHE_SHORT_MS,
+    async () => {
+      try {
+        const constraints = [
+          where('studentNumber', '>=', start),
+          where('studentNumber', '<=', end),
+        ];
+        if (cohortId) {
+          constraints.push(where('cohortId', '==', cohortId));
+        }
+        const q = query(collection(db, path), ...constraints, limit(1000));
+        const snap = await withFirestoreRetry(() => getDocs(q));
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<QuizSubmission, 'id'>) }));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
+}
+
+export async function assignSequentialStudentNumbers(input: {
+  students: StudentProfile[];
+  preEnrolled: PreEnrolledStudent[];
+  submissions?: QuizSubmission[];
+  cohortId?: string;
+}): Promise<{ assignedCount: number; updatedStudentNums: Map<string, number> }> {
+  const scopeStudents = input.cohortId && input.cohortId !== 'all'
+    ? input.students.filter((s) => s.cohortId === input.cohortId)
+    : input.students;
+  const scopePre = input.cohortId && input.cohortId !== 'all'
+    ? input.preEnrolled.filter((p) => p.cohortId === input.cohortId)
+    : input.preEnrolled;
+
+  type MergedEntry = {
+    email: string;
+    fullName: string;
+    studentDocId?: string;
+    preEnrolledId?: string;
+    existingNum?: number;
+  };
+  const byEmail = new Map<string, MergedEntry>();
+  for (const s of scopeStudents) {
+    const email = s.email.trim().toLowerCase();
+    byEmail.set(email, {
+      email,
+      fullName: s.fullName,
+      studentDocId: s.id,
+      existingNum: s.studentNumber,
+    });
+  }
+  for (const p of scopePre) {
+    const email = p.email.trim().toLowerCase();
+    const existing = byEmail.get(email);
+    if (existing) {
+      existing.preEnrolledId = p.id;
+      if (!existing.existingNum && p.studentNumber) existing.existingNum = p.studentNumber;
+    } else {
+      byEmail.set(email, {
+        email,
+        fullName: p.fullName,
+        preEnrolledId: p.id,
+        existingNum: p.studentNumber,
+      });
+    }
+  }
+
+  const sorted = Array.from(byEmail.values()).sort((a, b) =>
+    compareArabicNames(a.fullName, b.fullName)
+  );
+  const updatedStudentNums = new Map<string, number>();
+  const ops: Array<{ ref: ReturnType<typeof doc>; num: number }> = [];
+
+  sorted.forEach((entry, idx) => {
+    const num = idx + 1;
+    updatedStudentNums.set(entry.email, num);
+    if (entry.studentDocId) {
+      ops.push({ ref: doc(db, 'students', entry.studentDocId), num });
+    }
+    if (entry.preEnrolledId) {
+      ops.push({ ref: doc(db, 'preEnrolledStudents', entry.preEnrolledId), num });
+    }
+  });
+
+  if (input.submissions && input.submissions.length > 0) {
+    for (const sub of input.submissions) {
+      const num = updatedStudentNums.get(sub.studentEmail.trim().toLowerCase());
+      if (num && sub.studentNumber !== num) {
+        ops.push({ ref: doc(db, 'quizSubmissions', sub.id), num });
+      }
+    }
+  }
+
+  for (let i = 0; i < ops.length; i += 400) {
+    const batch = writeBatch(db);
+    for (const op of ops.slice(i, i + 400)) {
+      const isSub = op.ref.path.startsWith('quizSubmissions/');
+      batch.update(
+        op.ref,
+        isSub
+          ? { studentNumber: op.num }
+          : { studentNumber: op.num, updatedAt: serverTimestamp() }
+      );
+    }
+    await withFirestoreRetry(() => batch.commit());
+  }
+
+  invalidateMemoryPrefix('studentsList:');
+  invalidateMemoryPrefix('preEnrolled:');
+  invalidateMemoryPrefix('submissions:');
+  return { assignedCount: sorted.length, updatedStudentNums };
+}
+
 export async function submitQuizAttempt(input: {
   quiz: Quiz;
   student: StudentProfile;
@@ -2961,6 +3373,10 @@ export async function submitQuizAttempt(input: {
   const score = Math.round((correctCount / Math.max(1, totalQuestions)) * 100);
   const studentName = clampString(input.student.fullName, FIELD_LIMITS.studentNameMax);
   const studentEmail = clampString(input.student.email, FIELD_LIMITS.emailMax);
+  const studentNumber =
+    typeof input.student.studentNumber === 'number' && input.student.studentNumber >= 1
+      ? Math.round(input.student.studentNumber)
+      : undefined;
   const roundedAnswers = input.answers.map((a) => Math.round(a));
 
   try {
@@ -2973,6 +3389,7 @@ export async function submitQuizAttempt(input: {
         studentId: input.student.uid,
         studentName,
         studentEmail,
+        ...(studentNumber !== undefined ? { studentNumber } : {}),
         answers: roundedAnswers,
         score,
         correctCount,
@@ -2989,6 +3406,7 @@ export async function submitQuizAttempt(input: {
       studentId: input.student.uid,
       studentName,
       studentEmail,
+      ...(studentNumber !== undefined ? { studentNumber } : {}),
       answers: roundedAnswers,
       score,
       correctCount,

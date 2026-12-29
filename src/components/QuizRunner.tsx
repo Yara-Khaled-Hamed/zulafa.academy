@@ -3,6 +3,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Clock,
+  ExternalLink,
   Lock,
   XCircle,
 } from 'lucide-react';
@@ -10,6 +11,8 @@ import {
   formatArabicDateTime,
   formatRemainingTime,
   getQuizWindowState,
+  isExternalQuiz,
+  isSafeHttpUrl,
 } from '../lib/scheduleUtils';
 import {
   getFriendlyFirestoreErrorMessage,
@@ -105,16 +108,17 @@ export function QuizRunner({
     });
   }, [existingSubmission, quiz.durationMinutes, quiz.id, quiz.questions, student.uid]);
 
+  const externalMode = isExternalQuiz(quiz);
   const windowState = getQuizWindowState(quiz, nowMs);
   const closeMs = quiz.closeTimestamp ? quiz.closeTimestamp.toMillis() : Date.parse(quiz.closeAt);
 
   useEffect(() => {
-    if (existingSubmission || windowState !== 'open') return;
+    if (existingSubmission || windowState !== 'open' || externalMode) return;
     const timer = window.setInterval(() => {
       setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [existingSubmission, windowState]);
+  }, [existingSubmission, windowState, externalMode]);
 
   const formatTimer = (sec: number) => {
     const mins = Math.floor(sec / 60);
@@ -188,7 +192,7 @@ export function QuizRunner({
           <span>العودة إلى الاختبارات</span>
         </button>
 
-        {!existingSubmission && windowState === 'open' && (
+        {!existingSubmission && windowState === 'open' && !externalMode && (
           <div className="flex items-center gap-2 text-sm font-mono font-medium text-[#0F5A45] tabular-nums">
             <Clock className="w-4 h-4 text-[#C89020]" />
             <span>الوقت المتبقي: {formatTimer(secondsLeft)}</span>
@@ -242,9 +246,30 @@ export function QuizRunner({
           </h2>
           <p className="text-sm text-slate-600">
             {windowState === 'upcoming'
-              ? `يُتاح الدخول إلى الأسئلة يوم ${formatArabicDateTime(quiz.openAt)}.`
+              ? `يُتاح الدخول إلى الاختبار يوم ${formatArabicDateTime(quiz.openAt)}.`
               : `أُغلق الاختبار في ${formatArabicDateTime(quiz.closeAt)}.`}
           </p>
+        </div>
+      ) : externalMode && quiz.externalUrl && isSafeHttpUrl(quiz.externalUrl) ? (
+        <div className="bg-white border border-[#E8DFC8] rounded-xl p-8 sm:p-10 text-center space-y-5">
+          <div className="w-12 h-12 rounded-xl bg-[#0F5A45]/10 text-[#0F5A45] flex items-center justify-center mx-auto">
+            <ExternalLink className="w-6 h-6" />
+          </div>
+          <div className="space-y-2 max-w-lg mx-auto">
+            <h2 className="text-xl font-bold text-[#082E23]">اختبار عبر رابط خارجي</h2>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              هذا الاختبار مُعدّ عبر نموذج خارجي. اضغط الزر بالأسفل لفتح صفحة الاختبار والإجابة عليه قبل موعد الإغلاق المحدد.
+            </p>
+          </div>
+          <a
+            href={quiz.externalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-[#0F5A45] text-white text-sm font-semibold rounded-lg hover:bg-[#0B4635] transition-colors"
+          >
+            <span>فتح رابط الاختبار</span>
+            <ExternalLink className="w-4 h-4" />
+          </a>
         </div>
       ) : (
         <div className="space-y-4">

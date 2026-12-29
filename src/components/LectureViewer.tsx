@@ -43,6 +43,7 @@ import {
   getPdfUrlInfo,
   getQuizWindowState,
   getTelegramStreamProxyUrl,
+  isExternalQuiz,
   resolveTelegramMediaClient,
   type TelegramResolvedMedia,
 } from '../lib/scheduleUtils';
@@ -679,6 +680,25 @@ export function LectureViewer({
                       allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                       allowFullScreen
                     />
+                  ) : video.kind === 'terabox' && video.openUrl ? (
+                    <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-white space-y-4">
+                      <PlayCircle className="w-12 h-12 text-[#F3D37A]" />
+                      <div className="space-y-1.5 max-w-md">
+                        <p className="text-base font-bold text-white">تسجيل المحاضرة عبر TeraBox</p>
+                        <p className="text-xs sm:text-sm text-[#F5EFE0] leading-relaxed">
+                          روابط تيرابوكس تُفتح مباشرة في موقع أو تطبيق TeraBox للمشاهدة أو التحميل بجودة كاملة.
+                        </p>
+                      </div>
+                      <a
+                        href={video.openUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#C89020] text-[#082E23] text-sm font-semibold rounded-lg hover:bg-[#D9A22E]"
+                      >
+                        <span>فتح المحاضرة على TeraBox</span>
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                    </div>
                   ) : video.src ? (
                     <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-white space-y-4">
                       <PlayCircle className="w-12 h-12 text-[#F3D37A]" />
@@ -870,7 +890,9 @@ export function LectureViewer({
                   <div className="space-y-1">
                     <h3 className="text-sm font-semibold text-[#082E23]">{linkedQuiz.title}</h3>
                     <p className="text-xs text-slate-500 tabular-nums">
-                      {linkedQuiz.questions.length} أسئلة · {linkedQuiz.durationMinutes} دقيقة
+                      {isExternalQuiz(linkedQuiz)
+                        ? `اختبار خارجي · ${linkedQuiz.durationMinutes} دقيقة`
+                        : `${linkedQuiz.questions.length} أسئلة · ${linkedQuiz.durationMinutes} دقيقة`}
                     </p>
                   </div>
 
