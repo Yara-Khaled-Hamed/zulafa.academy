@@ -157,6 +157,7 @@ export function StudentDashboard({
   const [subjectSearch, setSubjectSearch] = useState('');
   const [subjectVisibleCount, setSubjectVisibleCount] = useState(16);
   const [quizzesVisibleCount, setQuizzesVisibleCount] = useState(24);
+  const [quizSubjectFilter, setQuizSubjectFilter] = useState<string>('all');
   const [joiningCohort, setJoiningCohort] = useState(false);
   const [showWeeklySchedule, setShowWeeklySchedule] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -235,7 +236,7 @@ export function StudentDashboard({
 
   useEffect(() => {
     setQuizzesVisibleCount(24);
-  }, [activeSection]);
+  }, [activeSection, quizSubjectFilter]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
@@ -432,6 +433,35 @@ export function StudentDashboard({
       }),
     [levelQuizzes, submissionByQuizId, isExternalQuizDone]
   );
+
+  const quizSubjectCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const q of pendingQuizzes) {
+      const subj = allLectureById.get(q.lectureId)?.subject?.trim();
+      if (!subj) continue;
+      counts.set(subj, (counts.get(subj) || 0) + 1);
+    }
+    const ordered: Array<{ subject: string; count: number }> = [];
+    for (const subj of SUBJECT_OPTIONS) {
+      const count = counts.get(subj);
+      if (count) {
+        ordered.push({ subject: subj, count });
+        counts.delete(subj);
+      }
+    }
+    counts.forEach((count, subject) => {
+      ordered.push({ subject, count });
+    });
+    return ordered;
+  }, [pendingQuizzes, allLectureById]);
+
+  const filteredPendingQuizzes = useMemo(() => {
+    if (quizSubjectFilter === 'all') return pendingQuizzes;
+    return pendingQuizzes.filter((q) => {
+      const subj = allLectureById.get(q.lectureId)?.subject?.trim() || '';
+      return subj === quizSubjectFilter;
+    });
+  }, [pendingQuizzes, quizSubjectFilter, allLectureById]);
 
   const releasedLectures = useMemo(
     () => levelLectures.filter((l) => getLectureAvailability(l, nowMs) === 'released'),
@@ -1130,8 +1160,8 @@ export function StudentDashboard({
     );
   }
 
-  const visibleQuizzes = pendingQuizzes.slice(0, quizzesVisibleCount);
-  const hasMoreQuizzes = pendingQuizzes.length > quizzesVisibleCount;
+  const visibleQuizzes = filteredPendingQuizzes.slice(0, quizzesVisibleCount);
+  const hasMoreQuizzes = filteredPendingQuizzes.length > quizzesVisibleCount;
 
   return (
     <main
@@ -1513,6 +1543,57 @@ export function StudentDashboard({
             </button>
           </div>
 
+          {(quizSubjectCounts.length > 1 || quizSubjectFilter !== 'all') && (
+            <div
+              className="flex flex-wrap items-center gap-2"
+              role="group"
+              aria-label="تصفية الاختبارات حسب المادة"
+            >
+              <button
+                type="button"
+                onClick={() => setQuizSubjectFilter('all')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                  quizSubjectFilter === 'all'
+                    ? 'bg-[#0F5A45] border-[#0F5A45] text-white'
+                    : 'bg-white border-[#DDD2B5] text-[#082E23] hover:bg-[#F5EFE0]'
+                }`}
+              >
+                <span>الكل</span>
+                <span
+                  className={`tabular-nums text-[11px] ${
+                    quizSubjectFilter === 'all' ? 'text-white/85' : 'text-slate-500'
+                  }`}
+                >
+                  ({pendingQuizzes.length})
+                </span>
+              </button>
+              {quizSubjectCounts.map(({ subject, count }) => {
+                const isSelected = quizSubjectFilter === subject;
+                return (
+                  <button
+                    key={subject}
+                    type="button"
+                    onClick={() => setQuizSubjectFilter(subject)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#0F5A45] border-[#0F5A45] text-white'
+                        : 'bg-white border-[#DDD2B5] text-[#082E23] hover:bg-[#F5EFE0]'
+                    }`}
+                  >
+                    <span>{subject}</span>
+                    <span
+                      className={`tabular-nums text-[11px] ${
+                        isSelected ? 'text-white/85' : 'text-slate-500'
+                      }`}
+                    >
+                      ({count})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {pendingQuizzes.length === 0 ? (
             <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center space-y-2">
               {levelQuizzes.length === 0 ? (
@@ -1526,11 +1607,26 @@ export function StudentDashboard({
                   : 'أحسنت! لا توجد اختبارات متبقية عليك حالياً.'}
               </p>
             </div>
+          ) : filteredPendingQuizzes.length === 0 ? (
+            <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center space-y-3">
+              <CheckCircle2 className="w-8 h-8 text-[#0F5A45] mx-auto" />
+              <p className="text-slate-700 font-medium">
+                لا توجد اختبارات متبقية في مادة «{quizSubjectFilter}» حالياً.
+              </p>
+              <button
+                type="button"
+                onClick={() => setQuizSubjectFilter('all')}
+                className="px-4 py-2 border border-[#DDD2B5] bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] transition-colors cursor-pointer"
+              >
+                عرض جميع المواد
+              </button>
+            </div>
           ) : (
             <div className="space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 {visibleQuizzes.map((quiz) => {
                   const state = getQuizWindowState(quiz, nowMs);
+                  const quizSubject = allLectureById.get(quiz.lectureId)?.subject?.trim() || '';
                   const extMode = isExternalQuiz(quiz);
                   const extSafeUrl =
                     extMode && quiz.externalUrl && isSafeHttpUrl(quiz.externalUrl)
@@ -1576,7 +1672,10 @@ export function StudentDashboard({
                         </div>
 
                         <h3 className="text-xl font-bold text-[#082E23]">{quiz.title}</h3>
-                        <p className="text-xs text-slate-500">{quiz.lectureTitle}</p>
+                        <p className="text-xs text-slate-500">
+                          {quizSubject ? `مادة ${quizSubject} · ` : ''}
+                          {quiz.lectureTitle}
+                        </p>
 
                         <div className="text-xs text-slate-600 space-y-1 tabular-nums pt-1">
                           <p>يفتح: {formatArabicDateShort(quiz.openAt)}</p>
@@ -1659,14 +1758,14 @@ export function StudentDashboard({
                     onClick={() => setQuizzesVisibleCount((prev) => prev + 24)}
                     className="px-5 py-2.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] transition-colors cursor-pointer"
                   >
-                    عرض المزيد ({Math.min(24, pendingQuizzes.length - quizzesVisibleCount)} إضافية)
+                    عرض المزيد ({Math.min(24, filteredPendingQuizzes.length - quizzesVisibleCount)} إضافية)
                   </button>
                   <button
                     type="button"
-                    onClick={() => setQuizzesVisibleCount(pendingQuizzes.length)}
+                    onClick={() => setQuizzesVisibleCount(filteredPendingQuizzes.length)}
                     className="px-4 py-2.5 border border-[#DDD2B5] bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] transition-colors cursor-pointer tabular-nums"
                   >
-                    عرض الكل ({pendingQuizzes.length})
+                    عرض الكل ({filteredPendingQuizzes.length})
                   </button>
                 </div>
               )}
