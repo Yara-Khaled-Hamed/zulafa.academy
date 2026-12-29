@@ -135,10 +135,13 @@ export const dispatchScheduledAcademyNotifications = onSchedule(
         .get(),
     ]);
 
-    const dueLectures = lecturesSnap.docs.filter((d) => d.data().isPublished === true);
+    const dueLectures = lecturesSnap.docs.filter((d) => {
+      const data = d.data();
+      return data.isPublished === true && data.notifyStudents !== false;
+    });
     const dueQuizzes = quizzesSnap.docs.filter((d) => {
       const data = d.data();
-      if (data.isPublished !== true) return false;
+      if (data.isPublished !== true || data.notifyStudents === false) return false;
       const closeMs =
         data.closeTimestamp && typeof data.closeTimestamp.toMillis === 'function'
           ? data.closeTimestamp.toMillis()

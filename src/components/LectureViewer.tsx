@@ -44,6 +44,7 @@ import {
   getQuizWindowState,
   getTelegramStreamProxyUrl,
   isExternalQuiz,
+  isSafeHttpUrl,
   resolveTelegramMediaClient,
   type TelegramResolvedMedia,
 } from '../lib/scheduleUtils';
@@ -64,6 +65,8 @@ interface LectureViewerProps {
   isCompleted: boolean;
   completedLectureIds: Set<string>;
   onToggleCompleted: (lectureId: string, completed: boolean) => void;
+  isExternalQuizCompleted?: boolean;
+  onToggleExternalQuizCompleted?: (quizId: string, completed: boolean) => void;
   onBack: () => void;
   onSelectLecture: (lectureId: string) => void;
   onOpenQuiz: (quiz: Quiz) => void;
@@ -79,6 +82,8 @@ export function LectureViewer({
   isCompleted,
   completedLectureIds,
   onToggleCompleted,
+  isExternalQuizCompleted,
+  onToggleExternalQuizCompleted,
   onBack,
   onSelectLecture,
   onOpenQuiz,
@@ -923,6 +928,83 @@ export function LectureViewer({
                         مراجعة إجاباتي
                       </button>
                     </div>
+                  ) : isExternalQuiz(linkedQuiz) &&
+                    linkedQuiz.externalUrl &&
+                    isSafeHttpUrl(linkedQuiz.externalUrl) ? (
+                    isExternalQuizCompleted ? (
+                      <div className="space-y-2.5 pt-1">
+                        <div className="flex items-center gap-2 text-sm font-semibold text-[#0F5A45]">
+                          <CheckCircle2 className="w-4 h-4 shrink-0 text-[#C89020]" />
+                          <span>تم أداء هذا الاختبار</span>
+                        </div>
+                        <div className="flex flex-col gap-2">
+                          {quizState === 'open' && (
+                            <a
+                              href={linkedQuiz.externalUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="w-full py-2 px-4 border border-[#DDD2B5] bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] transition-colors inline-flex items-center justify-center gap-2"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5 text-[#0F5A45]" />
+                              <span>فتح رابط الاختبار مجدداً</span>
+                            </a>
+                          )}
+                          {onToggleExternalQuizCompleted && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleExternalQuizCompleted(linkedQuiz.id, false)}
+                              className="w-full py-1.5 px-3 text-xs font-medium text-slate-600 hover:text-[#082E23] hover:bg-[#F5EFE0] rounded-lg transition-colors cursor-pointer"
+                            >
+                              إلغاء علامة الإكمال
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : quizState === 'open' ? (
+                      <div className="space-y-2.5">
+                        <a
+                          href={linkedQuiz.externalUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full py-2.5 px-4 bg-[#0F5A45] text-white text-sm font-medium rounded-lg hover:bg-[#0B4635] transition-colors inline-flex items-center justify-center gap-2"
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                          <span>بدء الاختبار الآن</span>
+                        </a>
+                        {onToggleExternalQuizCompleted && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleExternalQuizCompleted(linkedQuiz.id, true)}
+                            className="w-full py-2 px-4 border border-[#0F5A45]/35 bg-white text-[#0F5A45] text-xs font-semibold rounded-lg hover:bg-[#0F5A45]/5 transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>تم الاختبار</span>
+                          </button>
+                        )}
+                      </div>
+                    ) : quizState === 'upcoming' ? (
+                      <div className="flex items-center gap-2 text-xs font-medium text-[#9E6B0D]">
+                        <Lock className="w-4 h-4 shrink-0" />
+                        <span>الاختبار مجدول ولم يفتح بعد</span>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center gap-2 text-xs font-medium text-red-700">
+                          <Lock className="w-4 h-4 shrink-0" />
+                          <span>انتهى موعد إغلاق الاختبار</span>
+                        </div>
+                        {onToggleExternalQuizCompleted && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleExternalQuizCompleted(linkedQuiz.id, true)}
+                            className="w-full py-2 px-4 border border-[#0F5A45]/35 bg-white text-[#0F5A45] text-xs font-semibold rounded-lg hover:bg-[#0F5A45]/5 transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>تم الاختبار</span>
+                          </button>
+                        )}
+                      </div>
+                    )
                   ) : quizState === 'open' ? (
                     <button
                       type="button"

@@ -195,6 +195,7 @@ export function AdminLecturesExcelImport({
   const [targetCohortId, setTargetCohortId] = useState(cohorts[0]?.id || '');
   const [targetLevelName, setTargetLevelName] = useState(cohorts[0]?.termLabel || '');
   const [publishImmediately, setPublishImmediately] = useState(true);
+  const [notifyStudents, setNotifyStudents] = useState(true);
   const [fileName, setFileName] = useState('');
   const [parsedRows, setParsedRows] = useState<ParsedLectureRow[]>([]);
   const [skippedCount, setSkippedCount] = useState(0);
@@ -423,6 +424,7 @@ export function AdminLecturesExcelImport({
           levelName: row.levelName || effectiveLevelName,
           lecturerName: row.lecturerName || 'أكاديمية زلفى',
           isPublished: publishImmediately,
+          notifyStudents: publishImmediately ? notifyStudents : false,
         })),
       });
       const cohortName = selectedCohort?.name || '';
@@ -570,15 +572,31 @@ export function AdminLecturesExcelImport({
                   </span>
                 )}
               </p>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={publishImmediately}
-                  onChange={(e) => setPublishImmediately(e.target.checked)}
-                  className="accent-[#0F5A45]"
-                />
-                <span>نشر المحاضرات مباشرة (تظهر للطلبة فقط عند حلول موعد نزول كل محاضرة)</span>
-              </label>
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={publishImmediately}
+                    onChange={(e) => setPublishImmediately(e.target.checked)}
+                    className="accent-[#0F5A45]"
+                  />
+                  <span>نشر المحاضرات مباشرة (تظهر للطلبة فقط عند حلول موعد نزول كل محاضرة)</span>
+                </label>
+                <label
+                  className={`flex items-center gap-2 text-xs ${
+                    publishImmediately ? 'text-slate-700 cursor-pointer' : 'text-slate-400 cursor-not-allowed'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={publishImmediately && notifyStudents}
+                    disabled={!publishImmediately}
+                    onChange={(e) => setNotifyStudents(e.target.checked)}
+                    className="accent-[#0F5A45]"
+                  />
+                  <span>إرسال إشعار للطلبة عند نزول المحاضرات المستوردة (أزل العلامة للنشر بدون إشعار)</span>
+                </label>
+              </div>
             </div>
 
             <div className="flex items-center gap-2">

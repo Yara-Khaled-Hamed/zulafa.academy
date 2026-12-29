@@ -32,6 +32,8 @@ interface QuizRunnerProps {
   quiz: Quiz;
   student: StudentProfile;
   existingSubmission?: QuizSubmission;
+  isExternalCompleted?: boolean;
+  onToggleExternalCompleted?: (quizId: string, completed: boolean) => void;
   nowMs: number;
   onBack: () => void;
   onSubmitted: (submission: QuizSubmission) => void;
@@ -41,6 +43,8 @@ export function QuizRunner({
   quiz,
   student,
   existingSubmission,
+  isExternalCompleted,
+  onToggleExternalCompleted,
   nowMs,
   onBack,
   onSubmitted,
@@ -253,23 +257,47 @@ export function QuizRunner({
       ) : externalMode && quiz.externalUrl && isSafeHttpUrl(quiz.externalUrl) ? (
         <div className="bg-white border border-[#E8DFC8] rounded-xl p-8 sm:p-10 text-center space-y-5">
           <div className="w-12 h-12 rounded-xl bg-[#0F5A45]/10 text-[#0F5A45] flex items-center justify-center mx-auto">
-            <ExternalLink className="w-6 h-6" />
+            {isExternalCompleted ? (
+              <CheckCircle2 className="w-6 h-6 text-[#C89020]" />
+            ) : (
+              <ExternalLink className="w-6 h-6" />
+            )}
           </div>
           <div className="space-y-2 max-w-lg mx-auto">
-            <h2 className="text-xl font-bold text-[#082E23]">اختبار عبر رابط خارجي</h2>
+            <h2 className="text-xl font-bold text-[#082E23]">
+              {isExternalCompleted ? 'تم إكمال هذا الاختبار الخارجي' : 'اختبار عبر رابط خارجي'}
+            </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              هذا الاختبار مُعدّ عبر نموذج خارجي. اضغط الزر بالأسفل لفتح صفحة الاختبار والإجابة عليه قبل موعد الإغلاق المحدد.
+              {isExternalCompleted
+                ? 'تم تعليم هذا الاختبار كمكتمل وإزالته من قائمة الاختبارات المتبقية. يمكنك فتح الرابط مجدداً أو إلغاء علامة الإكمال إن لزم الأمر.'
+                : 'هذا الاختبار مُعدّ عبر نموذج خارجي. اضغط الزر بالأسفل لفتح صفحة الاختبار والإجابة عليه، ثم علّمه كمكتمل لإزالته من قائمة الاختبارات المتبقية.'}
             </p>
           </div>
-          <a
-            href={quiz.externalUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-[#0F5A45] text-white text-sm font-semibold rounded-lg hover:bg-[#0B4635] transition-colors"
-          >
-            <span>فتح رابط الاختبار</span>
-            <ExternalLink className="w-4 h-4" />
-          </a>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <a
+              href={quiz.externalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-[#0F5A45] text-white text-sm font-semibold rounded-lg hover:bg-[#0B4635] transition-colors"
+            >
+              <span>{isExternalCompleted ? 'فتح رابط الاختبار مجدداً' : 'فتح رابط الاختبار'}</span>
+              <ExternalLink className="w-4 h-4" />
+            </a>
+            {onToggleExternalCompleted && (
+              <button
+                type="button"
+                onClick={() => onToggleExternalCompleted(quiz.id, !isExternalCompleted)}
+                className={`inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  isExternalCompleted
+                    ? 'border-[#DDD2B5] bg-white text-slate-700 hover:bg-[#F5EFE0]'
+                    : 'border-[#0F5A45]/40 bg-white text-[#0F5A45] hover:bg-[#0F5A45]/5'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{isExternalCompleted ? 'إلغاء علامة الإكمال' : 'تم الاختبار'}</span>
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="space-y-4">

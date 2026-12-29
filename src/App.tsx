@@ -33,7 +33,7 @@ import {
   saveUserSyncState,
   subscribeUserSyncState,
 } from './lib/academyService';
-import { isSafeHttpUrl } from './lib/scheduleUtils';
+import { isExternalQuiz, isSafeHttpUrl } from './lib/scheduleUtils';
 import {
   clearLastActiveUid,
   clearQuizDraft,
@@ -59,6 +59,7 @@ import {
   subscribeLectureCompletionChanges,
   subscribeMediaPositionChanges,
   subscribeQuizDraftChanges,
+  toExternalQuizCompletionKey,
   type WorkspaceSnapshot,
 } from './lib/offlineMedia';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -1745,7 +1746,7 @@ function ZulfiAcademyApp() {
     const items: AppNotificationItem[] = [];
 
     for (const lec of Array.isArray(lectures) ? lectures : []) {
-      if (!lec || !lec.isPublished) continue;
+      if (!lec || !lec.isPublished || lec.notifyStudents === false) continue;
       const relMs = Date.parse(lec.releaseAt);
       if (
         Number.isFinite(relMs) &&
@@ -1765,7 +1766,10 @@ function ZulfiAcademyApp() {
     }
 
     for (const qz of Array.isArray(quizzes) ? quizzes : []) {
-      if (!qz || !qz.isPublished) continue;
+      if (!qz || !qz.isPublished || qz.notifyStudents === false) continue;
+      if (isExternalQuiz(qz) && completedLectureIds.has(toExternalQuizCompletionKey(qz.id))) {
+        continue;
+      }
       const openMs = Date.parse(qz.openAt);
       const closeMs = Date.parse(qz.closeAt);
       if (
@@ -1810,6 +1814,7 @@ function ZulfiAcademyApp() {
   }, [
     canViewPortal,
     cohortNotifMetaState?.announcements,
+    completedLectureIds,
     lectures,
     notifNowMs,
     notifStartCutoffMs,

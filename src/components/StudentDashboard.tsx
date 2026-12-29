@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  ExternalLink,
   HardDriveDownload,
   Lock,
   Play,
@@ -35,6 +36,7 @@ import {
   subscribeMediaPositionChanges,
   subscribeOfflineMediaChanges,
   toAudioMediaKey,
+  toExternalQuizCompletionKey,
   toVideoMediaKey,
 } from '../lib/offlineMedia';
 import {
@@ -47,6 +49,7 @@ import {
   getQuizWindowState,
   isExternalQuiz,
   isLectureReleasedThisWeek,
+  isSafeHttpUrl,
 } from '../lib/scheduleUtils';
 import { LoadingPortalScreen } from './LoadingPortalScreen';
 import type { ActiveSection } from './Navbar';
@@ -408,6 +411,28 @@ export function StudentDashboard({
     return map;
   }, [levelQuizzes]);
 
+  const isExternalQuizDone = useCallback(
+    (quizId: string) => completedLectureIds.has(toExternalQuizCompletionKey(quizId)),
+    [completedLectureIds]
+  );
+
+  const handleToggleExternalQuizCompleted = useCallback(
+    (quizId: string, completed: boolean) => {
+      onToggleLectureCompleted(toExternalQuizCompletionKey(quizId), completed);
+    },
+    [onToggleLectureCompleted]
+  );
+
+  const pendingQuizzes = useMemo(
+    () =>
+      levelQuizzes.filter((q) => {
+        if (submissionByQuizId.has(q.id)) return false;
+        if (isExternalQuiz(q) && isExternalQuizDone(q.id)) return false;
+        return true;
+      }),
+    [levelQuizzes, submissionByQuizId, isExternalQuizDone]
+  );
+
   const releasedLectures = useMemo(
     () => levelLectures.filter((l) => getLectureAvailability(l, nowMs) === 'released'),
     [levelLectures, nowMs]
@@ -623,6 +648,8 @@ export function StudentDashboard({
             quiz={selectedQuiz}
             student={student}
             existingSubmission={submissionByQuizId.get(selectedQuiz.id)}
+            isExternalCompleted={isExternalQuizDone(selectedQuiz.id)}
+            onToggleExternalCompleted={handleToggleExternalQuizCompleted}
             nowMs={nowMs}
             onBack={onBack}
             onSubmitted={(sub) => onSubmissionAdded(sub)}
@@ -650,6 +677,10 @@ export function StudentDashboard({
             isCompleted={completedLectureIds.has(selectedLecture.id)}
             completedLectureIds={completedLectureIds}
             onToggleCompleted={onToggleLectureCompleted}
+            isExternalQuizCompleted={linkedQuiz ? isExternalQuizDone(linkedQuiz.id) : false}
+            onToggleExternalQuizCompleted={
+              supervisorCohortMode ? undefined : handleToggleExternalQuizCompleted
+            }
             onBack={onBack}
             onSelectLecture={(nextId) => onSelectLectureId(nextId)}
             onOpenQuiz={(q) => onOpenQuizFromLecture(q.id)}
@@ -749,19 +780,52 @@ export function StudentDashboard({
               <span className="text-xs text-[#9E6B0D] font-medium">محجوبة حتى موعد النزول</span>
             )}
 
-            {isReleased && linkedQuiz && (
-              <button
-                type="button"
-                onClick={() => onSelectQuizId(linkedQuiz.id)}
-                className="px-3 py-2 border border-[#DDD2B5] text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] transition-colors cursor-pointer whitespace-nowrap"
-              >
-                {quizSub
-                  ? `الاختبار (${quizSub.score}%)`
-                  : quizState === 'open'
-                  ? 'بدء الاختبار'
-                  : 'حالة الاختبار'}
-              </button>
-            )}
+            {isReleased && linkedQuiz && (() => {
+              const linkedExternalSafeUrl =
+                isExternalQuiz(linkedQuiz) &&
+                linkedQuiz.externalUrl &&
+                isSafeHttpUrl(linkedQuiz.externalUrl)
+                  ? linkedQuiz.externalUrl
+                  : null;
+              const linkedExtDone = linkedExternalSafeUrl ? isExternalQuizDone(linkedQuiz.id) : false;
+
+              if (linkedExternalSafeUrl && !linkedExtDone && quizState === 'open' && !supervisorCohortMode) {
+                return (
+                  <a
+                    href={linkedExternalSafeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-3 py-2 border border-[#DDD2B5] text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] transition-colors whitespace-nowrap"
+                  >
+                    <span>بدء الاختبار</span>
+                    <ExternalLink className="w-3 h-3 text-[#0F5A45]" />
+                  </a>
+                );
+              }
+
+              if (linkedExtDone) {
+                return (
+                  <span className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-[#0F5A45]/10 text-[#0F5A45] text-xs font-semibold whitespace-nowrap">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>تم الاختبار</span>
+                  </span>
+                );
+              }
+
+              return (
+                <button
+                  type="button"
+                  onClick={() => onSelectQuizId(linkedQuiz.id)}
+                  className="px-3 py-2 border border-[#DDD2B5] text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {quizSub
+                    ? `الاختبار (${quizSub.score}%)`
+                    : quizState === 'open'
+                    ? 'بدء الاختبار'
+                    : 'حالة الاختبار'}
+                </button>
+              );
+            })()}
           </div>
         </div>
       </article>
@@ -937,6 +1001,12 @@ export function StudentDashboard({
               {subjectQuizzes.map((quiz) => {
                 const state = getQuizWindowState(quiz, nowMs);
                 const sub = submissionByQuizId.get(quiz.id);
+                const extMode = isExternalQuiz(quiz);
+                const extSafeUrl =
+                  extMode && quiz.externalUrl && isSafeHttpUrl(quiz.externalUrl)
+                    ? quiz.externalUrl
+                    : null;
+                const extDone = extMode && isExternalQuizDone(quiz.id);
                 return (
                   <article
                     key={quiz.id}
@@ -945,11 +1015,13 @@ export function StudentDashboard({
                     <div className="space-y-2">
                       <div className="flex items-center justify-between text-xs">
                         <span className="text-slate-500 tabular-nums">
-                          {quiz.questions.length} أسئلة · {quiz.durationMinutes} دقيقة
+                          {extMode
+                            ? `اختبار خارجي · ${quiz.durationMinutes} دقيقة`
+                            : `${quiz.questions.length} أسئلة · ${quiz.durationMinutes} دقيقة`}
                         </span>
                         <span
                           className={`font-semibold ${
-                            sub || state === 'open'
+                            sub || extDone || state === 'open'
                               ? 'text-[#0F5A45]'
                               : state === 'upcoming'
                               ? 'text-[#9E6B0D]'
@@ -958,6 +1030,8 @@ export function StudentDashboard({
                         >
                           {sub
                             ? `تم التسليم (${sub.score}%)`
+                            : extDone
+                            ? 'تم الاختبار'
                             : state === 'open'
                             ? 'متاح الآن'
                             : state === 'upcoming'
@@ -968,7 +1042,7 @@ export function StudentDashboard({
                       <h3 className="text-base font-bold text-[#082E23]">{quiz.title}</h3>
                       <p className="text-xs text-slate-500">{quiz.lectureTitle}</p>
                     </div>
-                    <div className="pt-3 border-t border-[#EFE8D5] flex justify-end">
+                    <div className="pt-3 border-t border-[#EFE8D5] flex flex-wrap items-center justify-end gap-2">
                       {sub ? (
                         <button
                           type="button"
@@ -977,6 +1051,47 @@ export function StudentDashboard({
                         >
                           مراجعة الإجابات ({sub.score}%)
                         </button>
+                      ) : extDone && !supervisorCohortMode ? (
+                        <>
+                          {extSafeUrl && state === 'open' && (
+                            <a
+                              href={extSafeUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-3 py-2 border border-[#DDD2B5] text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0]"
+                            >
+                              <span>فتح الرابط</span>
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleToggleExternalQuizCompleted(quiz.id, false)}
+                            className="px-3 py-2 text-xs font-medium text-slate-600 hover:text-[#082E23] hover:bg-[#F5EFE0] rounded-lg cursor-pointer"
+                          >
+                            إلغاء الإكمال
+                          </button>
+                        </>
+                      ) : extSafeUrl && state === 'open' && !supervisorCohortMode ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleExternalQuizCompleted(quiz.id, true)}
+                            className="inline-flex items-center gap-1 px-3.5 py-2 border border-[#0F5A45]/40 bg-white text-[#0F5A45] text-xs font-semibold rounded-lg hover:bg-[#0F5A45]/5 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>تم الاختبار</span>
+                          </button>
+                          <a
+                            href={extSafeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635]"
+                          >
+                            <span>دخول الاختبار</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        </>
                       ) : state === 'open' && !supervisorCohortMode ? (
                         <button
                           type="button"
@@ -986,9 +1101,23 @@ export function StudentDashboard({
                           دخول الاختبار
                         </button>
                       ) : (
-                        <span className="text-xs text-slate-500">
-                          يفتح: {formatArabicDateShort(quiz.openAt)}
-                        </span>
+                        <>
+                          {extSafeUrl && state === 'closed' && !supervisorCohortMode && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleExternalQuizCompleted(quiz.id, true)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 border border-[#0F5A45]/40 bg-white text-[#0F5A45] text-xs font-semibold rounded-lg hover:bg-[#0F5A45]/5 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>تم الاختبار</span>
+                            </button>
+                          )}
+                          <span className="text-xs text-slate-500">
+                            {state === 'upcoming'
+                              ? `يفتح: ${formatArabicDateShort(quiz.openAt)}`
+                              : 'انتهت فترة التقديم'}
+                          </span>
+                        </>
                       )}
                     </div>
                   </article>
@@ -1001,8 +1130,8 @@ export function StudentDashboard({
     );
   }
 
-  const visibleQuizzes = levelQuizzes.slice(0, quizzesVisibleCount);
-  const hasMoreQuizzes = levelQuizzes.length > quizzesVisibleCount;
+  const visibleQuizzes = pendingQuizzes.slice(0, quizzesVisibleCount);
+  const hasMoreQuizzes = pendingQuizzes.length > quizzesVisibleCount;
 
   return (
     <main
@@ -1371,7 +1500,7 @@ export function StudentDashboard({
             <div className="space-y-0.5">
               <h2 className="text-2xl font-bold text-[#082E23]">الاختبارات الدورية والمواعيد</h2>
               <p className="text-xs text-slate-500">
-                يُفتح كل اختبار في يومه المحدد ويُغلق تلقائياً عند انتهاء المهلة
+                تظهر هنا الاختبارات التي لم يتم أداؤها بعد، ويمكنك تعليم الاختبارات الخارجية بـ «تم الاختبار» بعد حلّها
               </p>
             </div>
             <button
@@ -1384,11 +1513,17 @@ export function StudentDashboard({
             </button>
           </div>
 
-          {levelQuizzes.length === 0 ? (
+          {pendingQuizzes.length === 0 ? (
             <div className="bg-white border border-[#E8DFC8] rounded-xl p-10 text-center space-y-2">
-              <ClipboardCheck className="w-8 h-8 text-[#C89020] mx-auto" />
+              {levelQuizzes.length === 0 ? (
+                <ClipboardCheck className="w-8 h-8 text-[#C89020] mx-auto" />
+              ) : (
+                <CheckCircle2 className="w-8 h-8 text-[#0F5A45] mx-auto" />
+              )}
               <p className="text-slate-700 font-medium">
-                لا توجد اختبارات مجدولة لهذا المستوى حالياً.
+                {levelQuizzes.length === 0
+                  ? 'لا توجد اختبارات مجدولة لهذا المستوى حالياً.'
+                  : 'أحسنت! لا توجد اختبارات متبقية عليك حالياً.'}
               </p>
             </div>
           ) : (
@@ -1396,7 +1531,11 @@ export function StudentDashboard({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 {visibleQuizzes.map((quiz) => {
                   const state = getQuizWindowState(quiz, nowMs);
-                  const sub = submissionByQuizId.get(quiz.id);
+                  const extMode = isExternalQuiz(quiz);
+                  const extSafeUrl =
+                    extMode && quiz.externalUrl && isSafeHttpUrl(quiz.externalUrl)
+                      ? quiz.externalUrl
+                      : null;
                   const openMs =
                     typeof quiz.openTimestamp?.toMillis === 'function'
                       ? quiz.openTimestamp.toMillis()
@@ -1414,16 +1553,11 @@ export function StudentDashboard({
                       <div className="space-y-3">
                         <div className="flex items-center justify-between gap-3 text-xs tabular-nums">
                           <span className="text-slate-500">
-                            {isExternalQuiz(quiz)
+                            {extMode
                               ? `اختبار خارجي · ${quiz.durationMinutes} دقيقة`
                               : `${quiz.questions.length} أسئلة · ${quiz.durationMinutes} دقيقة`}
                           </span>
-                          {sub ? (
-                            <span className="inline-flex items-center gap-1 text-[#0F5A45] font-semibold">
-                              <CheckCircle2 className="w-3.5 h-3.5 text-[#C89020]" />
-                              <span>تم التسليم ({sub.score}%)</span>
-                            </span>
-                          ) : state === 'open' ? (
+                          {state === 'open' ? (
                             <span className="inline-flex items-center gap-1 text-[#0F5A45] font-semibold">
                               <CalendarClock className="w-3.5 h-3.5 text-[#C89020]" />
                               <span>متاح الآن</span>
@@ -1447,12 +1581,12 @@ export function StudentDashboard({
                         <div className="text-xs text-slate-600 space-y-1 tabular-nums pt-1">
                           <p>يفتح: {formatArabicDateShort(quiz.openAt)}</p>
                           <p>يغلق: {formatArabicDateShort(quiz.closeAt)}</p>
-                          {!sub && state === 'open' && (
+                          {state === 'open' && (
                             <p className="text-[#0F5A45] font-medium">
                               متبقي على الإغلاق: {formatRemainingTime(closeMs, nowMs)}
                             </p>
                           )}
-                          {!sub && state === 'upcoming' && (
+                          {state === 'upcoming' && (
                             <p className="text-[#9E6B0D] font-medium">
                               يفتح بعد: {formatRemainingTime(openMs, nowMs)}
                             </p>
@@ -1460,31 +1594,57 @@ export function StudentDashboard({
                         </div>
                       </div>
 
-                      <div className="pt-4 border-t border-[#EFE8D5] flex items-center justify-end">
-                        {sub ? (
-                          <button
-                            type="button"
-                            onClick={() => onSelectQuizId(quiz.id)}
-                            className="px-4 py-2 border border-[#DDD2B5] text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] transition-colors cursor-pointer"
-                          >
-                            عرض الدرجة ومراجعة الإجابات
-                          </button>
-                        ) : supervisorCohortMode ? (
+                      <div className="pt-4 border-t border-[#EFE8D5] flex flex-wrap items-center justify-end gap-2.5">
+                        {supervisorCohortMode ? (
                           <span className="text-xs text-slate-500">
                             اعتمد الدفعة لدراستك بالأعلى لإرسال الإجابات
                           </span>
                         ) : state === 'open' ? (
-                          <button
-                            type="button"
-                            onClick={() => onSelectQuizId(quiz.id)}
-                            className="px-5 py-2 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] transition-colors cursor-pointer"
-                          >
-                            دخول الاختبار
-                          </button>
+                          extSafeUrl ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleExternalQuizCompleted(quiz.id, true)}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 border border-[#0F5A45]/40 bg-white text-[#0F5A45] text-xs font-semibold rounded-lg hover:bg-[#0F5A45]/5 transition-colors cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>تم الاختبار</span>
+                              </button>
+                              <a
+                                href={extSafeUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-5 py-2 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] transition-colors"
+                              >
+                                <span>دخول الاختبار</span>
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onSelectQuizId(quiz.id)}
+                              className="px-5 py-2 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] transition-colors cursor-pointer"
+                            >
+                              دخول الاختبار
+                            </button>
+                          )
                         ) : (
-                          <span className="text-xs text-slate-500">
-                            {state === 'upcoming' ? 'انتظر موعد الفتح' : 'انتهت فترة التقديم'}
-                          </span>
+                          <>
+                            {extMode && state === 'closed' && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleExternalQuizCompleted(quiz.id, true)}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 border border-[#0F5A45]/40 bg-white text-[#0F5A45] text-xs font-semibold rounded-lg hover:bg-[#0F5A45]/5 transition-colors cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>تم الاختبار</span>
+                              </button>
+                            )}
+                            <span className="text-xs text-slate-500">
+                              {state === 'upcoming' ? 'انتظر موعد الفتح' : 'انتهت فترة التقديم'}
+                            </span>
+                          </>
                         )}
                       </div>
                     </article>
@@ -1499,14 +1659,14 @@ export function StudentDashboard({
                     onClick={() => setQuizzesVisibleCount((prev) => prev + 24)}
                     className="px-5 py-2.5 bg-[#0F5A45] text-white text-xs font-medium rounded-lg hover:bg-[#0B4635] transition-colors cursor-pointer"
                   >
-                    عرض المزيد ({Math.min(24, levelQuizzes.length - quizzesVisibleCount)} إضافية)
+                    عرض المزيد ({Math.min(24, pendingQuizzes.length - quizzesVisibleCount)} إضافية)
                   </button>
                   <button
                     type="button"
-                    onClick={() => setQuizzesVisibleCount(levelQuizzes.length)}
+                    onClick={() => setQuizzesVisibleCount(pendingQuizzes.length)}
                     className="px-4 py-2.5 border border-[#DDD2B5] bg-white text-[#082E23] text-xs font-medium rounded-lg hover:bg-[#F5EFE0] transition-colors cursor-pointer tabular-nums"
                   >
-                    عرض الكل ({levelQuizzes.length})
+                    عرض الكل ({pendingQuizzes.length})
                   </button>
                 </div>
               )}

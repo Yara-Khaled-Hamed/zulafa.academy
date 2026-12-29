@@ -2638,6 +2638,7 @@ export async function saveLecture(input: {
   summary: string;
   materials: LectureMaterial[];
   isPublished: boolean;
+  notifyStudents?: boolean;
 }): Promise<Lecture> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
@@ -2667,6 +2668,8 @@ export async function saveLecture(input: {
   const unpacked = unpackLectureSummary(packedSummary);
   const releaseAtIso = releaseDate.toISOString();
 
+  const notifyStudents = input.notifyStudents !== false;
+
   try {
     if (input.id) {
       await updateDoc(doc(db, 'lectures', lectureId), {
@@ -2683,6 +2686,7 @@ export async function saveLecture(input: {
         summary: packedSummary,
         materials: sanitizedMaterials,
         isPublished: input.isPublished,
+        notifyStudents,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -2700,6 +2704,7 @@ export async function saveLecture(input: {
         summary: packedSummary,
         materials: sanitizedMaterials,
         isPublished: input.isPublished,
+        notifyStudents,
         createdBy: uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -2723,6 +2728,7 @@ export async function saveLecture(input: {
       summary: unpacked.summary,
       materials: sanitizedMaterials,
       isPublished: input.isPublished,
+      notifyStudents,
       createdBy: uid,
       createdAt: nowTs,
       updatedAt: nowTs,
@@ -2769,6 +2775,7 @@ export async function bulkImportLectures(input: {
     summary: string;
     materials: LectureMaterial[];
     isPublished: boolean;
+    notifyStudents?: boolean;
   }>;
 }): Promise<{ importedCount: number; importedLectures: Lecture[] }> {
   const uid = auth.currentUser?.uid;
@@ -2816,6 +2823,7 @@ export async function bulkImportLectures(input: {
             url: clampString(m.url, FIELD_LIMITS.materialUrlMax),
           }));
 
+        const rowNotifyStudents = row.notifyStudents !== false;
         batch.set(doc(db, 'lectures', lectureId), {
           cohortId: input.cohortId,
           title: cleanTitle,
@@ -2830,6 +2838,7 @@ export async function bulkImportLectures(input: {
           summary: packedSummary,
           materials: sanitizedMaterials,
           isPublished: row.isPublished,
+          notifyStudents: rowNotifyStudents,
           createdBy: uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -2851,6 +2860,7 @@ export async function bulkImportLectures(input: {
           summary: unpacked.summary,
           materials: sanitizedMaterials,
           isPublished: row.isPublished,
+          notifyStudents: rowNotifyStudents,
           createdBy: uid,
           createdAt: nowTs,
           updatedAt: nowTs,
@@ -2956,6 +2966,7 @@ export async function saveQuiz(input: {
   questions: QuizQuestion[];
   externalUrl?: string;
   isPublished: boolean;
+  notifyStudents?: boolean;
 }): Promise<Quiz> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
@@ -2999,6 +3010,8 @@ export async function saveQuiz(input: {
   const cleanDuration = Math.max(1, Math.min(300, Math.round(input.durationMinutes)));
   const cleanPassing = Math.max(0, Math.min(100, Math.round(input.passingScore)));
 
+  const notifyStudents = input.notifyStudents !== false;
+
   try {
     if (input.id) {
       await updateDoc(doc(db, 'quizzes', quizId), {
@@ -3016,6 +3029,7 @@ export async function saveQuiz(input: {
         questions: sanitizedQuestions,
         externalUrl: cleanExternalUrl,
         isPublished: input.isPublished,
+        notifyStudents,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -3034,6 +3048,7 @@ export async function saveQuiz(input: {
         questions: sanitizedQuestions,
         ...(cleanExternalUrl ? { externalUrl: cleanExternalUrl } : {}),
         isPublished: input.isPublished,
+        notifyStudents,
         createdBy: uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -3057,6 +3072,7 @@ export async function saveQuiz(input: {
       questions: sanitizedQuestions,
       ...(cleanExternalUrl ? { externalUrl: cleanExternalUrl } : {}),
       isPublished: input.isPublished,
+      notifyStudents,
       createdBy: uid,
       createdAt: nowTs,
       updatedAt: nowTs,

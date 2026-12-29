@@ -801,8 +801,14 @@ export async function dispatchDueNotifications(): Promise<AutoDispatchSummary> {
       .get(),
   ]);
 
-  const dueLectures = lecturesSnap.docs.filter((doc) => doc.data().isPublished === true);
-  const dueQuizzes = quizzesSnap.docs.filter((doc) => doc.data().isPublished === true);
+  const dueLectures = lecturesSnap.docs.filter((doc) => {
+    const data = doc.data();
+    return data.isPublished === true && data.notifyStudents !== false;
+  });
+  const dueQuizzes = quizzesSnap.docs.filter((doc) => {
+    const data = doc.data();
+    return data.isPublished === true && data.notifyStudents !== false;
+  });
 
   const cohortCache = new Map<string, TargetSubscription[]>();
   const getTargets = async (cohortId: string) => {

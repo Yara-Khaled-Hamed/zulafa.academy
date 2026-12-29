@@ -289,6 +289,7 @@ export function AdminConsole({
   const [lecVideoUrl, setLecVideoUrl] = useState('');
   const [lecAudioUrl, setLecAudioUrl] = useState('');
   const [lecPublished, setLecPublished] = useState(true);
+  const [lecNotifyStudents, setLecNotifyStudents] = useState(true);
   const [lecMaterials, setLecMaterials] = useState<LectureMaterial[]>([
     { title: '', type: 'pdf', url: '' },
   ]);
@@ -311,6 +312,7 @@ export function AdminConsole({
   );
   const [quizDuration, setQuizDuration] = useState(20);
   const [quizPublished, setQuizPublished] = useState(true);
+  const [quizNotifyStudents, setQuizNotifyStudents] = useState(true);
   const [quizMode, setQuizMode] = useState<'questions' | 'link'>('questions');
   const [quizExternalUrl, setQuizExternalUrl] = useState('');
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([
@@ -922,6 +924,7 @@ export function AdminConsole({
     setLecVideoUrl('');
     setLecAudioUrl('');
     setLecPublished(true);
+    setLecNotifyStudents(true);
     setLecMaterials([{ title: '', type: 'pdf', url: '' }]);
   };
 
@@ -959,10 +962,15 @@ export function AdminConsole({
           url: normalizeExternalUrl(m.url),
         })),
         isPublished: lecPublished,
+        notifyStudents: lecPublished ? lecNotifyStudents : false,
       });
       setFeedback({
         type: 'ok',
-        text: editingLectureId ? 'تم تحديث المحاضرة.' : 'تمت إضافة المحاضرة والمرفقات العلمية.',
+        text: editingLectureId
+          ? 'تم تحديث المحاضرة.'
+          : lecPublished && !lecNotifyStudents
+          ? 'تمت إضافة ونشر المحاضرة بدون إرسال إشعار للطلبة.'
+          : 'تمت إضافة المحاضرة والمرفقات العلمية.',
       });
       const nextLectures = [...lectures.filter((l) => l.id !== savedLecture.id), savedLecture].sort(
         (a, b) => a.orderIndex - b.orderIndex || a.releaseAt.localeCompare(b.releaseAt)
@@ -970,16 +978,18 @@ export function AdminConsole({
       setLectures(nextLectures);
       resetLectureForm(nextLectures, targetCohortId, lecSubject, resolvedLevel);
       onDataChanged('lectures');
-      void dispatchLectureNotificationIfDue(savedLecture)
-        .then((pushRes) => {
-          if (pushRes.dispatched && pushRes.sentCount > 0) {
-            setFeedback({
-              type: 'ok',
-              text: `${editingLectureId ? 'تم تحديث المحاضرة' : 'تمت إضافة المحاضرة والمرفقات العلمية'}، وتم إرسال إشعارها فوراً إلى ${pushRes.sentCount} جهاز مفعّل.`,
-            });
-          }
-        })
-        .catch(() => {});
+      if (savedLecture.isPublished && savedLecture.notifyStudents !== false) {
+        void dispatchLectureNotificationIfDue(savedLecture)
+          .then((pushRes) => {
+            if (pushRes.dispatched && pushRes.sentCount > 0) {
+              setFeedback({
+                type: 'ok',
+                text: `${editingLectureId ? 'تم تحديث المحاضرة' : 'تمت إضافة المحاضرة والمرفقات العلمية'}، وتم إرسال إشعارها فوراً إلى ${pushRes.sentCount} جهاز مفعّل.`,
+              });
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -1271,6 +1281,7 @@ export function AdminConsole({
     setQuizCloseLocal(toLocalDateTimeInput(new Date(Date.now() + 2 * 86_400_000).toISOString()));
     setQuizDuration(20);
     setQuizPublished(true);
+    setQuizNotifyStudents(true);
     setQuizMode('questions');
     setQuizExternalUrl('');
     setQuizQuestions([{ prompt: '', options: ['', '', '', ''], correctIndex: 0 }]);
@@ -1384,21 +1395,31 @@ export function AdminConsole({
         questions: preparedQuestions,
         externalUrl: quizMode === 'link' ? normalizedExternalUrl : undefined,
         isPublished: quizPublished,
+        notifyStudents: quizPublished ? quizNotifyStudents : false,
       });
-      setFeedback({ type: 'ok', text: editingQuizId ? 'تم تحديث الاختبار.' : 'تم إنشاء الاختبار المجدول.' });
+      setFeedback({
+        type: 'ok',
+        text: editingQuizId
+          ? 'تم تحديث الاختبار.'
+          : quizPublished && !quizNotifyStudents
+          ? 'تم نشر الاختبار بدون إرسال إشعار للطلبة.'
+          : 'تم إنشاء الاختبار المجدول.',
+      });
       setQuizzes((prev) => [...prev.filter((q) => q.id !== savedQuiz.id), savedQuiz]);
       resetQuizForm();
       onDataChanged('quizzes');
-      void dispatchQuizNotificationIfDue(savedQuiz)
-        .then((pushRes) => {
-          if (pushRes.dispatched && pushRes.sentCount > 0) {
-            setFeedback({
-              type: 'ok',
-              text: `${editingQuizId ? 'تم تحديث الاختبار' : 'تم إنشاء الاختبار المجدول'}، وتم إرسال إشعاره فوراً إلى ${pushRes.sentCount} جهاز مفعّل.`,
-            });
-          }
-        })
-        .catch(() => {});
+      if (savedQuiz.isPublished && savedQuiz.notifyStudents !== false) {
+        void dispatchQuizNotificationIfDue(savedQuiz)
+          .then((pushRes) => {
+            if (pushRes.dispatched && pushRes.sentCount > 0) {
+              setFeedback({
+                type: 'ok',
+                text: `${editingQuizId ? 'تم تحديث الاختبار' : 'تم إنشاء الاختبار المجدول'}، وتم إرسال إشعاره فوراً إلى ${pushRes.sentCount} جهاز مفعّل.`,
+              });
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : '';
       if (raw.includes('موعد إغلاق الاختبار')) {
@@ -2207,16 +2228,21 @@ export function AdminConsole({
                     );
                   }
                   onDataChanged('lectures');
-                  void dispatchDueBatchInBackground(importedLectures, [], 48 * 60 * 60 * 1000)
-                    .then((sentItems) => {
-                      if (sentItems > 0) {
-                        setFeedback({
-                          type: 'ok',
-                          text: `${msg} (تم إرسال إشعار الجوال للمحاضرات المتاحة فوراً).`,
-                        });
-                      }
-                    })
-                    .catch(() => {});
+                  const notifiableImports = importedLectures.filter(
+                    (l) => l.isPublished && l.notifyStudents !== false
+                  );
+                  if (notifiableImports.length > 0) {
+                    void dispatchDueBatchInBackground(notifiableImports, [], 48 * 60 * 60 * 1000)
+                      .then((sentItems) => {
+                        if (sentItems > 0) {
+                          setFeedback({
+                            type: 'ok',
+                            text: `${msg} (تم إرسال إشعار الجوال للمحاضرات المتاحة فوراً).`,
+                          });
+                        }
+                      })
+                      .catch(() => {});
+                  }
                 }}
                 onError={(msg) => setFeedback({ type: 'err', text: msg })}
               />
@@ -2537,21 +2563,44 @@ export function AdminConsole({
                   ))}
                 </div>
 
-                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={lecPublished}
-                    onChange={(e) => setLecPublished(e.target.checked)}
-                  />
-                  <span>نشر المحاضرة لطلبة الدفعة (ستظهر حسب موعد النزول)</span>
-                </label>
+                <div className="space-y-2 pt-1">
+                  <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={lecPublished}
+                      onChange={(e) => setLecPublished(e.target.checked)}
+                      className="accent-[#0F5A45]"
+                    />
+                    <span>نشر المحاضرة لطلبة الدفعة (ستظهر حسب موعد النزول)</span>
+                  </label>
+                  <label
+                    className={`flex items-center gap-2 text-xs font-medium ${
+                      lecPublished ? 'text-slate-700 cursor-pointer' : 'text-slate-400 cursor-not-allowed'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={lecPublished && lecNotifyStudents}
+                      disabled={!lecPublished}
+                      onChange={(e) => setLecNotifyStudents(e.target.checked)}
+                      className="accent-[#0F5A45]"
+                    />
+                    <span>إرسال إشعار للطلبة عند نزول المحاضرة (أزل العلامة للنشر بدون إشعار)</span>
+                  </label>
+                </div>
 
                 <button
                   type="submit"
                   disabled={busy}
                   className="w-full py-2.5 px-5 bg-[#0F5A45] text-white text-sm font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer"
                 >
-                  {editingLectureId ? 'حفظ تعديلات المحاضرة' : 'حفظ المحاضرة والمرفقات'}
+                  {editingLectureId
+                    ? 'حفظ تعديلات المحاضرة'
+                    : !lecPublished
+                    ? 'حفظ المحاضرة كمسودة'
+                    : !lecNotifyStudents
+                    ? 'نشر المحاضرة بدون إشعار'
+                    : 'حفظ المحاضرة والمرفقات'}
                 </button>
                     </form>
                   )}
@@ -2690,6 +2739,9 @@ export function AdminConsole({
                           <h3 className="text-sm font-bold text-[#082E23]">{lec.title}</h3>
                           <p className="text-xs text-slate-600 tabular-nums">
                             موعد النزول: {formatArabicDateShort(lec.releaseAt)} · {lec.lecturerName}
+                            {lec.isPublished && lec.notifyStudents === false && (
+                              <span className="text-[#9E6B0D]"> · بدون إشعار</span>
+                            )}
                           </p>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -2708,6 +2760,7 @@ export function AdminConsole({
                               setLecVideoUrl(lec.videoUrl);
                               setLecAudioUrl(lec.audioUrl || '');
                               setLecPublished(lec.isPublished);
+                              setLecNotifyStudents(lec.notifyStudents !== false);
                               setLecMaterials(
                                 lec.materials.length > 0
                                   ? lec.materials
@@ -3242,21 +3295,44 @@ export function AdminConsole({
                 </>
                 )}
 
-                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={quizPublished}
-                    onChange={(e) => setQuizPublished(e.target.checked)}
-                  />
-                  <span>نشر الاختبار وفق مواعيد الفتح والإغلاق</span>
-                </label>
+                <div className="space-y-2 pt-1">
+                  <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={quizPublished}
+                      onChange={(e) => setQuizPublished(e.target.checked)}
+                      className="accent-[#0F5A45]"
+                    />
+                    <span>نشر الاختبار وفق مواعيد الفتح والإغلاق</span>
+                  </label>
+                  <label
+                    className={`flex items-center gap-2 text-xs font-medium ${
+                      quizPublished ? 'text-slate-700 cursor-pointer' : 'text-slate-400 cursor-not-allowed'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={quizPublished && quizNotifyStudents}
+                      disabled={!quizPublished}
+                      onChange={(e) => setQuizNotifyStudents(e.target.checked)}
+                      className="accent-[#0F5A45]"
+                    />
+                    <span>إرسال إشعار للطلبة عند فتح الاختبار (أزل العلامة للنشر بدون إشعار)</span>
+                  </label>
+                </div>
 
                 <button
                   type="submit"
                   disabled={busy}
                   className="w-full py-2.5 px-5 bg-[#0F5A45] text-white text-sm font-medium rounded-lg hover:bg-[#0B4635] disabled:opacity-60 cursor-pointer"
                 >
-                  {editingQuizId ? 'حفظ تعديلات الاختبار' : 'اعتماد ونشر الاختبار'}
+                  {editingQuizId
+                    ? 'حفظ تعديلات الاختبار'
+                    : !quizPublished
+                    ? 'حفظ الاختبار كمسودة'
+                    : !quizNotifyStudents
+                    ? 'نشر الاختبار بدون إشعار'
+                    : 'اعتماد ونشر الاختبار'}
                 </button>
                   </form>
                 )}
@@ -3412,6 +3488,9 @@ export function AdminConsole({
                             <p className="text-xs text-slate-600 tabular-nums">
                               يفتح: {formatArabicDateShort(q.openAt)} — يغلق:{' '}
                               {formatArabicDateShort(q.closeAt)}
+                              {q.isPublished && q.notifyStudents === false && (
+                                <span className="text-[#9E6B0D]"> · بدون إشعار</span>
+                              )}
                             </p>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
@@ -3433,6 +3512,7 @@ export function AdminConsole({
                                 setQuizCloseLocal(toLocalDateTimeInput(q.closeAt));
                                 setQuizDuration(q.durationMinutes);
                                 setQuizPublished(q.isPublished);
+                                setQuizNotifyStudents(q.notifyStudents !== false);
                                 if (isExternalQuiz(q)) {
                                   setQuizMode('link');
                                   setQuizExternalUrl(q.externalUrl || '');

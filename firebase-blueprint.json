@@ -132,6 +132,7 @@
         "summary": { "type": "string", "maxLength": 4000 },
         "materials": { "type": "array" },
         "isPublished": { "type": "boolean" },
+        "notifyStudents": { "type": "boolean" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -161,6 +162,7 @@
         "questions": { "type": "array" },
         "externalUrl": { "type": "string", "maxLength": 500 },
         "isPublished": { "type": "boolean" },
+        "notifyStudents": { "type": "boolean" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

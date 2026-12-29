@@ -339,13 +339,13 @@ export function AdminNotificationsTab({
       const dispatchedMap = readDispatchedRefs();
 
       const dueLectures: Lecture[] = allLectures.filter((lec) => {
-        if (!lec.isPublished) return false;
+        if (!lec.isPublished || lec.notifyStudents === false) return false;
         const relMs = Date.parse(lec.releaseAt);
         return Number.isFinite(relMs) && relMs <= nowMs && relMs >= nowMs - lookbackMs;
       });
 
       const dueQuizzes: Quiz[] = allQuizzes.filter((qz) => {
-        if (!qz.isPublished) return false;
+        if (!qz.isPublished || qz.notifyStudents === false) return false;
         const openMs = Date.parse(qz.openAt);
         const closeMs = Date.parse(qz.closeAt);
         return (

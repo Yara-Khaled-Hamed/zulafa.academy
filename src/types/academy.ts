@@ -127,6 +127,7 @@ export interface Lecture {
   summary: string;
   materials: LectureMaterial[];
   isPublished: boolean;
+  notifyStudents?: boolean;
   createdBy: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -154,6 +155,7 @@ export interface Quiz {
   questions: QuizQuestion[];
   externalUrl?: string;
   isPublished: boolean;
+  notifyStudents?: boolean;
   createdBy: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;

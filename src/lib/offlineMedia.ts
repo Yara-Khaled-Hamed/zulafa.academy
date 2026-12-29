@@ -310,7 +310,13 @@ export async function getOfflineMediaBlobUrl(
   }
 }
 
-// --- Lecture Completion Tracking (Signed ms: >0 completed, <0 unchecked) ---
+// --- Lecture & External Quiz Completion Tracking (Signed ms: >0 completed, <0 unchecked) ---
+
+export const EXTERNAL_QUIZ_COMPLETION_PREFIX = 'extquiz_';
+
+export function toExternalQuizCompletionKey(quizId: string): string {
+  return `${EXTERNAL_QUIZ_COMPLETION_PREFIX}${quizId}`;
+}
 
 function getCompletionStorageKey(uid: string): string {
   return `zulfi_completed_lectures_v1_${uid}`;

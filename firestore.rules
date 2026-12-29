@@ -212,7 +212,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'cohortId', 'title', 'subject', 'lecturerName', 'orderIndex',
           'releaseAt', 'releaseTimestamp', 'durationMinutes', 'videoUrl', 'audioUrl',
-          'summary', 'materials', 'isPublished', 'createdBy', 'createdAt', 'updatedAt'
+          'summary', 'materials', 'isPublished', 'notifyStudents', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && isValidCohortId(data.cohortId)
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
@@ -240,6 +240,7 @@ service cloud.firestore {
           && isSafeHttpUrlOrEmpty(data.materials[0].url)
         ))
         && data.isPublished is bool
+        && (!('notifyStudents' in data) || data.notifyStudents is bool)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -256,7 +257,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'cohortId', 'lectureId', 'lectureTitle', 'title', 'instructions',
           'openAt', 'closeAt', 'openTimestamp', 'closeTimestamp',
-          'durationMinutes', 'passingScore', 'questions', 'externalUrl', 'isPublished',
+          'durationMinutes', 'passingScore', 'questions', 'externalUrl', 'isPublished', 'notifyStudents',
           'createdBy', 'createdAt', 'updatedAt'
         ])
         && isValidCohortId(data.cohortId)
@@ -287,6 +288,7 @@ service cloud.firestore {
           )
         )
         && data.isPublished is bool
+        && (!('notifyStudents' in data) || data.notifyStudents is bool)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -577,7 +579,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'cohortId', 'title', 'subject', 'lecturerName', 'orderIndex',
           'releaseAt', 'releaseTimestamp', 'durationMinutes', 'videoUrl', 'audioUrl',
-          'summary', 'materials', 'isPublished', 'updatedAt'
+          'summary', 'materials', 'isPublished', 'notifyStudents', 'updatedAt'
         ]);
       allow delete: if isValidId(lectureId) && isPrimaryAdmin();
     }
@@ -617,7 +619,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'cohortId', 'lectureId', 'lectureTitle', 'title', 'instructions',
           'openAt', 'closeAt', 'openTimestamp', 'closeTimestamp',
-          'durationMinutes', 'passingScore', 'questions', 'externalUrl', 'isPublished', 'updatedAt'
+          'durationMinutes', 'passingScore', 'questions', 'externalUrl', 'isPublished', 'notifyStudents', 'updatedAt'
         ]);
       allow delete: if isValidId(quizId) && isPrimaryAdmin();
     }

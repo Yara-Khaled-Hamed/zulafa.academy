@@ -218,6 +218,46 @@ async function runSecurityTests() {
       updatedAt: now,
     })
   );
+  await assertSucceeds(
+    ownerCtx.doc('lectures/lec-silent').set({
+      cohortId: 'cohort-1',
+      title: 'محاضرة صامتة',
+      subject: 'العقيدة',
+      lecturerName: 'د. صالح',
+      orderIndex: 2,
+      releaseAt: past.toISOString(),
+      releaseTimestamp: past,
+      durationMinutes: 30,
+      videoUrl: '',
+      summary: '',
+      materials: [],
+      isPublished: true,
+      notifyStudents: false,
+      createdBy: 'owner-1',
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    ownerCtx.doc('lectures/lec-bad-notify').set({
+      cohortId: 'cohort-1',
+      title: 'محاضرة غير صالحة',
+      subject: 'العقيدة',
+      lecturerName: 'د. صالح',
+      orderIndex: 3,
+      releaseAt: past.toISOString(),
+      releaseTimestamp: past,
+      durationMinutes: 30,
+      videoUrl: '',
+      summary: '',
+      materials: [],
+      isPublished: true,
+      notifyStudents: 'false',
+      createdBy: 'owner-1',
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
 
   // 6. Quiz submission before openTimestamp denied
   await assertFails(

@@ -1187,7 +1187,7 @@ export async function isNotificationLoggedOnServer(
 export async function dispatchLectureNotificationIfDue(
   lec: Lecture
 ): Promise<{ dispatched: boolean; sentCount: number }> {
-  if (!lec.isPublished) return { dispatched: false, sentCount: 0 };
+  if (!lec.isPublished || lec.notifyStudents === false) return { dispatched: false, sentCount: 0 };
   const relMs = Date.parse(lec.releaseAt);
   if (!Number.isFinite(relMs) || relMs > Date.now()) {
     return { dispatched: false, sentCount: 0 };
@@ -1249,7 +1249,7 @@ export async function dispatchLectureNotificationIfDue(
 export async function dispatchQuizNotificationIfDue(
   qz: Quiz
 ): Promise<{ dispatched: boolean; sentCount: number }> {
-  if (!qz.isPublished) return { dispatched: false, sentCount: 0 };
+  if (!qz.isPublished || qz.notifyStudents === false) return { dispatched: false, sentCount: 0 };
   const nowMs = Date.now();
   const openMs = Date.parse(qz.openAt);
   const closeMs = Date.parse(qz.closeAt);
@@ -1322,7 +1322,7 @@ export async function dispatchDueBatchInBackground(
   const dispatchedMap = readDispatchedRefs();
 
   const candidateLectures = lectures.filter((lec) => {
-    if (!lec.isPublished) return false;
+    if (!lec.isPublished || lec.notifyStudents === false) return false;
     const refKey = `lecture_${lec.id}`;
     if (inFlightDispatchRefs.has(refKey) || dispatchedMap[refKey]) return false;
     const relMs = Date.parse(lec.releaseAt);
@@ -1330,7 +1330,7 @@ export async function dispatchDueBatchInBackground(
   });
 
   const candidateQuizzes = quizzes.filter((qz) => {
-    if (!qz.isPublished) return false;
+    if (!qz.isPublished || qz.notifyStudents === false) return false;
     const refKey = `quiz_${qz.id}`;
     if (inFlightDispatchRefs.has(refKey) || dispatchedMap[refKey]) return false;
     const openMs = Date.parse(qz.openAt);
