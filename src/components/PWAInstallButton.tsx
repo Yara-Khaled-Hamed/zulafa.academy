@@ -33,8 +33,9 @@ export function PWAInstallButton() {
         type="button"
         onClick={handleClick}
         disabled={installing}
+        aria-label="تحميل التطبيق"
         title="تحميل وتثبيت منصة أكاديمية زلفى كتطبيق على الهاتف أو الحاسوب"
-        className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 border border-[#0F5A45]/30 bg-[#FFFDF8] text-[#0F5A45] text-xs font-semibold rounded-lg hover:bg-[#0F5A45] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+        className="inline-flex items-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 border border-[#0F5A45]/30 bg-[#FFFDF8] text-[#0F5A45] text-xs font-semibold rounded-lg hover:bg-[#0F5A45] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
         <span className="sm:hidden">التطبيق</span>

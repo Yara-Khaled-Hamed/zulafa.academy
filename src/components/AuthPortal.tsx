@@ -18,7 +18,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { auth, sha256Hex } from '../lib/firebase';
-import { isSafeHttpUrl, sanitizeEmailInput } from '../lib/scheduleUtils';
+import { sanitizeEmailInput } from '../lib/scheduleUtils';
 import {
   ACADEMY_CURRICULUM_SUBJECTS,
   ACADEMY_INFO,
@@ -29,11 +29,7 @@ import {
   saveAdminOwnPassword,
   updateStudentOwnAccount,
 } from '../lib/academyService';
-import type {
-  AcademySocialSettings,
-  PreEnrolledStudent,
-  StudentProfile,
-} from '../types/academy';
+import type { PreEnrolledStudent, StudentProfile } from '../types/academy';
 
 interface AuthPortalProps {
   user: User | null;
@@ -44,7 +40,6 @@ interface AuthPortalProps {
   adminPasswordHash: string | null;
   adminName?: string | null;
   preEnrolled: PreEnrolledStudent | null;
-  socialSettings?: AcademySocialSettings;
   loginViewOpen?: boolean;
   externalError?: string;
   onClearExternalError?: () => void;
@@ -64,7 +59,6 @@ export function AuthPortal({
   adminPasswordHash,
   adminName,
   preEnrolled,
-  socialSettings,
   loginViewOpen = false,
   externalError = '',
   onClearExternalError,
@@ -910,42 +904,9 @@ export function AuthPortal({
             </p>
           )}
 
-          <div className="pt-4 border-t border-[#EFE8D5] space-y-3">
-            <div className="text-xs text-slate-600 flex items-center gap-2">
-              <Lock className="w-3.5 h-3.5 text-[#C89020] shrink-0" />
-              <span>بوابة محمية ومخصصة للطلبة والمشرفين المعتمدين في الأكاديمية.</span>
-            </div>
-            {((socialSettings?.facebookUrl && isSafeHttpUrl(socialSettings.facebookUrl)) ||
-              (socialSettings?.youtubeUrl && isSafeHttpUrl(socialSettings.youtubeUrl))) && (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                {socialSettings?.facebookUrl && isSafeHttpUrl(socialSettings.facebookUrl) && (
-                  <a
-                    href={socialSettings.facebookUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDD2B5] bg-[#FFFDF8] text-[#1877F2] hover:bg-[#F5EFE0] text-xs font-medium transition-colors"
-                  >
-                    <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M22 12c0-5.52-4.48-10-10-10S2 6.48 2 12c0 4.84 3.44 8.87 8 9.8V15H8v-3h2V9.5C10 7.57 11.57 6 13.5 6H16v3h-2c-.55 0-1 .45-1 1v2h3v3h-3v6.95c5.05-.5 9-4.76 9-9.95z" />
-                    </svg>
-                    <span>صفحة فيسبوك</span>
-                  </a>
-                )}
-                {socialSettings?.youtubeUrl && isSafeHttpUrl(socialSettings.youtubeUrl) && (
-                  <a
-                    href={socialSettings.youtubeUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDD2B5] bg-[#FFFDF8] text-[#DC2626] hover:bg-[#F5EFE0] text-xs font-medium transition-colors"
-                  >
-                    <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M23.5 6.2a3.02 3.02 0 0 0-2.12-2.14C19.52 3.55 12 3.55 12 3.55s-7.52 0-9.38.51A3.02 3.02 0 0 0 .5 6.2 31.3 31.3 0 0 0 0 12a31.3 31.3 0 0 0 .5 5.8 3.02 3.02 0 0 0 2.12 2.14c1.86.51 9.38.51 9.38.51s7.52 0 9.38-.51a3.02 3.02 0 0 0 2.12-2.14A31.3 31.3 0 0 0 24 12a31.3 31.3 0 0 0-.5-5.8zM9.6 15.6V8.4L15.8 12l-6.2 3.6z" />
-                    </svg>
-                    <span>قناة يوتيوب</span>
-                  </a>
-                )}
-              </div>
-            )}
+          <div className="pt-4 border-t border-[#EFE8D5] text-xs text-slate-600 flex items-center gap-2">
+            <Lock className="w-3.5 h-3.5 text-[#C89020] shrink-0" />
+            <span>بوابة محمية ومخصصة للطلبة والمشرفين المعتمدين في الأكاديمية.</span>
           </div>
         </div>
       </main>
@@ -986,7 +947,7 @@ export function AuthPortal({
           <p className="text-sm sm:text-base text-[#FBF9F4] max-w-2xl leading-relaxed">
             منصة الطلبة والمشرفين لمتابعة المحاضرات المسجلة وفق خطة كل دفعة، واستعراض المرفقات والملخصات العلمية، وأداء الاختبارات في مواعيدها المحددة.
           </p>
-          <div className="pt-1 flex flex-wrap items-center gap-3">
+          <div className="pt-1">
             <button
               type="button"
               onClick={() => onSetLoginView?.(true)}
@@ -995,32 +956,6 @@ export function AuthPortal({
               <Lock className="w-4 h-4" />
               <span>تسجيل الدخول إلى البوابة</span>
             </button>
-            {socialSettings?.facebookUrl && isSafeHttpUrl(socialSettings.facebookUrl) && (
-              <a
-                href={socialSettings.facebookUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-3 bg-white/95 hover:bg-white text-[#1877F2] text-sm font-semibold rounded-lg transition-colors shadow-sm"
-              >
-                <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M22 12c0-5.52-4.48-10-10-10S2 6.48 2 12c0 4.84 3.44 8.87 8 9.8V15H8v-3h2V9.5C10 7.57 11.57 6 13.5 6H16v3h-2c-.55 0-1 .45-1 1v2h3v3h-3v6.95c5.05-.5 9-4.76 9-9.95z" />
-                </svg>
-                <span>فيسبوك</span>
-              </a>
-            )}
-            {socialSettings?.youtubeUrl && isSafeHttpUrl(socialSettings.youtubeUrl) && (
-              <a
-                href={socialSettings.youtubeUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-3 bg-white/95 hover:bg-white text-[#DC2626] text-sm font-semibold rounded-lg transition-colors shadow-sm"
-              >
-                <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M23.5 6.2a3.02 3.02 0 0 0-2.12-2.14C19.52 3.55 12 3.55 12 3.55s-7.52 0-9.38.51A3.02 3.02 0 0 0 .5 6.2 31.3 31.3 0 0 0 0 12a31.3 31.3 0 0 0 .5 5.8 3.02 3.02 0 0 0 2.12 2.14c1.86.51 9.38.51 9.38.51s7.52 0 9.38-.51a3.02 3.02 0 0 0 2.12-2.14A31.3 31.3 0 0 0 24 12a31.3 31.3 0 0 0-.5-5.8zM9.6 15.6V8.4L15.8 12l-6.2 3.6z" />
-                </svg>
-                <span>يوتيوب</span>
-              </a>
-            )}
           </div>
         </div>
       </section>

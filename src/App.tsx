@@ -1988,6 +1988,7 @@ function ZulfiAcademyApp() {
         adminUnlocked={adminUnlocked}
         hasProfile={studentReady}
         activeSection={navState.activeSection}
+        socialSettings={socialSettings}
         notifications={appNotifications}
         seenNotificationIds={seenNotificationIds}
         onSelectNotification={(item) => {
@@ -2075,7 +2076,6 @@ function ZulfiAcademyApp() {
             adminPasswordHash={adminPasswordHash}
             adminName={adminName}
             preEnrolled={preEnrolled}
-            socialSettings={socialSettings}
             loginViewOpen={navState.loginViewOpen}
             externalError={externalAuthError}
             onClearExternalError={() => setExternalAuthError('')}
@@ -2270,32 +2270,38 @@ function ZulfiAcademyApp() {
       <footer className="border-t border-[#E8DFC8] bg-[#FFFDF8] mt-12">
         <div className="max-w-7xl mx-auto px-4 sm:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
           <span>أكاديمية زلفى للعلم الشرعي — منصة الطلبة والمحاضرات المجدولة</span>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center justify-center gap-3">
             {socialSettings.facebookUrl && isSafeHttpUrl(socialSettings.facebookUrl) && (
-              <a
-                href={socialSettings.facebookUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDD2B5] bg-white text-[#1877F2] hover:bg-[#F5EFE0] transition-colors font-medium"
-              >
-                <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M22 12c0-5.52-4.48-10-10-10S2 6.48 2 12c0 4.84 3.44 8.87 8 9.8V15H8v-3h2V9.5C10 7.57 11.57 6 13.5 6H16v3h-2c-.55 0-1 .45-1 1v2h3v3h-3v6.95c5.05-.5 9-4.76 9-9.95z" />
-                </svg>
-                <span>فيسبوك</span>
-              </a>
+              <>
+                <a
+                  href={socialSettings.facebookUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-[#7A5915] hover:text-[#B07D18] transition-colors font-medium"
+                >
+                  <svg className="w-3.5 h-3.5 fill-current text-[#C89020]" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M22 12c0-5.52-4.48-10-10-10S2 6.48 2 12c0 4.84 3.44 8.87 8 9.8V15H8v-3h2V9.5C10 7.57 11.57 6 13.5 6H16v3h-2c-.55 0-1 .45-1 1v2h3v3h-3v6.95c5.05-.5 9-4.76 9-9.95z" />
+                  </svg>
+                  <span>فيسبوك</span>
+                </a>
+                <span className="text-[#D5C9AB]" aria-hidden="true">·</span>
+              </>
             )}
             {socialSettings.youtubeUrl && isSafeHttpUrl(socialSettings.youtubeUrl) && (
-              <a
-                href={socialSettings.youtubeUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDD2B5] bg-white text-[#DC2626] hover:bg-[#F5EFE0] transition-colors font-medium"
-              >
-                <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M23.5 6.2a3.02 3.02 0 0 0-2.12-2.14C19.52 3.55 12 3.55 12 3.55s-7.52 0-9.38.51A3.02 3.02 0 0 0 .5 6.2 31.3 31.3 0 0 0 0 12a31.3 31.3 0 0 0 .5 5.8 3.02 3.02 0 0 0 2.12 2.14c1.86.51 9.38.51 9.38.51s7.52 0 9.38-.51a3.02 3.02 0 0 0 2.12-2.14A31.3 31.3 0 0 0 24 12a31.3 31.3 0 0 0-.5-5.8zM9.6 15.6V8.4L15.8 12l-6.2 3.6z" />
-                </svg>
-                <span>يوتيوب</span>
-              </a>
+              <>
+                <a
+                  href={socialSettings.youtubeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-[#7A5915] hover:text-[#B07D18] transition-colors font-medium"
+                >
+                  <svg className="w-3.5 h-3.5 fill-current text-[#C89020]" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M23.5 6.2a3.02 3.02 0 0 0-2.12-2.14C19.52 3.55 12 3.55 12 3.55s-7.52 0-9.38.51A3.02 3.02 0 0 0 .5 6.2 31.3 31.3 0 0 0 0 12a31.3 31.3 0 0 0 .5 5.8 3.02 3.02 0 0 0 2.12 2.14c1.86.51 9.38.51 9.38.51s7.52 0 9.38-.51a3.02 3.02 0 0 0 2.12-2.14A31.3 31.3 0 0 0 24 12a31.3 31.3 0 0 0-.5-5.8zM9.6 15.6V8.4L15.8 12l-6.2 3.6z" />
+                  </svg>
+                  <span>يوتيوب</span>
+                </a>
+                <span className="text-[#D5C9AB]" aria-hidden="true">·</span>
+              </>
             )}
             <span>جميع الحقوق محفوظة للأكاديمية</span>
           </div>
